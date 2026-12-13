@@ -23,3 +23,4 @@ Parent: `CLAUDE.md`. Old detail: `history.md`.
 
 - 13 Dec 2026: "AI for everyone" series topic bank (17 episodes, each with a real number) in `private/accounts/ig-ai-tools/series-ai-for-everyone.md`. Pick episodes from there.
 - 13 Dec 2026: "Claude from Zero" beginner series (19 eps, order = Anthropic Claude 101) in `private/accounts/ig-ai-tools/series-claude-from-zero.md`.
+- 13 Dec 2026: two-series strategy MAP (names, clusters, modules, cadence) in `private/accounts/ig-ai-tools/series-strategy.md` - read this first.
