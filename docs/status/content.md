@@ -22,3 +22,4 @@ Parent: `CLAUDE.md`. Old detail: `history.md`.
 - Carousel design library waits for the user's reference carousels (`C:\Gaznil\social-os-media\carousel-library\from-gaznil\`).
 
 - 13 Dec 2026: "AI for everyone" series topic bank (17 episodes, each with a real number) in `private/accounts/ig-ai-tools/series-ai-for-everyone.md`. Pick episodes from there.
+- 13 Dec 2026: "Claude from Zero" beginner series (19 eps, order = Anthropic Claude 101) in `private/accounts/ig-ai-tools/series-claude-from-zero.md`.
