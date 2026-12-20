@@ -18,9 +18,9 @@ Two first uses: (1) make a reel on a topic, (2) point the same agents at Social 
 | Research (outliers) | `sos-research` (daily cloud run), `sos-radar` (outlier multiple scoring), `*-viral` swipe files |
 | Strategy | `sos-research` ranked options, `ig-plan`, `yt-plan` |
 | Script | `sos-create`, `ig-reel` (3 hooks + `hookscore.py`), `short-form-video-script` |
-| Editing | `sos-studio` -> Prompt Guy -> Motion King (the user's rule: video = Prompt Guy); `talking-head-recut`, `embedded-captions`, `hyperframes` skills |
+| Editing | `sos-studio` -> the owner's private video tools (his rule for Studio prompt jobs); `talking-head-recut`, `embedded-captions`, `hyperframes` skills |
 | Publishing | `sos-publish` via Composio, `tools/sos/yt_upload.py` |
-| ManyChat | Porotta (the user's own app, follow gate always ON) |
+| ManyChat | the owner's own DM tool (config `dm_route`, follow gate always ON) |
 | Analytics | `sos-results` + `tools/sos/results.py` scorecard (watch time, shares/reach, likes/reach) |
 | Cross-post | `x-repurpose`, `linkedin-repurposer`, `yt-shorts` |
 | Database | dashboard database + `private/analytics` |
@@ -46,7 +46,7 @@ Two first uses: (1) make a reel on a topic, (2) point the same agents at Social 
   Rejected: Claude Agent SDK/API orchestrator (pay per token), n8n (a server to host, second system to maintain).
 - **Lives in this public repo** (user, 20 Dec): `pipeline/` folder + `sos-pipeline` skill in the existing plugin.
 - **JSON, not YAML**, for agents and workflows: no new dependency, same as the rest of `tools/sos`.
-- **Edit engines**: `prompt-guy` (the user's accounts; keeps his rule "video = Prompt Guy"), `hyperframes`
+- **Edit engines**: the owner's private engine (his accounts), `hyperframes`
   (public default: open-source HTML-to-video), `manual` (user edits and drops a file).
 - **Publish routes**: `composio` (the user's; Instagram trial reels through `COMPOSIO_PROXY_EXECUTE` on the
   connected account, if Phase 0 proves it), `direct` (own token in `.env`), `manual` (copy + open app).
@@ -71,19 +71,53 @@ TikTok, paid tools, auto-graduating trial reels without the user.
 
 ## v2 (20 Dec 2026, same day) — fitted to the user's real workflow
 The user: "we don't need to copy the exact framework; build one that fits me and everyone; we use the SELECT preset from
-Prompt Guy; in public only the SELECT preset as a skill, not my details." Changes from v1:
-- **Default chain = his real workflow** (mapped from prompt-guy + social-os files): daily cloud brief -> pick -> script
+my private notes; in public only the SELECT preset as a skill, not my details." Changes from v1:
+- **Default chain = his real workflow** (mapped from the owner's private notes + social-os files): daily cloud brief -> pick -> script
   (playbook + hookscore) -> he films or makes the voice by hand -> word clock (Scribe) -> preset storyboard STILLS (his OK)
-  -> ONE render + proof -> cover (account's cover family) -> package (caption, keyword ask, Porotta DM spec) -> publish
+  -> ONE render + proof -> cover (account's cover family) -> package (caption, keyword ask, DM spec) -> publish
   -> YouTube same/next day (`yt_slot`, his 10 Dec rule, was a TODO) + Threads/X/LinkedIn -> results after 24 h vs own
   median -> lessons into the preset's LESSONS + LESSONS.md.
 - **5 versions + 24 h winner = optional `ab-test` workflow**, not the default (and only at 200+ followers).
-- **Video step = Claude builds with a preset** (SELECT first) instead of "Prompt Guy prompt only"; that old rule stays
+- **Video step = Claude builds with a preset** (SELECT first) instead of "prompt only"; that old rule stays
   for dashboard Studio prompt jobs.
 - **Presets**: public registry ships `select` (new `sos-select` skill = engine + words + STT + neutral example, no SFX,
-  no refs, no client scenes); his presets (SELECT full, dark/light/studio kit, Orbit, Paper Star) are added from a
+  no refs, no client scenes); his `<private presets>` are added from a
   private presets file named in his git-ignored config.
 - **Critic loop = first try + 2 fixes** (his explainer-kit rule), video judged on stills before the single render.
 - **Each agent = a fresh small-context subagent** fed only by the job file (his credit audit: big chats and rework were
   the main waste).
 - 21 agents, 10 workflows. Plan: `docs/plans/2026-12-20-agent-pipeline.md` (20 tasks, 11 phases).
+
+---
+
+## v3 (20 Dec, after review round 1)
+Three critics found about 115 issues. The owner's decisions (full text in his private review file) changed the
+design as follows. Plan: `docs/plans/2026-12-20-agent-pipeline.md` (v3).
+- D1: runs locally only. The tick is `sos-inbox` at local session start; the cloud keeps only the morning brief.
+- D2: one source of truth per thing. job.json holds state and paths; dashboard docs are referenced by id; chat
+  approval sets `approvedBy:"chat"`.
+- D3: no side effects inside a retriable round. Makers cannot post; critics only read; a `send` code step after the
+  release gate keeps an idempotent ledger.
+- D4: three gates (script, stills, release). The release message has a fixed format with ONE question; one yes
+  covers every platform.
+- D5: measured checks first, then a narrow critic: PASS/FAIL lines, pairwise vs the previous round and the top-3
+  winners, ties to the newer round, a different model. Health tracks the overrule rate and tokens.
+- D6: at most 8 subagent calls per daily reel; LLM critics only for script, storyboard and cover.
+- D7: render is a code step with one automatic re-render.
+- D8: daily-reel seeds from the brief; research and pick live only in `ideas`; outliers keep a limited role.
+- D9: goal and keyword are decided in the script; package only checks them.
+- D10: the Posting Hub owns cross-posting. The YouTube slot uses the release-yes time, displaces to the end, and
+  allows one fresh video per day.
+- D11: word-level STT (Scribe pinned, or whisper) aligned to the approved script; an elevenlabs failure stops the
+  run; translated captions use phrase mode; inbox originals are checked.
+- D12: every state-machine bug from the review is fixed with a test; Python 3.11+.
+- D13: A/B trial reels (at 200 followers, with known fixes), improve-system (after 3 reels, branch + PR) and a
+  facecam preset are deferred.
+- D14: getting-started work: README, doctor, demo, CONFIG.md with validation, CI, a leak test and scrub, a neutral
+  CLAUDE.md.
+- D15: the public `sos-select` diverges from the private kit (own colours, box, motion, open fonts, no sfx,
+  faceless).
+- D16: Phase 0 fact checks (IG file staging, ElevenLabs, DM media id, HyperFrames, per-type routes) come before
+  building.
+- D17: AI disclosure, `post_captions`, a light hooks step for from-video, resume mode, a "where we are" line at each
+  gate, an optional warm-up.
