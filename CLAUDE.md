@@ -23,10 +23,12 @@ CLAUDE.md (this file: where we are + rules)
     ├── research.md    cloud run, Apify, radar, reel-reading pipeline
     ├── accounts.md    accounts, Composio links, publishing, results
     ├── content.md     this week's calendar, scripts in progress (Vakkachan)
+    ├── pipeline.md    agent pipeline (mix-and-match agents, critic loop, trial reels): plan + facts
     └── history.md     full old log 30 Oct - 29 Nov (leaf, rarely opened)
 ```
 - **Where we are (29 Nov 2026):** all roadmap phases built; dashboard v39 live (Posting Hub + repost queue of 72 old reels for YouTube/Threads/X, `dashboard.md`); radar 96 links done; daily cloud run working; ig-ai-tools posting 1/day this week.
 - **Next (10 Dec):** YouTube profile done (banner/about/keywords/playlists) + 48 old reels scheduled 11 Dec - 12 Jan, 6 pm IST (`accounts.md` > "YouTube repost plan"); user adds avatar + links by hand; then write the Thu-Sun scripts before their days (`content.md`); Vakkachan: script approved + voice lines made, user listens to the preview (`content.md`).
+- **Agent pipeline (20 Dec):** plan v2 written, fitted to the user's real workflow (`docs/plans/2026-12-20-agent-pipeline.md`, branch `pipeline.md`): mix-and-match agents, SELECT preset builds the video, public = pipeline + `sos-select` only; next = Task 0 fact checks, then build Phases 1-5; first real reel on a NEW account.
 - **Updating status:** change the branch file it belongs to and this "Where we are / Next" pair. Never append a dated diary here again.
 
 ## 3. WHERE THINGS LIVE
