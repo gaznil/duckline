@@ -268,6 +268,9 @@ something on a real account and need the owner's yes in chat first.
   commands; which shell runs hook commands on Windows. Write the answers in Facts. If a field is not supported,
   the guard test in Task 4.1 still runs `maker_guard.py` directly, and the maker card's "Never" line stays the
   only fence for that field: note it in Facts.
+- [ ] Step 4: In the next scheduled cloud run, confirm `python -m tools.pipeline.cli dup-check --help` works (cloud
+  runs already call `python -m tools.sos.cli`). Write the result in Facts; if only `python3` exists, put that name in
+  the cloud task prompt. The inline hash fallback in the sos-pipeline Send section covers a run without Python.
 
 ---
 
@@ -7062,9 +7065,13 @@ never appended).
 - route `manual` -> give the owner the file + caption to post by hand; `cli sent <job> --target T --status
   handed_off`. Next tick: "Posted?" -> yes -> find the media id (Composio read, or the owner pastes the link) ->
   `cli sent <job> --target T --status posted --id <id> --at <time>` -> then the DM automation.
-- At the release yes, before any send: on the job's `posts/<postId>` doc set `source: "pipeline"` and
-  `captionHash` = `cli caption-hash <job>` (G2). A cloud run has no job files; with these two fields sos-inbox 1b3
-  still skips the reel (`cli dup-check`).
+- At the release yes, before any send, in ONE dashboard write: on the job's `posts/<postId>` doc set
+  `source: "pipeline"`, `captionHash` = `cli caption-hash <job>` (G2) AND `status` = the item's `dashboard_status`
+  (so there is no window where the doc is still `waiting`, which 1b3 does not skip). A cloud run has no job files;
+  with these fields sos-inbox 1b3 still skips the reel (`cli dup-check`). If Python is missing in a run, Claude
+  computes the hash inline: collapse whitespace, casefold, sha256, first 16 hex.
+- After every `sent ... --status posted --id <id>`: write `platformPostId: <id>` on the same posts doc (the media-id
+  match still works when the owner edited the caption in the app before posting).
 - Each platform item has `dashboard_status`: set the job's `posts` doc to it. `approved` only on the composio
   route (sos-publish then posts it); `handed_off` on any other route, and sos-publish never touches that doc.
 - route `composio` -> hand off to `sos-publish` with the post (it does the API calls); after it reports,

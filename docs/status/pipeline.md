@@ -1,6 +1,6 @@
 # Agent pipeline: status
 
-**Where we are (21 Dec 2026):** plan v6 is written, after the final check of v5. The owner's decisions F1-F8 and
+**Where we are (21 Dec 2026):** plan v6 is FINAL. Review loop converged: round 1 (3 critics, ~115 findings) -> round 2 (2 critics, ~45) -> round 3 (5) -> v5 check (2) -> v6 check: no blockers or majors; its 3 minors folded in by hand. The owner's decisions F1-F8 and
 G1-G4 are in `private/pipeline/2026-12-21-review-r3.md` (earlier rounds: D1-D17 in `...-review-r1.md`, E1-E26 in
 `...-review-r2.md`). Nothing is built yet.
 - Design: `docs/plans/2026-12-20-agent-pipeline-design.md` (v3-v6 sections at the end).
@@ -16,7 +16,7 @@ G1-G4 are in `private/pipeline/2026-12-21-review-r3.md` (earlier rounds: D1-D17 
 - Source: a reference reel showing a 7-agent workflow. Transcript and frames were made with
   `python -m tools.sos.deepdive` (needs real ffmpeg on PATH; see Gotchas).
 
-**Next:** a final check of G1-G4 in plan v6. Then build from Phase 0. Task 0.1 creates an unpublished IG container
+**Next:** build from Phase 0 (new chat, subagent-driven). Task 0.1 creates an unpublished IG container
 and needs the owner's yes first. Task 1.1 Step 4 moves owner status files out of the public repo and also needs
 his yes.
 
