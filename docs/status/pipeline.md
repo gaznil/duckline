@@ -1,18 +1,22 @@
 # Agent pipeline: status
 
-**Where we are (20 Dec 2026):** plan v3 is written, after review round 1. Three critics raised about 115 findings;
-the owner's decisions D1-D17 are in `private/pipeline/2026-12-20-review-r1.md`. Nothing is built yet.
-- Design: `docs/plans/2026-12-20-agent-pipeline-design.md` (v3 section at the end).
-- Plan (the queue, v3): `docs/plans/2026-12-20-agent-pipeline.md`.
+**Where we are (20 Dec 2026):** plan v4 is written, after review round 2. The owner's decisions E1-E26 are in
+`private/pipeline/2026-12-20-review-r2.md` (round 1: D1-D17 in `...-review-r1.md`). Nothing is built yet.
+- Design: `docs/plans/2026-12-20-agent-pipeline-design.md` (v3 and v4 sections at the end).
+- Plan (the queue, v4): `docs/plans/2026-12-20-agent-pipeline.md`.
   - Phases: 0 fact checks, 1 foundation, 2 runner, 3 checks/tools, 4 agents, 5 `sos-select`, 6 orchestrator,
-    7 getting started, 8 owner setup.
-  - All code in the plan was run green by the plan author: 147 tests, 1 skipped without ffmpeg.
+    7 getting started, 8 owner setup. Cut pieces (ideas, repurpose, must_be_true) are short specs in "Later".
+  - All code in the plan was run green by the plan author: 188 tests, 1 skipped without ffmpeg. A clean copy
+    (repo HEAD + every plan code block) runs 249 tests; the 7 not passing are fixed by plan prose steps
+    (Task 1.1 leak scrub, Task 1.5 deepdive skip, plugin.json entries).
+  - First-pass subagent calls: daily-reel 6, faceless-reel 6, from-video 5, make-video 2, script-only 2, demo 3.
 - Owner-only tasks: `private/pipeline/plan-private.md`.
 - Source: a reference reel showing a 7-agent workflow. Transcript and frames were made with
   `python -m tools.sos.deepdive` (needs real ffmpeg on PATH; see Gotchas).
 
-**Next:** review round 2 of plan v3. Then build from Phase 0. Task 0.1 creates an unpublished IG container and needs
-the owner's yes first. Task 1.1 Step 4 moves owner status files out of the public repo and also needs his yes.
+**Next:** review round 3 (check of plan v4). Then build from Phase 0. Task 0.1 creates an unpublished IG container
+and needs the owner's yes first. Task 1.1 Step 4 moves owner status files out of the public repo and also needs
+his yes.
 
 ## Decisions (owner, 20 Dec 2026)
 - Lives in this PUBLIC repo as a full pipeline that others can install, and also works mix-and-match (any subset of
@@ -20,7 +24,7 @@ the owner's yes first. Task 1.1 Step 4 moves owner status files out of the publi
 - First real test runs on a NEW Instagram account (the owner picks the niche and handle).
 - v3 shape (D1-D17):
   - runs locally only;
-  - three gates (script, stills, release);
+  - three gates (script, stills, release); v4 adds E1-E26 (Posting Hub owns YouTube, crash-safe send, guard hook);
   - code checks before any critic; at most 8 subagent calls per daily reel;
   - send only after the release yes, with a ledger;
   - the public `sos-select` preset diverges from the owner's private kit.
@@ -33,7 +37,8 @@ the owner's yes first. Task 1.1 Step 4 moves owner status files out of the publi
 - YouTube uploads have their own quota bucket: 100 per day at 1 unit each.
 - HyperFrames is Apache-2.0: `npx hyperframes lint|check|render --output`, Node 22+ and FFmpeg.
 - ElevenLabs Scribe supports `timestamps_granularity: "word"`.
-- Subagents cannot start subagents, so the orchestrator runs in the main session.
+- Subagents can start subagents (up to 3 layers by default). The orchestrator still runs in the main session
+  because the gates live in chat; custom subagents run in the background, so the skill waits for the result notice.
 - `ig-human/detect.py` scores texts under about 40 words as "too short to judge" (REVIEW). Real 60-110 word
   scripts pass.
 

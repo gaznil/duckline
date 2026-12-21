@@ -121,3 +121,38 @@ design as follows. Plan: `docs/plans/2026-12-20-agent-pipeline.md` (v3).
   building.
 - D17: AI disclosure, `post_captions`, a light hooks step for from-video, resume mode, a "where we are" line at each
   gate, an optional warm-up.
+
+## v4 (20 Dec, after review round 2)
+Two critics re-ran every test in plan v3 and walked the owner's day. The owner's decisions E1-E26 (full text in his
+private review file) changed the design as follows. Plan: `docs/plans/2026-12-20-agent-pipeline.md` (v4).
+- E1: `record` accepts no critic when the code checks failed; that round costs only the maker call.
+- E2: one probe schema (`pipeline/specs/probe.md`) for captions, text and cards; presets can set `probe: false`
+  (boxes then not measured, and the release message says so).
+- E3: public kit caption box starts about 1060 px (two lines end by 1248), cards sit between y 300 and 950.
+- E4: word-level STT builds segments from words; `speech_language` goes to STT, `language` is for captions only.
+- E5: the Posting Hub is the only YouTube owner; `send` writes a hub item with a fresh slot and never uploads.
+- E6: the call budget counts this round plus the first pass of every later LLM step before allowing a new round.
+- E7: `record` reads checks only from the checks file that `check` wrote (with the output hash).
+- E8: storyboard pace and duration are measured from the scenes file and the audio, never from maker numbers.
+- E9: the maker subagent has no MCP tools and a PreToolUse guard hook that blocks posting and state commands.
+- E10: a missing tool (Chrome, ffmpeg, npx) is an error that names the fix; it never counts as a failed round.
+- E11: send is crash-safe: a `sending` mark before each platform call; unfinished items come back as `verify`.
+- E12: approve edits are limited to the step's own outputs; no rewind past a posted send or of a finished job.
+- E13: `cli set` stores dashboard ids; the manual route asks "Posted?" and records the real media id.
+- E14: a caption change at the release gate is an approve edit plus a package re-check, not a rewind.
+- E15: the DM message is checked and shown at the script gate when the goal is a lead.
+- E16: the render path is complete (voice file, fixed root duration, audio clip attributes) and re-renders only
+  after a fix that matches the failure.
+- E17: stills use absolute paths, a file check per shot and a padded contact sheet.
+- E18: recording v1 is one clean take with the chosen hook; no take cutting.
+- E19: media never goes in git; jobs live under the owner's media folder.
+- E20: the demo runs in a temp folder and never feeds the originality corpus.
+- E21: with no dashboard, `sos-inbox` only reads the lessons and runs the pipeline tick.
+- E22: the leak test learned the owner's region and language words; the scrub list grew.
+- E23: YouTube re-auth is run by Claude; the owner only clicks Allow.
+- E24: cut as waste: `repurpose`/`adapt`, `ideas`/research/pick/outliers and `must_be_true`/`rewind_to` (all moved
+  to the plan's Later section as short specs); CI is two jobs.
+- E25: the from-video hooks check also sees the job's script.
+- E26: minors: subagents can nest (the orchestrator stays in the main session because gates live in chat), sharper
+  critic inputs, README plugin lines and glossary, `stt: auto` fallback with a yes, "(if installed)" skill marks,
+  the brief's top idea as the default pick.

@@ -1,4 +1,4 @@
-# Agent Pipeline Implementation Plan (v3: after review round 1)
+# Agent Pipeline Implementation Plan (v4: after review round 2)
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or
 > superpowers:executing-plans to implement this plan task by task. Steps use checkbox (`- [ ]`) syntax.
@@ -14,46 +14,55 @@ measured video:
   in two minutes with no account.
 
 **Architecture:**
-- **Agents** are entries in `pipeline/agents.json` (reads, writes, model, critic model, checks, rounds, gate, timer)
-  with instruction cards in `pipeline/agents/<name>.md`.
+- **Agents** are entries in `pipeline/agents.json` (reads, writes, edits, model, critic model, checks, rounds,
+  gate, timer) with instruction cards in `pipeline/agents/<name>.md`.
 - **Workflows** are ordered agent lists in `pipeline/workflows/<name>.json`.
 - **A job** is `<jobs_dir>/<id>/job.json`: the single source of truth for state and file paths. Dashboard docs are
-  referenced by id.
+  referenced by id (`cli set`). Media never goes in git: the owner's `jobs_dir` is `$SOS_MEDIA_DIR/jobs`.
 - **Control lives in stdlib Python** (`tools/pipeline/`): what runs next, measured checks, retry/keep-best, gates,
-  timers, the send ledger.
-- **The `sos-pipeline` skill** runs in the main Claude Code session, because subagents cannot start subagents.
-  - It spawns one `sos-maker` subagent and, after the code checks pass, one `sos-critic` subagent per round.
+  timers, the send ledger. The CLI only tracks job state; Claude does the work.
+- **The `sos-pipeline` skill** runs in the main Claude Code session, because the gates live in chat. Subagents
+  can nest (up to 3 layers by default), but a gate inside one could not wait for the owner.
+  - It starts one `sos-maker` subagent and, after the code checks pass, one `sos-critic` subagent per round.
+    Custom subagents run in the background: the skill waits for each result notification.
   - Code steps (align, render, package, release, send, results, log) are CLI calls, never subagents.
+- **YouTube has one owner, the Posting Hub.** The pipeline hands the fresh video to the Hub's plan; it never uploads.
 
 **Tech Stack:** Python 3.11+ stdlib + `unittest` (no pip packages for the pipeline). Node 22+ with HyperFrames
 (Apache-2.0) only for video. FFmpeg/ffprobe and Chrome/Edge are optional, used for measured video checks and
 stills. ElevenLabs Scribe or faster-whisper is optional, for the word clock.
 
-Design: `docs/plans/2026-12-20-agent-pipeline-design.md` (v3 section at the end). Owner-only tasks (his config
-values, private presets, dashboard wiring, new account, first reel): `private/pipeline/plan-private.md`.
+Design: `docs/plans/2026-12-20-agent-pipeline-design.md` (v3 and v4 sections at the end). Owner-only tasks (his
+config values, private presets, dashboard wiring, new account, first reel): `private/pipeline/plan-private.md`.
 
 ## Global Constraints
 - **Runs locally only.** The pipeline tick is `sos-inbox` at the start of a local session; the cloud run keeps only
   the morning brief (D1).
 - **Nothing is sent before the release yes for that exact post.** `approve` stores `approved_by`, `approved_at`
   and `yes_text` before any send. A yes in chat counts as approved (`--by chat`).
-- **No side effects inside a retriable round** (D3):
-  - `sos-maker` has no posting, DM or dashboard-write tools;
+- **No side effects inside a retriable round** (D3, E9):
+  - `sos-maker` has no posting, DM or dashboard-write tools, `disallowedTools: mcp__*`, and a PreToolUse hook
+    (`tools/pipeline/maker_guard.py`) that blocks uploads, job-state commands, shell network calls and edits to
+    pipeline state;
   - `sos-critic` can only read;
-  - sending happens only in the `send` step, which is model `code`.
-- **At most 8 subagent calls per daily reel** (`max_subagent_calls`, enforced in code). LLM critics exist only for
-  script, storyboard and cover (plus research/pick in `ideas`).
-- **One final render per video.** Critics judge storyboard stills before it; render is a code step with one
-  automatic re-render.
-- **Public repo hygiene (D14):**
-  - none of these: account names, handles, private preset names, drive or user paths, ids or keys;
+  - sending happens only in the `send` step, which is model `code`, with a crash-safe ledger (E11).
+- **At most 8 subagent calls per daily reel** (`max_subagent_calls`, enforced in code). A new round runs only if
+  it AND the first pass of every later LLM step still fit (E6). LLM critics exist only for script, storyboard and
+  cover.
+- **One final render per video.** Critics judge storyboard stills before it; render is a code step, and its one
+  re-render runs only after a fix matched to the failure (E16).
+- **Environment problems are errors, never quality fails** (E10): a missing tool or file stops the step with a
+  message naming it; the job does not advance and no round is spent.
+- **Public repo hygiene (D14, E22):**
+  - none of these: account names, handles, private preset names, region or language words of the owner's
+    audience, drive or user paths, ids or keys;
   - `tests/test_public_leaks.py` enforces it;
   - the owner's details live in `private/`, and config points to them.
 - **Zero spend:** free tiers and the Claude subscription only.
 - **Python 3.11+ stdlib only; tests are `unittest`:** `python -m unittest discover -s tests -p "test_*.py" -v`.
   - Tests that need ffmpeg, node or Chrome skip themselves when the tool is missing.
   - Read files with `encoding="utf-8-sig"`.
-  - CLI output is UTF-8 on every OS.
+  - CLI output is UTF-8 on every OS, and every error (bad arguments too) is one JSON line, exit 2.
 - **Every new `sos-*` skill is listed once in `.claude-plugin/plugin.json`** (`tests/test_plugin.py`).
 - **Short-form default is at most 45 s** (`max_video_seconds`). Never cut the owner's own script to fit; ask
   instead.
@@ -65,54 +74,87 @@ values, private presets, dashboard wiring, new account, first reel): `private/pi
 - D2: job.json holds state and paths; dashboard docs are referenced by id; chat approval sets `approvedBy:"chat"`.
 - D3: send is its own code step after the release gate, with an idempotent ledger; the maker/critic subagents
   have restricted tool lists.
-- D4: three gates (script, stills, release). The release message has a fixed format and ONE question; pick is not
-  in daily-reel.
-- D5: measured checks before any critic. Critics answer PASS/FAIL lines with pairwise verdicts vs the previous
-  round and vs the top-3 past winners. A tie goes to the newer round. The critic uses a different model.
+- D4: three gates (script, stills, release). The release message has a fixed format and ONE question.
+- D5: measured checks before any critic. Critics answer PASS/FAIL lines with pairwise verdicts. A tie goes to the
+  newer round. The critic uses a different model.
 - D6/D7: the subagent budget is in code (daily-reel first pass = 6 of 8); render is code with one re-render.
-- D8/D9: daily-reel seeds from the brief; research/pick live only in `ideas`; goal and keyword are decided in the
-  script.
-- D10: the Posting Hub owns cross-posting. `yt_slot` uses the release-yes time, with displace-to-end, one fresh
-  video per day, `--plan` and refusal of naive times.
+- D8/D9: daily-reel seeds from the brief; goal and keyword are decided in the script.
+- D10: `yt_slot` uses the release-yes time, with displace-to-end, one fresh video per day, and refusal of naive times.
 - D11: word-level STT (Scribe pinned, or whisper), aligned to the approved script. An elevenlabs failure stops the
   run. Translated captions run in phrase mode. Inbox originals are checked.
-- D12: every state-machine bug from review is fixed and tested (rewind, fail/cancel, record guard, timers,
-  atomic save + lock, JSON errors, approvals, `--from-job`, custom workflows, id collisions).
+- D12: every state-machine bug from review 1 is fixed and tested.
 - D13: A/B trial reels, improve-system and a facecam preset are deferred, with triggers and known fixes.
 - D14: getting-started work: README, `doctor`, `demo`, CONFIG.md with validation, CI, a leak test and scrub,
   CONTRIBUTING, a glossary, and a neutral CLAUDE.md.
 - D15: public `sos-select` diverges from the private kit (own colours, box, motion numbers, fonts; no sfx; faceless).
 - D16: Phase 0 fact checks before building the send and video paths.
-- D17: AI disclosure, `post_captions`, a light hooks step for from-video, resume mode, a one-line "where we are",
-  and other small fixes.
+- D17: AI disclosure, `post_captions`, a light hooks step for from-video, resume mode, a one-line "where we are".
+
+## What changed in v4 (review round 2; decisions E1-E26 are in the owner's private review file)
+- E1: a round with failed checks records without a critic and costs only the maker call.
+- E2: ONE probe schema (`pipeline/specs/probe.md`) for stills and cover; presets may set `probe: false`.
+- E3: the public kit's caption sits at ~1060 px and cards at y 300-950, inside the safe box; a Chrome test proves it.
+- E4: Scribe words become speech segments; translated captions are timed by spoken-word share;
+  `speech_language` (spoken) is separate from `language` (captions).
+- E5: YouTube belongs to the Posting Hub: the pipeline adds a `youtube.hub` hand-off, never uploads; retry
+  re-slots after an upload limit; YouTube is refused as a pipeline target.
+- E6: the call budget reserves the first pass of every later LLM step; owner rejects raise the budget.
+- E7: `record` reads checks only from the file `check` wrote, and refuses a changed output.
+- E8: pace comes from `scenes.js`, duration from the voice; never from the maker's own numbers.
+- E9: the maker is fenced by `disallowedTools` and a PreToolUse guard hook (tested).
+- E10: one shared tool finder (`tools/pipeline/env.py`); config `chrome_bin` / `ffmpeg_dir`; missing tools are errors.
+- E11: the ledger marks `sending` before each platform call; a crash leaves `verify` items, never blind resends.
+- E12: approvals edit only the card's own keys; no rewind once anything is posted or the job is done; `--from-job`
+  drops run keys.
+- E13: `cli set` stores dashboard ids; the manual route asks "Posted?" and records the real media id.
+- E14: a caption change at release is an edit + package re-check, never a rewind.
+- E15: a lead post with a DM tool needs its DM message at the script gate.
+- E16: the render path is complete: voice extracted to the video folder, static root duration, mute = a failed
+  check, `max_freeze_s >= max_frame_gap_s`, re-render only after a matched fix.
+- E17: stills use absolute paths, a file check per shot, a padded grid and a virtual-time budget.
+- E18: recording v1 = one clean continuous take with the chosen hook.
+- E19: media never in git (`$SOS_MEDIA_DIR/jobs`; config paths expand environment variables).
+- E20: the demo runs in a temp folder and is repeatable; demo jobs never feed the originality corpus.
+- E21: `sos-inbox` without a dashboard reads `LESSONS.md` and runs only the pipeline tick.
+- E22: the leak test also catches the owner's region and language words; the scrub list covers every hit.
+- E23: YouTube re-auth: Claude runs `auth`; the owner only clicks Allow.
+- E24: cut as waste: `repurpose`/`adapt`, `ideas`/research/pick/outliers, `must_be_true`/`rewind_to`, `status_file`,
+  the score rename; CI is 2 jobs. Their ideas are short specs under "Later".
+- E25: the from-video hooks check reads the job's script.
+- E26: smaller fixes: critic inputs, single best past winner for `vs_top`, detector skipped under 40 words,
+  release slot from the plan, YouTube reschedule keeps the status fields, JSON errors everywhere, the `--add`
+  shape, published time per target, README plugin lines, glossary, `stt: auto` fallback, "(if installed)" skills,
+  config validation.
 
 ## File map
 | File | Responsibility | Task |
 |---|---|---|
-| `tests/test_public_leaks.py` | fails on owner words, drive/user paths, keys in tracked files | 1.1 |
-| `.github/workflows/test.yml` | CI: ubuntu + windows x Python 3.11/3.13 | 1.2 |
+| `tests/test_public_leaks.py` | fails on owner words, region words, drive/user paths, keys in tracked files | 1.1 |
+| `.github/workflows/test.yml` | CI: ubuntu + Python 3.11, windows + Python 3.13 | 1.2 |
 | `tools/pipeline/config.py`, `pipeline/CONFIG.md`, `pipeline.config.example.json` | config defaults, validation, docs | 1.3 |
-| `tools/pipeline/doctor.py` | what is installed / missing, with install lines | 1.4 |
-| `tools/sos/yt_upload.py`, `tools/sos/radar.py`, `tests/test_deepdive.py`, `.gitignore` | env vars, audienceFitScore, ffmpeg skip | 1.5 |
+| `tools/pipeline/env.py`, `tools/pipeline/doctor.py` | one tool finder (Chrome, ffmpeg, npx); installed / missing | 1.4 |
+| `tools/sos/yt_upload.py`, `tests/test_deepdive.py`, `tools/sos/results.py`, `.gitignore` | env vars, reschedule, ffmpeg skip | 1.5 |
 | `tools/pipeline/workflow.py` | registry/workflow loading, validation, subagent call counting | 2.1 |
-| `tools/pipeline/job.py` | the state machine: next/record/approve/reject/fail/cancel, atomic save + lock | 2.2 |
+| `tools/pipeline/job.py` | the state machine: next/record/approve/reject/set/fail/cancel, atomic save + lock | 2.2 |
 | `tools/pipeline/presets.py`, `pipeline/presets.json` | public + private presets, camera check | 2.3 |
 | `tools/pipeline/cli.py` | JSON CLI over job.py (core commands) | 2.4 |
-| `pipeline/specs/instagram.md`, `tools/pipeline/checks.py` | measured checks (pure) + thin tool wrappers | 3.1 |
+| `pipeline/specs/{instagram,probe}.md`, `tools/pipeline/checks.py`, `tools/pipeline/video.py` | measured checks + the video folder | 3.1 |
 | `tools/pipeline/align.py` | script-to-STT word alignment, phrase spreading | 3.2 |
-| `tools/pipeline/post.py` | post builder, release message, send plan, ledger | 3.3 |
-| `tools/pipeline/yt_slot.py` (+ `yt_upload reschedule`) | YouTube slot rule | 3.4 |
-| `tools/pipeline/health.py`, `tools/pipeline/outliers.py` | agent health, log lines, winners, outliers | 3.5 |
-| `pipeline/agents.json`, `pipeline/agents/*.md`, `pipeline/workflows/*.json`, `.claude/agents/sos-{maker,critic}.md` | agents, cards, workflows, subagent tool lists | 4.1 |
-| `tools/pipeline/cli.py` (insertions) | check, align, package, release, send-plan, sent, yt-slot, health, winners, outliers, log | 4.2 |
-| `.claude/skills/sos-select/**` | public diverged preset + stt.py + words.py + stills.py | 5.1-5.3 |
-| `.claude/skills/sos-pipeline/SKILL.md`, `sos-inbox` tick line | orchestrator | 6.1 |
+| `tools/pipeline/post.py` | post builder, release message, send plan, ledger, Hub item | 3.3 |
+| `tools/pipeline/yt_slot.py` | YouTube slot rule, `--add` shape, retry slot | 3.4 |
+| `tools/pipeline/health.py` | agent health, log lines, the best past winner | 3.5 |
+| `pipeline/agents.json`, `pipeline/agents/*.md`, `pipeline/workflows/*.json`, `.claude/agents/sos-{maker,critic}.md`, `tools/pipeline/maker_guard.py` | agents, cards, workflows, subagents + guard | 4.1 |
+| `tools/pipeline/cli.py` (insertions) | check, video-prep, align, package, release, send-plan, sent, yt-slot, health, winners, log | 4.2 |
+| `.claude/skills/sos-select/**` | public diverged preset + stt.py + words.py + stills.py + probe + cover | 5.1-5.2 |
+| `.claude/skills/sos-pipeline/SKILL.md`, `sos-inbox` step 0 + tick + Hub skip | orchestrator | 6.1 |
 | `README.md`, `CONTRIBUTING.md`, `pipeline/README.md`, `pipeline/examples/demo-job/*`, `cli demo`, `CLAUDE.md` | getting started | 7.1-7.3 |
 
 ## Subagent calls per workflow (first pass; `tools.pipeline.workflow.first_pass_calls`)
 One call per LLM maker round, plus one when the agent has a critic. Code, human and inline steps cost 0. Every
-workflow is capped at `max_subagent_calls` = 8 in code. A failed round costs 1-2 more calls, until the budget ends
-the agent as `kept_best`.
+workflow is capped at `max_subagent_calls` = 8 in code. A round whose checks fail costs 1 (the critic is skipped);
+a round the critic fails costs 2. A new round runs only while `calls + this round + the first pass of every later
+LLM step <= max_calls`; otherwise the agent ends as `kept_best`. An owner reject raises `max_calls` by the cost of
+the steps it re-runs.
 
 | Workflow | Steps | LLM steps (maker+critic) | First-pass calls |
 |---|---|---|---|
@@ -120,10 +162,11 @@ the agent as `kept_best`.
 | faceless-reel | script, voice, align, storyboard, render, cover, package, release, send, results, learn, log | script 2, storyboard 2, cover 2 | 6 |
 | from-video | hooks, align, storyboard, render, cover, package, release, send, results, learn, log | hooks 1, storyboard 2, cover 2 | 5 |
 | make-video | align, storyboard, render | storyboard 2 | 2 |
-| ideas | research, pick | research 2, pick 2 | 4 |
 | script-only | script | script 2 | 2 |
 | demo | script, beat-sheet, package, release, send | script 2, beat-sheet 1 | 3 |
-| repurpose | adapt, release, send, log | adapt 1 | 1 |
+
+Daily reel with one critic retry on the script: 2 + 2 + 4 (storyboard + cover reserved) = 8, so the retry runs; a
+second failed critic round would need 10 and ends as `kept_best` (tested on the real workflow, Task 4.1).
 
 ---
 
@@ -142,8 +185,8 @@ something on a real account and need the owner's yes in chat first.
   `status_code` until `FINISHED` or `ERROR` (once per minute, at most 5 minutes). The container expires unpublished
   after 24 h.
 - [ ] Step 3: Write in `docs/status/pipeline.md` Facts: "Local MP4 -> IG container via Composio staging: works /
-  fails (<error>)". If it fails, the route for `instagram.reel` is `manual` (phone post), and Task 4.2's send path
-  hands off the file.
+  fails (<error>)". If it fails, the route for `instagram.reel` is `manual` (phone post), and the send card hands
+  off the file.
 
 ### Task 0.2: ElevenLabs word clock and forced alignment
 - [ ] Step 1: `python -c "import os; print(bool(os.environ.get('ELEVENLABS_API_KEY')))"` (the key lives in a
@@ -153,7 +196,9 @@ something on a real account and need the owner's yes in chat first.
 - [ ] Step 3: Read the Speech-to-Text API reference
   (https://elevenlabs.io/docs/api-reference/speech-to-text/convert). Confirm:
   - the current Scribe `model_id` (pin it in config `scribe_model`, default `scribe_v2`);
-  - `timestamps_granularity: "word"`;
+  - `timestamps_granularity: "word"` and the `language_code` request field (config `speech_language`; null =
+    auto-detect);
+  - that the response holds words only (no segments), so `stt.segments_from_words` builds them (E4);
   - the price per audio hour on the free tier.
 - [ ] Step 4: Read the forced-alignment reference (https://elevenlabs.io/docs/api-reference/forced-alignment). Note
   its price and whether it is free-tier. Decision rule: use it only if free; otherwise `tools/pipeline/align.py`
@@ -170,29 +215,40 @@ something on a real account and need the owner's yes in chat first.
 ### Task 0.4: HyperFrames licence, install, render and stills route
 - [ ] Step 1: `npm view hyperframes license version` -> expect `Apache-2.0`. Then `npx hyperframes --version` and
   `npx hyperframes doctor` (Node 22+ and FFmpeg found).
-- [ ] Step 2 (after Task 5.2): `npx hyperframes lint .claude/skills/sos-select/kit`, then
-  `npx hyperframes render .claude/skills/sos-select/kit --output kit-test.mp4`, then
+- [ ] Step 2 (after Task 5.2): copy the kit to a test folder and render it, with absolute paths:
+  `python -c "import shutil; shutil.copytree('.claude/skills/sos-select/kit', 'kit-test', ignore=shutil.ignore_patterns('*.py', '*.cjs'))"`,
+  copy `kit-test/assets/example-scenes.js` to `kit-test/assets/scenes.js`, then
+  `npx hyperframes lint "$PWD/kit-test"` and `npx hyperframes render "$PWD/kit-test" --output "$PWD/kit-test.mp4"`, then
   `ffprobe -v error -show_entries stream=width,height,r_frame_rate -of csv=p=0 kit-test.mp4` -> `1080,1920,30/1`.
-- [ ] Step 3: `python .claude/skills/sos-select/kit/stills.py .claude/skills/sos-select/kit stills-test --times 0.5,4,7`.
-  Expect `stills-test/contact.png`. This is the stills route: HyperFrames' own snapshot skips VP9-alpha layers.
-- [ ] Step 4: Write the versions and results in Facts.
+  Confirm HyperFrames reads the root's static `data-duration` (9) and plays `assets/voice.wav` from the audio clip
+  attributes when present.
+- [ ] Step 3: `python .claude/skills/sos-select/kit/stills.py "$PWD/kit-test" "$PWD/stills-test" --times 0.5,4,7 --chrome "<path doctor printed>"`.
+  Expect `stills-test/contact.png` (3 tiles, labelled). This is the stills route: HyperFrames' own snapshot skips
+  VP9-alpha layers.
+- [ ] Step 4: Write the versions and results in Facts. Delete `kit-test*` and `stills-test`.
 
 ### Task 0.5: Publish route per post type
 - [ ] Step 1: For each target, run `COMPOSIO_SEARCH_TOOLS` ("<platform> publish video") and note the slug or "none":
-  `instagram.reel`, `instagram.story`, `youtube.short`, `threads.video`, `linkedin.video`, `x.video`.
-- [ ] Step 2: Write a Facts table: target | free official route | config value (`composio`, `direct`, `manual`).
-  X stays `manual` (no free API tier for new developers).
+  `instagram.reel`, `instagram.story`, `threads.video`, `linkedin.video`, `x.video`.
+- [ ] Step 2: Write a Facts table: target | free official route | config value (`composio` or `manual`).
+  X stays `manual` (no free API tier for new developers). YouTube is not in the table: the Posting Hub owns it (E5).
 
-### Task 0.6: AI disclosure fields
+### Task 0.6: AI disclosure and subagent fences
 - [ ] Step 1: Instagram `is_ai_generated` on the container is already verified (D17); note it.
 - [ ] Step 2: Read https://developers.google.com/youtube/v3/docs/videos. Is `status.containsSyntheticMedia`
-  writable on `videos.insert`/`videos.update`? Write yes/no in Facts. If yes, Task 3.4 Step 6 adds it to
-  `yt_upload` when `post.ai_disclosure.needed` is true. If no, the release message says "set the AI label in
-  YouTube Studio".
+  writable on `videos.insert`/`videos.update`? Write yes/no in Facts. Task 1.5's `yt_upload.py` sends it from the
+  plan item's `is_ai_generated`; if the answer is no, remove that one line and the release message says "set the
+  AI label in YouTube Studio".
+- [ ] Step 3: Read the Claude Code subagent docs (https://docs.claude.com/en/docs/claude-code/sub-agents) and hooks docs
+  (https://docs.claude.com/en/docs/claude-code/hooks). Confirm: subagent frontmatter accepts `disallowedTools` (with an
+  `mcp__*` pattern) and `hooks:` (PreToolUse, exit code 2 blocks the call); `$CLAUDE_PROJECT_DIR` is set for hook
+  commands; which shell runs hook commands on Windows. Write the answers in Facts. If a field is not supported,
+  the guard test in Task 4.1 still runs `maker_guard.py` directly, and the maker card's "Never" line stays the
+  only fence for that field: note it in Facts.
 
 ---
 
-## Phase 1: public foundation (D14)
+## Phase 1: public foundation (D14, E22)
 
 ### Task 1.1: Leak test, then scrub the public files
 **Files:** Create `tests/test_public_leaks.py`. Modify the files the test lists (table below). Move owner-only files
@@ -204,9 +260,12 @@ to `private/`.
   outside git.
 - `vendored(rel) -> bool`: third-party packs (`ig-`, `yt-`, `x-`, `linkedin-`, `last30days`, `.claude/lib`,
   `.claude/references`) are checked for owner words only. Their generic key and home-folder examples are fine.
-- The owner-word pattern is case-insensitive. The path pattern is case-sensitive with a lookbehind, so `https://`
-  does not match. Only 4 exact public-identity lines are allowed (repo URL, marketplace line, plugin author,
-  LICENSE copyright).
+- The owner-word pattern is case-insensitive and includes the owner's audience region and language words (E22).
+  The time-zone short name is a separate case-sensitive pattern. The path pattern is case-sensitive with a
+  lookbehind, so `https://` does not match. Only 4 exact public-identity lines are allowed (repo URL, marketplace
+  line, plugin author, LICENSE copyright).
+- A line holding the marker `leak-ok:` followed by a reason is skipped. Use it only where a word is generic (for
+  example one language name in a list of greeting languages), never for an account detail.
 
 - [ ] Step 1: Write the test.
 `tests/test_public_leaks.py`:
@@ -219,7 +278,10 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 WORDS = re.compile("|".join([
     "vakka" + "chan", "skill" + "merce", "gz" + "nl", "gaz" + "ni", "prompt" + "-guy",
-    "ig-ai" + "-", "yt-ai" + "-", "re" + "f4", "poro" + "tta"]), re.I)
+    "ig-ai" + "-", "yt-ai" + "-", "re" + "f4", "poro" + "tta",
+    "mala" + "yalam", r"\bml" + r"en\b", r"\bin" + r"dia\b", "kol" + "kata"]), re.I)
+CASED = re.compile(r"\bI" + r"ST\b")             # the owner's time zone short name (case-sensitive)
+ALLOW_MARK = "leak" + "-ok"                       # a line ending in a `# leak-ok: <why>` comment is skipped
 PATHS = re.compile(r"(?<![A-Za-z])[A-Z]:[\\/]|Users[\\/]|api" + r"_key=")
 VENDORED = ("ig-", "yt-", "x-", "linkedin-", "last30days")   # third-party packs: owner words only
 SKIP_DIRS = {".git", "private", "node_modules", "__pycache__", ".playwright-mcp"}
@@ -248,10 +310,12 @@ def vendored(rel):
 def hits(rel, text):
     out = []
     for n, line in enumerate(text.splitlines(), 1):
+        if ALLOW_MARK + ":" in line:
+            continue
         clean = line
         for a in ALLOW:
             clean = a.sub("", clean)
-        if WORDS.search(clean) or (not vendored(rel) and PATHS.search(clean)):
+        if WORDS.search(clean) or CASED.search(clean) or (not vendored(rel) and PATHS.search(clean)):
             out.append(f"{rel}:{n}: {line.strip()[:120]}")
     return out
 
@@ -260,6 +324,11 @@ class PublicLeaks(unittest.TestCase):
     def test_patterns_catch_known_leaks(self):
         self.assertTrue(hits("a.md", "C:" + "\\Data\\x"))
         self.assertTrue(hits("a.md", "ig-ai" + "-tools"))
+        for word in ("Mala" + "yalam captions", "the ml" + "en text", "In" + "dia date", "Asia/Kol" + "kata",
+                     "6 pm I" + "ST"):
+            self.assertTrue(hits("a.md", word), word)
+        self.assertFalse(hits("a.md", "the list is mlenient, indiana, Istanbul"))
+        self.assertFalse(hits("a.py", "OFFSET = 5.5  # " + "leak" + "-ok: owner default, see docstring"))
         self.assertFalse(hits("a.md", "see https://example.com and github.com/gaz" + "nil/social-os"))
         self.assertFalse(hits(".claude/skills/ig-reel/x.md", "API_KEY=" + "x in Us" + "ers/"))
 
@@ -281,7 +350,8 @@ if __name__ == "__main__":
     unittest.main()
 ```
 - [ ] Step 2: Run `python -m unittest tests.test_public_leaks -v`. Expected: `test_patterns_catch_known_leaks`
-  passes. `test_no_leaks_in_tracked_files` FAILS and lists about 131 lines in 31 files.
+  passes. `test_no_leaks_in_tracked_files` FAILS and lists about 206 lines in 37 files (measured on commit
+  `8f6455b`; this plan file and its design and status files are already clean).
 - [ ] Step 3: Fix every listed line with this substitution table (the same rule for every file; do not quote the
   old text anywhere public):
 
@@ -294,46 +364,49 @@ if __name__ == "__main__":
 | the owner's DM app by name | "the DM tool (config `dm_route`)" |
 | the owner's prompt/video repo or reel names | "the owner's private notes" |
 | a private preset or reference name | `<private presets>` |
-| a region/audience phrase in a skill (city, language pair, "India time") | "the account's audience profile (`private/accounts/<id>/profile.md`: region, languages, time zone)" |
-| `relatabilityScore` in skill text | `audienceFitScore` (Task 1.5 makes the code read both) |
+| a region, country, city, language pair or local time-zone name/label in a skill or doc | "the account's audience profile (`private/accounts/<id>/profile.md`: region, languages, time zone)"; a date/time label -> "the account's local date/time" |
+| the bilingual script field name in docs and skills | "the second-language script field (see `private/`)" |
+| a fixed time-zone constant in code | read `settings/main.timezone` (the owner's data already holds it), fallback `"UTC"` |
 | a test fixture with a drive path (`tests/test_preflight.py`) | `"videos/a.mp4"` |
 
-Files to fix in place (line numbers as of commit `05f4eff`; re-run the test to confirm):
+The `relatabilityScore` field keeps its name (E24); only the region words around it change.
+
+Files to fix in place (line numbers as of commit `8f6455b`; re-run the test to confirm):
 
 | File | Lines |
 |---|---|
 | `LESSONS.md` | 30-32, 47, 105 |
-| `RULES.md` | 36, 46, 47, 83 (the safe-zone line becomes "Safe zone: `pipeline/specs/instagram.md`") |
-| `SKILLS.md` | 18, 52, 54, 57 |
+| `RULES.md` | 36, 46, 47, 83; line 42 (safe zone) becomes "Safe zone: `pipeline/specs/instagram.md`" |
+| `SKILLS.md` | 18, 52, 54, 57, 59 |
 | `.claude/skills/sos-account/SKILL.md` | 9 |
-| `.claude/skills/sos-create/SKILL.md` | 17 |
-| `.claude/skills/sos-inbox/SKILL.md` | 13 (account id in the example request) |
-| `.claude/skills/sos-radar/SKILL.md` | 15, 21 |
-| `.claude/skills/sos-research/SKILL.md` | 27, 30, 34, 56 |
+| `.claude/skills/sos-create/SKILL.md` | 14, 17 |
+| `.claude/skills/sos-inbox/SKILL.md` | 9, 13 (account id in the example request) |
+| `.claude/skills/sos-learn/SKILL.md` | 11, 15 |
+| `.claude/skills/sos-radar/SKILL.md` | 15, 21, 31 |
+| `.claude/skills/sos-research/SKILL.md` | 3, 27, 30, 34, 51, 56 |
+| `.claude/skills/sos-results/SKILL.md` | 19 (-> "the account's local date") |
 | `.claude/skills/sos-schedules/SKILL.md` | 8 |
 | `.claude/skills/sos-studio/SKILL.md` | 12, 13, 18, 23 |
-| `.claude/skills/sos-results/SKILL.md` | 19 ("India date" -> "the account's local date") |
-| `.claude/skills/sos-learn/SKILL.md` | region lines |
-| `dashboard/README.md` | 23 |
-| `docs/DATA.md` | 10, the "India time" line |
-| `docs/WISHLIST.md` | 12 |
-| `docs/skill-audit.md` | all hits |
-| `docs/plans/2026-10-30-phase-1-foundation.md`, `2026-10-31-phase-3-video-studio.md`, `2026-11-08-v2-social-partner.md`, `2026-11-21-v26-requests.md` | all hits |
-| `docs/status/research.md` | 8, 15 |
-| `docs/status/pipeline.md` | the Gotchas ffmpeg line (already redacted by this plan's author) |
+| `dashboard/README.md` | 15, 18, 23 |
+| `dashboard/index.html` | all 34 hits: the demo seed data becomes neutral (English, no region); the fixed time-zone constant reads `settings/main.timezone` with `"UTC"` fallback; every time label shows the zone from `Intl.DateTimeFormat(undefined, {timeZone: TZ, timeZoneName: "short"})`; the greeting-language list line gets `// leak-ok: one of many greeting languages`. The live artifact is republished only with the owner's yes (the dashboard skill's normal publish). |
+| `docs/DATA.md` | 6, 10, 11, 13, 15, 23 |
+| `docs/WISHLIST.md` | 12, 16 |
+| `docs/skill-audit.md` | 13, 23, 27, 33 |
+| `docs/plans/2026-10-30-phase-1-foundation.md`, `2026-10-31-phase-3-video-studio.md`, `2026-11-08-v2-social-partner.md`, `2026-11-21-v26-requests.md`, `2026-11-23-growth-upgrade.md` | all hits |
+| `docs/status/research.md` | 6, 8, 15 |
 | `engine/create/README.md` | 11, 13 |
 | `engine/research/README.md` | 12 |
 | `platforms/instagram/README.md` | 16 |
-| `tools/sos/yt_upload.py` | docstring (Task 1.5) |
+| `tools/sos/yt_upload.py` | replaced whole in Task 1.5 (run 1.5 Step 3 now, before Step 5 here) |
 | `tools/sos/yt_channel.py` | 7 |
+| `tools/sos/results.py`, `tests/test_results.py`, `tests/test_queue.py` | the zone-name constant is renamed `LOCAL_OFFSET` (same value; the owner default, "a `timezone` config read is a later change" in the docstring); test comments say "local" |
 | `tests/test_preflight.py` | 90 |
 
-  - `tools/sos/results.py` and its tests keep their fixed IST offset. It is an internal default, not a name; it
-    is noted in `tools/sos/results.py`'s docstring as "owner default; a `timezone` config read is a later change".
   - Git history is NOT rewritten (decided in D14). Old commits keep the old text; the leak test guards everything
     from now on.
 - [ ] Step 4 **[owner yes: removes public files]**:
   - Move `docs/status/accounts.md`, `docs/status/content.md` and `docs/status/history.md` to `private/status/`.
+    `docs/status/pipeline.md` stays public (the plan author keeps it clean).
   - Move these sections of `CLAUDE.md` to `private/CLAUDE.md`:
     - "2. STATUS" (the tree, "Where we are", "Next", "Agent pipeline");
     - "3. WHERE THINGS LIVE";
@@ -342,11 +415,11 @@ Files to fix in place (line numbers as of commit `05f4eff`; re-run the test to c
     - "6. QUEUE" (including the finds pointer).
   - Then replace `CLAUDE.md` with the neutral file from Task 7.3. In `private/`: `git add` + commit there.
 - [ ] Step 5: `python -m unittest tests.test_public_leaks -v`. Expected: 2 tests OK. Then run the full suite.
-- [ ] Step 6: Commit: `git add -A && git commit -m "Leak test + scrub owner details from public files (D14)"`.
+- [ ] Step 6: Commit: `git add -A && git commit -m "Leak test + scrub owner details from public files (D14, E22)"`.
 
 ### Task 1.2: CI
 **Files:** Create `.github/workflows/test.yml`.
-- [ ] Step 1: Write it.
+- [ ] Step 1: Write it (2 jobs, E24).
 `.github/workflows/test.yml`:
 ```yaml
 name: test
@@ -356,8 +429,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
-        python: ["3.11", "3.13"]
+        include:                    # 2 jobs: oldest supported Python on Linux, newest on Windows (E24)
+          - {os: ubuntu-latest, python: "3.11"}
+          - {os: windows-latest, python: "3.13"}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -377,8 +451,8 @@ jobs:
 ```
 - [ ] Step 2: Validate locally that the run command works: `python -m unittest discover -s tests -p "test_*.py"`.
   It must pass, or skip only the ffmpeg/node/Chrome tests.
-- [ ] Step 3: Commit `"CI: ubuntu + windows, Python 3.11 and 3.13"`. Pushing (which runs CI) is a normal push of
-  this public repo, done with the rest of the phase.
+- [ ] Step 3: Commit `"CI: ubuntu 3.11 + windows 3.13"`. Pushing (which runs CI) is a normal push of this public
+  repo, done with the rest of the phase.
 
 ### Task 1.3: Config with validation and CONFIG.md
 **Files:** Create `tools/pipeline/__init__.py` (empty), `tools/pipeline/config.py`, `pipeline/CONFIG.md`,
@@ -387,16 +461,21 @@ jobs:
 
 **Interfaces:**
 - `DEFAULTS: dict`: every key with its default; also the list of allowed keys.
-- `ROUTES = {"manual", "direct", "composio"}`, `STT = {"auto", "elevenlabs", "whisper", "none"}`,
-  `CAPTION_MODES = {"spoken", "translated"}`, `PATH_KEYS`.
+- `ROUTES = ("manual", "composio")` (YouTube is never a route, E5), `STT = ("auto", "elevenlabs", "whisper",
+  "none")`, `CAPTION_MODES = ("spoken", "translated")`, `PATH_KEYS`, `OBJECT_KEYS = ("youtube_slot", "defaults")`
+  (merged key by key with the defaults, never replaced).
 - `class ConfigError(ValueError)`.
 - `parse_tz(name) -> tzinfo`: IANA name, `"UTC"`, or a fixed `"+05:30"` offset. ConfigError if unknown.
-- `validate(cfg) -> list[str]` (problems; empty = ok).
+- `validate(cfg) -> list[str]` (problems; empty = ok). Besides unknown keys and enum values it checks number
+  types, `timezone` is text, `targets` is a non-empty list (no `youtube.*`), `daily_workflow` is a name or a
+  per-account object, `youtube_slot` times are `HH:MM`, and `max_freeze_s >= max_frame_gap_s`.
 - `route_for(cfg, target) -> str`: lookup order is exact target, then platform, then `"*"`, then `manual`.
+- `workflow_for(cfg, account) -> str`: `daily_workflow` as a name, or per account with a `"*"` fallback.
 - `load_config(root, path=None) -> dict`:
   - read order: `path`, else `$PIPELINE_CONFIG`, else `<root>/pipeline.config.json`, else defaults;
   - reads utf-8-sig;
-  - resolves `PATH_KEYS` against `root` (with `~` expanded);
+  - resolves `PATH_KEYS` against `root`, with environment variables and `~` expanded (an unset variable is an
+    error, E19);
   - raises ConfigError listing every problem.
 - [ ] Step 1: Write the test.
 `tests/test_pipeline_config.py`:
@@ -448,16 +527,46 @@ class ConfigTest(unittest.TestCase):
             self.assertIn(bad, msg)
 
     def test_per_type_routes(self):
-        self.write({"publish_route": {"instagram.reel": "composio", "youtube": "direct", "*": "manual"}})
+        self.write({"publish_route": {"instagram.reel": "composio", "*": "manual"}})
         cfg = C.load_config(self.root)
         self.assertEqual(C.route_for(cfg, "instagram.reel"), "composio")
         self.assertEqual(C.route_for(cfg, "instagram.story"), "manual")
-        self.assertEqual(C.route_for(cfg, "youtube.short"), "direct")
 
-    def test_direct_only_for_youtube(self):
-        self.write({"publish_route": {"instagram.reel": "direct"}})
+    def test_no_direct_route_youtube_goes_through_the_hub(self):                      # E5
+        self.write({"publish_route": {"youtube.short": "direct"}})
         with self.assertRaises(C.ConfigError):
             C.load_config(self.root)
+        self.write({"targets": ["instagram.reel", "youtube.short"]})
+        with self.assertRaisesRegex(C.ConfigError, "Posting Hub"):
+            C.load_config(self.root)
+
+    def test_paths_expand_environment_variables(self):                              # E19
+        self.write({"jobs_dir": "$SOS_TEST_MEDIA/jobs"})
+        os.environ["SOS_TEST_MEDIA"] = str(self.root / "media")
+        try:
+            self.assertEqual(Path(C.load_config(self.root)["jobs_dir"]), self.root / "media" / "jobs")
+        finally:
+            os.environ.pop("SOS_TEST_MEDIA")
+        with self.assertRaisesRegex(C.ConfigError, "not set"):
+            C.load_config(self.root)
+
+    def test_objects_merge_and_types_are_checked(self):                               # E26
+        self.write({"defaults": {"account": "ig-example"}, "youtube_slot": {"time": "19:30"}})
+        cfg = C.load_config(self.root)
+        self.assertEqual(cfg["defaults"], {"preset": "select", "camera": "faceless", "account": "ig-example"})
+        self.assertEqual(cfg["youtube_slot"], {"cutoff": "16:00", "time": "19:30"})
+        self.write({"timezone": 5, "targets": "instagram.reel", "youtube_slot": {"cutoff": "25:00"},
+                    "max_freeze_s": 1.0})
+        with self.assertRaises(C.ConfigError) as e:
+            C.load_config(self.root)
+        for bad in ("timezone must be text", "targets must be", "youtube_slot.cutoff", "max_freeze_s must be"):
+            self.assertIn(bad, str(e.exception))
+
+    def test_daily_workflow_per_account(self):                                        # E26
+        cfg = {**C.DEFAULTS, "daily_workflow": {"ig-example": "faceless-reel", "*": "daily-reel"}}
+        self.assertEqual(C.workflow_for(cfg, "ig-example"), "faceless-reel")
+        self.assertEqual(C.workflow_for(cfg, "other"), "daily-reel")
+        self.assertEqual(C.workflow_for(C.DEFAULTS), "daily-reel")
 
     def test_bom_and_relative_paths(self):
         (self.root / "private").mkdir()
@@ -500,20 +609,21 @@ import os
 from datetime import timedelta, timezone
 from pathlib import Path
 
-ROUTES = ("manual", "direct", "composio")
+ROUTES = ("manual", "composio")          # YouTube goes through the Posting Hub (E5), never a route here
 STT = ("auto", "elevenlabs", "whisper", "none")
 CAPTION_MODES = ("spoken", "translated")
 PATH_KEYS = ("jobs_dir", "results_log", "presets_file", "specs_file", "inbox_dir", "voice_file",
-             "cover_notes", "originality_corpus", "status_file")
+             "cover_notes", "originality_corpus", "youtube_plan", "ffmpeg_dir", "chrome_bin")
+OBJECT_KEYS = ("youtube_slot", "defaults")      # merged key by key with DEFAULTS, never replaced
 
 DEFAULTS = {
     "jobs_dir": "jobs",
     "results_log": "jobs/results.jsonl",
-    "status_file": "jobs/STATUS.md",
     "presets_file": None,
     "specs_file": "pipeline/specs/instagram.md",
     "timezone": "UTC",
     "language": "en",
+    "speech_language": None,
     "caption_mode": "spoken",
     "stt": "auto",
     "scribe_model": "scribe_v2",
@@ -523,6 +633,8 @@ DEFAULTS = {
     "cover_notes": None,
     "publish_route": "manual",
     "targets": ["instagram.reel"],
+    "youtube_plan": None,
+    "daily_workflow": "daily-reel",
     "dm_route": None,
     "public_lessons": True,
     "max_video_seconds": 45,
@@ -539,12 +651,12 @@ DEFAULTS = {
     "lufs_tolerance": 1.0,
     "true_peak_max": -1.0,
     "min_ssim": 0.90,
-    "max_freeze_s": 2.0,
+    "max_freeze_s": 4.0,
     "cover_min_text_px_grid": 12,
     "grid_tile_px": 360,
     "chrome_bin": None,
+    "ffmpeg_dir": None,
     "max_subagent_calls": 8,
-    "outlier_min_multiple": 3.0,
     "youtube_slot": {"cutoff": "16:00", "time": "18:00"},
     "defaults": {"preset": "select", "camera": "faceless"},
 }
@@ -575,13 +687,16 @@ def _route_errors(route):
         return [] if route in ROUTES else [f"publish_route '{route}' must be one of {ROUTES}"]
     if not isinstance(route, dict):
         return ["publish_route must be a string or an object like {\"instagram.reel\": \"composio\", \"*\": \"manual\"}"]
-    errs = []
-    for key, val in route.items():
-        if val not in ROUTES:
-            errs.append(f"publish_route['{key}'] = '{val}' must be one of {ROUTES}")
-        elif val == "direct" and not (key.startswith("youtube") or key == "*"):
-            errs.append(f"publish_route['{key}'] = 'direct' is only built for youtube (tools/sos/yt_upload.py)")
-    return errs
+    return [f"publish_route['{key}'] = '{val}' must be one of {ROUTES}" for key, val in route.items()
+            if val not in ROUTES]
+
+
+def _hm_ok(text):
+    try:
+        h, m = str(text).split(":")
+        return 0 <= int(h) < 24 and 0 <= int(m) < 60 and len(m) == 2
+    except ValueError:
+        return False
 
 
 def validate(cfg):
@@ -596,11 +711,35 @@ def validate(cfg):
             errs.append(f"{k} must be a number")
     if not isinstance(cfg.get("public_lessons"), bool):
         errs.append("public_lessons must be true or false")
-    try:
-        parse_tz(cfg.get("timezone", "UTC"))
-    except ConfigError as e:
-        errs.append(str(e))
+    if not isinstance(cfg.get("targets"), (list, dict)) or not cfg.get("targets"):
+        errs.append("targets must be a non-empty list like [\"instagram.reel\"]")
+    elif any(str(t).startswith("youtube") for t in cfg["targets"]):
+        errs.append("YouTube is not a pipeline target: the Posting Hub owns it. Set youtube_plan instead")
+    if not isinstance(cfg.get("daily_workflow"), (str, dict)):
+        errs.append("daily_workflow must be a workflow name or {\"<account>\": \"<workflow>\", \"*\": ...}")
+    slot = cfg.get("youtube_slot") or {}
+    for k in ("cutoff", "time"):
+        if not _hm_ok(slot.get(k)):
+            errs.append(f"youtube_slot.{k} must be HH:MM (24 h), got {slot.get(k)!r}")
+    if all(isinstance(cfg.get(k), (int, float)) for k in ("max_freeze_s", "max_frame_gap_s")) \
+            and cfg["max_freeze_s"] < cfg["max_frame_gap_s"]:
+        errs.append("max_freeze_s must be >= max_frame_gap_s (a planned still shot would fail as a freeze)")
+    if not isinstance(cfg.get("timezone"), str):
+        errs.append("timezone must be text like \"UTC\", \"+05:30\" or an IANA name")
+    else:
+        try:
+            parse_tz(cfg["timezone"])
+        except ConfigError as e:
+            errs.append(str(e))
     return errs
+
+
+def workflow_for(cfg, account=None):
+    """The daily workflow of an account: config daily_workflow as a name, or per account with a '*' fallback."""
+    wf = cfg["daily_workflow"]
+    if isinstance(wf, str):
+        return wf
+    return wf.get(account) or wf.get("*") or "daily-reel"
 
 
 def route_for(cfg, target):
@@ -621,13 +760,19 @@ def load_config(root, path=None):
             user = json.loads(path.read_text(encoding="utf-8-sig"))
         except json.JSONDecodeError as e:
             raise ConfigError(f"{path.name} is not valid JSON: {e}") from None
+        for key in OBJECT_KEYS:
+            if isinstance(user.get(key), dict):
+                user[key] = {**cfg[key], **user[key]}
         cfg.update(user)
     errs = validate(cfg)
     if errs:
         raise ConfigError("; ".join(errs))
     for key in PATH_KEYS:
         if cfg[key]:
-            p = Path(cfg[key]).expanduser()
+            text = os.path.expandvars(cfg[key])          # "$SOS_MEDIA_DIR/jobs" keeps media out of git (E19)
+            if "$" in text:
+                raise ConfigError(f"{key} = {cfg[key]!r}: environment variable not set")
+            p = Path(text).expanduser()
             cfg[key] = str(p if p.is_absolute() else root / p)
     return cfg
 ```
@@ -637,17 +782,18 @@ def load_config(root, path=None):
 
 Copy `pipeline.config.example.json` to `pipeline.config.json` (git-ignored) and change only what you need.
 No file = every default below. Another place: set the env `PIPELINE_CONFIG=/path/to/file.json`.
-Unknown keys and bad values stop the CLI with `{"error": ...}`. Relative paths are read from the repo root.
+Unknown keys and bad values stop the CLI with `{"error": ...}`. Relative paths are read from the repo root;
+paths may use `~` and environment variables (`$SOS_MEDIA_DIR/jobs` keeps videos out of git).
 
 | Key | Values | Default | Needs |
 |---|---|---|---|
 | `jobs_dir` | folder | `jobs` | nothing |
 | `results_log` | file | `jobs/results.jsonl` | nothing |
-| `status_file` | file | `jobs/STATUS.md` | nothing (one "where we are" line per gate) |
 | `presets_file` | JSON file or null | null | your own presets (merged over `pipeline/presets.json`) |
 | `specs_file` | markdown file | `pipeline/specs/instagram.md` | must hold the `SAFE BOX = ...` and `3:4 = ...` lines |
 | `timezone` | `UTC`, `+05:30`, or IANA name | `UTC` | IANA names on Windows need `pip install tzdata` |
-| `language` | ISO code | `en` | nothing |
+| `language` | ISO code | `en` | the CAPTION language |
+| `speech_language` | ISO code or null | null | the spoken language sent to STT; null = auto-detect |
 | `caption_mode` | `spoken` / `translated` | `spoken` | `translated` = speech in one language, captions in another |
 | `stt` | `auto` / `elevenlabs` / `whisper` / `none` | `auto` | elevenlabs: `ELEVENLABS_API_KEY`; whisper: `pip install faster-whisper` |
 | `scribe_model` | ElevenLabs model id | `scribe_v2` | checked in Phase 0 |
@@ -655,8 +801,10 @@ Unknown keys and bad values stop the CLI with `{"error": ...}`. Relative paths a
 | `inbox_dir` | folder or null | null | where you drop recordings (newest file is used) |
 | `voice_file` | file or null | null | your account voice notes |
 | `cover_notes` | file or null | null | your cover rules |
-| `publish_route` | `manual` / `direct` / `composio`, or an object per `platform.format` | `manual` | composio: a connected account; direct: YouTube OAuth (`tools/sos/yt_upload.py auth`) |
+| `publish_route` | `manual` / `composio`, or an object per `platform.format` | `manual` | composio: a connected account. YouTube is never a route: see `youtube_plan` |
 | `targets` | list of `platform.format` | `["instagram.reel"]` | a route for each |
+| `youtube_plan` | JSON plan file or null | null | the Posting Hub's YouTube queue; set = each finished reel gets a fresh YouTube slot (`yt_slot`) |
+| `daily_workflow` | workflow name, or `{"<account>": name, "*": name}` | `daily-reel` | filmed = `daily-reel`, voice only = `faceless-reel` |
 | `dm_route` | name of your comment-to-DM tool, or null | null | that tool's own setup |
 | `public_lessons` | true / false | true | false = lessons go to `private/` |
 | `max_video_seconds` | number | 45 | nothing |
@@ -673,14 +821,14 @@ Unknown keys and bad values stop the CLI with `{"error": ...}`. Relative paths a
 | `lufs_tolerance` | LU | 1.0 | ffmpeg |
 | `true_peak_max` | dBTP | -1.0 | ffmpeg |
 | `min_ssim` | 0-1 | 0.90 | starting value, tuned from health |
-| `max_freeze_s` | seconds | 2.0 | starting value |
+| `max_freeze_s` | seconds | 4.0 | must be >= `max_frame_gap_s` |
 | `cover_min_text_px_grid` | px | 12 | starting value |
 | `grid_tile_px` | px | 360 | starting value |
-| `chrome_bin` | path or null | null | Chrome/Chromium/Edge for still and caption checks |
+| `chrome_bin` | path or null | null | Chrome/Chromium/Edge; null = PATH, then the usual install folders |
+| `ffmpeg_dir` | folder or null | null | the folder holding `ffmpeg` + `ffprobe`; null = PATH |
 | `max_subagent_calls` | number | 8 | the budget per job |
-| `outlier_min_multiple` | number | 3.0 | nothing |
-| `youtube_slot` | `{"cutoff","time"}` (local times) | `{"cutoff":"16:00","time":"18:00"}` | only with a youtube target |
-| `defaults` | object merged into every new job's seed | `{"preset":"select","camera":"faceless"}` | nothing |
+| `youtube_slot` | `{"cutoff","time"}` (HH:MM local) | `{"cutoff":"16:00","time":"18:00"}` | only with `youtube_plan`; merged key by key |
+| `defaults` | object merged into every new job's seed (your keys are added to these, not replacing them) | `{"preset":"select","camera":"faceless"}` | nothing |
 ```
 `pipeline.config.example.json`:
 ```json
@@ -693,20 +841,73 @@ Unknown keys and bad values stop the CLI with `{"error": ...}`. Relative paths a
   "defaults": {"preset": "select", "camera": "faceless", "niche": "free AI tools", "account": "ig-example"}
 }
 ```
-- [ ] Step 4: Run the test again. Expected: 10 tests OK.
-- [ ] Step 5: Commit `"Pipeline config: defaults, validation, CONFIG.md (D14)"`.
+- [ ] Step 4: Run the test again. Expected: 13 tests OK.
+- [ ] Step 5: Commit `"Pipeline config: defaults, validation, CONFIG.md (D14, E26)"`.
 
-### Task 1.4: `doctor`
-**Files:** Create `tools/pipeline/doctor.py`, `tests/test_pipeline_doctor.py`.
+### Task 1.4: One tool finder + `doctor`
+**Files:** Create `tools/pipeline/env.py`, `tools/pipeline/doctor.py`, `tests/test_pipeline_env.py`,
+`tests/test_pipeline_doctor.py`.
 
 **Interfaces:**
-- `rows(cfg_error, chrome_bin, which, run, find_spec, version) -> list[dict]`:
+- `env.ToolMissing(OSError)`: the message names the tool and the fix ("ffmpeg not found... Fix: ...").
+- `env.find_chrome(cfg, which, exists, env) -> str|None`: config `chrome_bin`, then PATH (`chrome`,
+  `google-chrome`, `chromium`, `msedge`...), then the Program Files Chrome/Edge folders and macOS `/Applications`.
+- `env.find_tool(name, cfg, which, exists) -> str|None`: config `ffmpeg_dir` first (`name` or `name.exe`), then
+  PATH. `env.tool(name, cfg)` and `env.chrome(cfg)` raise `ToolMissing` instead of returning None.
+- `env.npx(which)`: the full path of `npx` (Windows needs `npx.cmd` by full path for subprocess).
+- Every wrapper in `checks.py`, `video.py`, `stills.py` and `doctor` uses these: one finder, one config (E10).
+- `doctor.rows(cfg_error=None, cfg=None, which, run, find_spec, version, exists, environ) -> list[dict]`:
   - each row is `{"tool", "ok", "need", "fix"}`, where `need` is `pipeline`, `video` or `optional`;
+  - an `stt` row warns when `stt: auto` has no ElevenLabs key and no faster-whisper (the align step would fall
+    back to script timing and ask the owner);
   - every dependency is injected, so tests never touch the machine.
-- `node_major(text) -> int|None`.
-- `ok_for_pipeline(rows) -> bool`: only `pipeline` rows count.
-- The CLI command `doctor` (Task 2.4) prints `{"ok", "rows"}` and always runs, even with a broken config.
-- [ ] Step 1: Write the test.
+- `node_major(text) -> int|None`. `ok_for_pipeline(rows) -> bool`: only `pipeline` rows count.
+- The CLI command `doctor` (Task 2.4) prints `{"ok_for_pipeline", "checks"}` and always runs, even with a broken
+  config (it then uses defaults and shows the config error as a row).
+- [ ] Step 1: Write the tests.
+`tests/test_pipeline_env.py`:
+```python
+import unittest
+
+from tools.pipeline import env
+
+
+class Env(unittest.TestCase):
+    def test_chrome_config_then_path_then_install_folders(self):
+        self.assertEqual(env.find_chrome({"chrome_bin": "/opt/c"}, exists=lambda p: True), "/opt/c")
+        self.assertIsNone(env.find_chrome({"chrome_bin": "/opt/c"}, exists=lambda p: False))
+        self.assertEqual(env.find_chrome({}, which=lambda n: "/usr/bin/chromium" if n == "chromium" else None),
+                         "/usr/bin/chromium")
+        pf = {"PROGRAMFILES": "/pf"}
+        got = env.find_chrome({}, which=lambda n: None, exists=lambda p: p.endswith("msedge.exe"), env=pf)
+        self.assertTrue(got.endswith("msedge.exe"))
+        mac = env.find_chrome({}, which=lambda n: None, exists=lambda p: p.startswith("/Applications/Google"), env={})
+        self.assertIn("Google Chrome.app", mac)
+
+    def test_missing_tools_raise_and_name_the_tool(self):
+        with self.assertRaises(env.ToolMissing) as e:
+            env.chrome({}, which=lambda n: None, exists=lambda p: False, env={})
+        self.assertIn("chrome not found", str(e.exception))
+        self.assertIsInstance(e.exception, OSError)
+        with self.assertRaises(env.ToolMissing) as e:
+            env.tool("ffprobe", {"ffmpeg_dir": "/x"}, exists=lambda p: False)
+        self.assertIn("ffprobe not found", str(e.exception))
+
+    def test_ffmpeg_dir_wins_over_path(self):
+        got = env.find_tool("ffmpeg", {"ffmpeg_dir": "/ff/bin"}, which=lambda n: "/stale/ffmpeg",
+                            exists=lambda p: p.replace("\\", "/") == "/ff/bin/ffmpeg.exe")
+        self.assertEqual(got.replace("\\", "/"), "/ff/bin/ffmpeg.exe")
+        self.assertEqual(env.find_tool("ffmpeg", {}, which=lambda n: "/usr/bin/ffmpeg"), "/usr/bin/ffmpeg")
+
+    def test_npx_full_path(self):
+        self.assertEqual(env.npx(which=lambda n: "/node/npx.CMD"), "/node/npx.CMD")
+        with self.assertRaises(env.ToolMissing):
+            env.npx(which=lambda n: None)
+
+
+if __name__ == "__main__":
+    unittest.main()
+```
 `tests/test_pipeline_doctor.py`:
 ```python
 import unittest
@@ -717,7 +918,7 @@ from tools.pipeline import doctor
 
 def fake_run(outputs):
     def run(cmd, **kw):
-        text = outputs.get(cmd[0])
+        text = outputs.get(cmd[0].replace("\\", "/").split("/")[-1])
         return SimpleNamespace(returncode=0 if text else 1, stdout=text or "", stderr="")
     return run
 
@@ -725,13 +926,23 @@ def fake_run(outputs):
 class DoctorTest(unittest.TestCase):
     def test_bare_machine_still_ok_for_pipeline(self):
         table = doctor.rows(which=lambda n: "/usr/bin/git" if n == "git" else None,
-                            run=fake_run({}), find_spec=lambda n: None, version=(3, 11, 4))
+                            run=fake_run({}), find_spec=lambda n: None, version=(3, 11, 4), exists=lambda p: False,
+                            environ={})
         by = {r["name"]: r for r in table}
         self.assertEqual(by["python"]["status"], "OK")
         self.assertEqual(by["ffmpeg"]["status"], "MISSING")
         self.assertIn("ffmpeg", by["ffmpeg"]["install"])
         self.assertEqual(by["ffmpeg"]["need"], "video")
         self.assertTrue(doctor.ok_for_pipeline(table))
+        self.assertEqual(by["stt"]["status"], "MISSING")                  # E26: auto, no key, no whisper
+        self.assertEqual(by["stt"]["need"], "optional")
+
+    def test_ffmpeg_dir_and_chrome_bin_from_config(self):                 # E10
+        table = doctor.rows(cfg={"ffmpeg_dir": "/ff", "chrome_bin": "/c/chrome"}, which=lambda n: None,
+                            run=fake_run({}), find_spec=lambda n: None, version=(3, 13, 0),
+                            exists=lambda p: True, environ={})
+        by = {r["name"]: r for r in table}
+        self.assertEqual((by["ffmpeg"]["status"], by["chrome"]["detail"]), ("OK", "/c/chrome"))
 
     def test_old_python_and_old_node_fail(self):
         table = doctor.rows(which=lambda n: "/x/" + n, run=fake_run({"node": "v20.11.0", "npx": "0.5.1"}),
@@ -756,32 +967,118 @@ class DoctorTest(unittest.TestCase):
 if __name__ == "__main__":
     unittest.main()
 ```
-- [ ] Step 2: Run it. Expected: `ModuleNotFoundError`.
+- [ ] Step 2: Run them. Expected: `ModuleNotFoundError`.
 - [ ] Step 3: Implement.
+`tools/pipeline/env.py`:
+```python
+"""Where the outside tools are. One place for every wrapper, the doctor and the kit's stills (E10).
+A missing tool raises ToolMissing (an OSError): the CLI prints {"error"} and the job does NOT advance, so a
+machine problem is never counted as a quality fail of the maker's work."""
+import os
+import shutil
+from pathlib import Path
+
+CHROMES = ("chrome", "google-chrome", "google-chrome-stable", "chromium", "chromium-browser", "msedge")
+INSTALL = {
+    "ffmpeg": "install FFmpeg (winget install Gyan.FFmpeg / brew install ffmpeg / apt install ffmpeg) "
+              "or set ffmpeg_dir in pipeline.config.json",
+    "ffprobe": "comes with FFmpeg; or set ffmpeg_dir in pipeline.config.json",
+    "chrome": "install Chrome, Chromium or Edge, or set chrome_bin in pipeline.config.json",
+    "npx": "install Node.js 22 or newer from nodejs.org (npx comes with it)",
+}
+
+
+class ToolMissing(OSError):
+    def __init__(self, name, detail=""):
+        super().__init__(f"{name} not found{': ' + detail if detail else ''}. Fix: {INSTALL.get(name, 'install ' + name)}")
+        self.tool = name
+
+
+def chrome_paths(env=os.environ):
+    """The usual install folders, after PATH: Windows Program Files, macOS /Applications."""
+    out = []
+    for var in ("PROGRAMFILES", "PROGRAMFILES(X86)", "LOCALAPPDATA"):
+        base = env.get(var)
+        if base:
+            out += [str(Path(base) / "Google" / "Chrome" / "Application" / "chrome.exe"),
+                    str(Path(base) / "Microsoft" / "Edge" / "Application" / "msedge.exe")]
+    out += ["/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+            "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+            "/Applications/Chromium.app/Contents/MacOS/Chromium"]
+    return out
+
+
+def find_chrome(cfg=None, which=shutil.which, exists=os.path.exists, env=os.environ):
+    """config chrome_bin, then PATH, then the usual install folders. None when nothing is found."""
+    given = (cfg or {}).get("chrome_bin")
+    if given:
+        return given if exists(given) else None
+    for name in CHROMES:
+        if which(name):
+            return which(name)
+    return next((p for p in chrome_paths(env) if exists(p)), None)
+
+
+def chrome(cfg=None, **kw):
+    found = find_chrome(cfg, **kw)
+    if not found:
+        raise ToolMissing("chrome", f"chrome_bin={(cfg or {}).get('chrome_bin')!r}, not on PATH or in the usual folders")
+    return found
+
+
+def find_tool(name, cfg=None, which=shutil.which, exists=os.path.exists):
+    """ffmpeg / ffprobe: config ffmpeg_dir first (owner PCs where PATH holds a stale folder), then PATH."""
+    folder = (cfg or {}).get("ffmpeg_dir")
+    if folder:
+        for cand in (Path(folder) / name, Path(folder) / f"{name}.exe"):
+            if exists(str(cand)):
+                return str(cand)
+        return None
+    return which(name)
+
+
+def tool(name, cfg=None, **kw):
+    found = find_tool(name, cfg, **kw)
+    if not found:
+        raise ToolMissing(name, f"ffmpeg_dir={(cfg or {}).get('ffmpeg_dir')!r}" if (cfg or {}).get("ffmpeg_dir") else "not on PATH")
+    return found
+
+
+def npx(which=shutil.which):
+    """Full path (npx.CMD on Windows), because subprocess cannot run a bare 'npx' there."""
+    found = which("npx")
+    if not found:
+        raise ToolMissing("npx")
+    return found
+```
 `tools/pipeline/doctor.py`:
 ```python
 """`python -m tools.pipeline.cli doctor`: what is installed, what is missing, and the one line that installs it.
 Only Python 3.11+ and git are needed for the pipeline itself; the rest is needed only for video steps."""
 import importlib.util
+import os
 import shutil
 import subprocess
 import sys
 
+from tools.pipeline import env
+
 INSTALL = {
     "python": "install Python 3.11 or newer from python.org",
     "git": "install git from git-scm.com",
-    "ffmpeg": "install ffmpeg (winget install Gyan.FFmpeg / brew install ffmpeg / apt install ffmpeg)",
-    "ffprobe": "comes with ffmpeg",
+    "ffmpeg": env.INSTALL["ffmpeg"],
+    "ffprobe": env.INSTALL["ffprobe"],
     "node": "install Node.js 22 or newer from nodejs.org",
     "hyperframes": "npm install -g hyperframes   (or run once: npx hyperframes doctor)",
     "faster_whisper": "pip install faster-whisper   (optional: free local speech-to-text)",
     "tzdata": "pip install tzdata   (only for IANA timezone names on Windows)",
-    "chrome": "install Chrome, Chromium or Edge, or set chrome_bin in pipeline.config.json",
+    "chrome": env.INSTALL["chrome"],
+    "stt": "speech-to-text: set ELEVENLABS_API_KEY or pip install faster-whisper (else captions are timed from "
+           "the script and you are asked to check them)",
     "config": "fix pipeline.config.json (see pipeline/CONFIG.md)",
 }
 VIDEO_ONLY = {"ffmpeg", "ffprobe", "node", "hyperframes", "chrome"}
-OPTIONAL = {"faster_whisper", "tzdata"}
-CHROMES = ("chrome", "google-chrome", "chromium", "chromium-browser", "msedge")
+OPTIONAL = {"faster_whisper", "tzdata", "stt"}
 
 
 def _version(run, cmd):
@@ -799,8 +1096,11 @@ def node_major(text):
         return None
 
 
-def rows(cfg_error=None, chrome_bin=None, which=shutil.which, run=subprocess.run,
-         find_spec=importlib.util.find_spec, version=sys.version_info):
+def rows(cfg_error=None, cfg=None, which=shutil.which, run=subprocess.run,
+         find_spec=importlib.util.find_spec, version=sys.version_info, exists=os.path.exists, environ=os.environ):
+    """One row per tool: {name, status OK|MISSING, need required|video|optional, detail, install}.
+    cfg = the loaded config (or None when it failed to load): chrome_bin, ffmpeg_dir and stt are read from it."""
+    cfg = cfg or {}
     out = []
 
     def add(name, ok, detail):
@@ -811,14 +1111,20 @@ def rows(cfg_error=None, chrome_bin=None, which=shutil.which, run=subprocess.run
     add("python", version >= (3, 11), ".".join(map(str, version[:3])))
     add("git", bool(which("git")), which("git") or "")
     for tool in ("ffmpeg", "ffprobe"):
-        add(tool, bool(which(tool)), which(tool) or "")
+        found = env.find_tool(tool, cfg, which=which, exists=exists)
+        add(tool, bool(found), found or "")
     node = _version(run, ["node", "--version"]) if which("node") else None
     add("node", node_major(node) is not None and node_major(node) >= 22, node or "")
-    hf = _version(run, ["npx", "--no-install", "hyperframes", "--version"]) if which("npx") else None
+    hf = _version(run, [which("npx"), "--no-install", "hyperframes", "--version"]) if which("npx") else None
     add("hyperframes", hf is not None, hf or "")
-    chrome = chrome_bin or next((which(c) for c in CHROMES if which(c)), None)
+    chrome = env.find_chrome(cfg, which=which, exists=exists, env=environ)
     add("chrome", bool(chrome), chrome or "")
-    add("faster_whisper", find_spec("faster_whisper") is not None, "")
+    whisper = find_spec("faster_whisper") is not None
+    add("faster_whisper", whisper, "")
+    key = bool(environ.get("ELEVENLABS_API_KEY"))
+    stt = cfg.get("stt", "auto")
+    add("stt", stt == "none" or (stt == "elevenlabs" and key) or (stt == "whisper" and whisper)
+        or (stt == "auto" and (key or whisper)), f"stt={stt}")
     add("tzdata", sys.platform != "win32" or find_spec("tzdata") is not None, "")
     add("config", cfg_error is None, cfg_error or "valid")
     return out
@@ -827,26 +1133,52 @@ def rows(cfg_error=None, chrome_bin=None, which=shutil.which, run=subprocess.run
 def ok_for_pipeline(table):
     return all(r["status"] == "OK" for r in table if r["need"] == "required")
 ```
-- [ ] Step 4: Run it. Expected: 4 tests OK.
-- [ ] Step 5: Commit `"Pipeline doctor: installed / missing with install lines"`.
+- [ ] Step 4: Run them. Expected: 4 + 5 tests OK.
+- [ ] Step 5: Commit `"Pipeline env finder + doctor: installed / missing with install lines (E10)"`.
 
-### Task 1.5: Env vars, audienceFitScore, ffmpeg skip, ignore list
-**Files:** Modify `tools/sos/yt_upload.py`, `tools/sos/radar.py`, `tests/test_deepdive.py`, `.gitignore`. Create
-`tests/test_yt_upload.py`, `tests/test_radar_audience.py`.
+### Task 1.5: `yt_upload` env vars and reschedule, ffmpeg skip, ignore list
+**Files:** Replace `tools/sos/yt_upload.py`. Create `tests/test_yt_upload.py`. Modify `tests/test_deepdive.py`,
+`.gitignore`.
 
 **Interfaces:**
 - `yt_upload.SECRETS = Path(os.environ.get("SOS_HOME") or Path.home() / ".social-os")`.
-- `yt_upload.LANG = os.environ.get("SOS_YT_LANG", "en")` is the default `lang` for plan items without one.
-- `radar.score_item` reads `audienceFitScore`, falling back to `relatabilityScore`.
-- [ ] Step 1: Write the tests.
+- `yt_upload.LANG = os.environ.get("SOS_YT_LANG", "en")` is the default `lang` for plan items without one. The
+  owner sets `SOS_YT_LANG` before this task merges (plan-private), so his queued uploads keep their language.
+- Plan items may carry `is_ai_generated` (sent as `status.containsSyntheticMedia`), `source` and `fresh`.
+- `reschedule_body(video_id, current_status, publish_at)`: `videos.update(part="status")` replaces the whole
+  status part, so the body re-sends every current writable field and drops the read-only ones
+  (`READ_ONLY = ("uploadStatus", "failureReason", "rejectionReason", "madeForKids")`); text that is not UTC `Z`
+  raises. `reschedule` reads the current status with `videos.list(part="status")` first.
+- CLI: `auth`, `upload PLAN [--limit N] [--yes]`, `reschedule VIDEO_ID ISO [--yes]` (no `--yes` = dry run).
+  `auth` is run by Claude; the owner's only step is clicking Allow in the browser window (E23).
+- [ ] Step 1: Write the test.
+`tests/test_yt_upload.py`:
 ```python
-# tests/test_yt_upload.py
 import os
 import unittest
 from tools.sos import yt_upload as Y
 
 
-class Upload(unittest.TestCase):
+class Reschedule(unittest.TestCase):
+    def test_body_moves_publish_time_and_stays_private(self):
+        self.assertEqual(Y.reschedule_body("abc", None, "2026-12-21T12:30:00Z"),
+                         {"id": "abc", "status": {"privacyStatus": "private", "publishAt": "2026-12-21T12:30:00Z",
+                                                  "selfDeclaredMadeForKids": False}})
+
+    def test_body_resends_current_status_without_read_only_keys(self):          # E26
+        cur = {"uploadStatus": "processed", "privacyStatus": "private", "publishAt": "2026-12-20T12:30:00Z",
+               "license": "youtube", "embeddable": True, "publicStatsViewable": True, "madeForKids": False,
+               "selfDeclaredMadeForKids": False, "containsSyntheticMedia": True, "failureReason": None}
+        st = Y.reschedule_body("abc", cur, "2026-12-21T12:30:00Z")["status"]
+        self.assertEqual(st["publishAt"], "2026-12-21T12:30:00Z")
+        self.assertTrue(st["containsSyntheticMedia"] and st["embeddable"])
+        for k in Y.READ_ONLY:
+            self.assertNotIn(k, st)
+
+    def test_refuses_non_utc_time(self):
+        with self.assertRaises(ValueError):
+            Y.reschedule_body("abc", None, "2026-12-21T18:00:00+05:30")
+
     def test_secrets_folder_follows_sos_home(self):
         import subprocess, sys, tempfile
         d = tempfile.mkdtemp()
@@ -858,52 +1190,143 @@ class Upload(unittest.TestCase):
 if __name__ == "__main__":
     unittest.main()
 ```
-`tests/test_radar_audience.py`:
+- [ ] Step 2: Run it. Expected: the secrets test fails (prints the home folder) and `reschedule_body` is missing.
+- [ ] Step 3: Replace `tools/sos/yt_upload.py` with this complete file (it keeps every existing behaviour: dry
+  run, ledger, playlists, 100/day note).
+`tools/sos/yt_upload.py`:
 ```python
-import unittest
-from tools.sos import radar
+"""Direct YouTube Data API uploader with scheduled publish times (official API, user's own Google project).
+
+Secrets live OUTSIDE the repo in $SOS_HOME (default ~/.social-os): client_secret.json = Desktop-type OAuth
+client, token.json = created by `auth`. Nothing here is committed.
+
+Commands:
+  python -m tools.sos.yt_upload auth
+  python -m tools.sos.yt_upload upload PLAN.json [--limit N] [--yes]     (no --yes = dry run, uploads nothing)
+  python -m tools.sos.yt_upload reschedule VIDEO_ID 2026-12-21T12:30:00Z [--yes]   (moves a scheduled video, 50 units)
+
+PLAN.json = list of {"file": "videos/a.mp4", "title": "...", "description": "...", "tags": ["..."],
+                     "publishAt": "2026-12-12T13:30:00Z", "playlist": "<playlist title>" (optional),
+                     "lang": "en" (optional, default $SOS_YT_LANG or en),
+                     "is_ai_generated": false (optional; true sets status.containsSyntheticMedia)}
+Pipeline items carry "source": "pipeline" and "fresh": true; upload them with --limit 1 (one fresh video a day).
+Each upload is private + status.publishAt (YouTube flips it public by itself). Done files are logged in
+LEDGER (same folder) so a re-run never uploads twice. Google limit: 100 uploads/day (own bucket, 1 unit each).
+"""
+import json
+import os
+import sys
+from pathlib import Path
+
+SECRETS = Path(os.environ.get("SOS_HOME") or Path.home() / ".social-os")
+LANG = os.environ.get("SOS_YT_LANG", "en")
+CLIENT = SECRETS / "client_secret.json"
+TOKEN = SECRETS / "token.json"
+LEDGER = SECRETS / "yt_uploaded.json"
+SCOPES = ["https://www.googleapis.com/auth/youtube"]
 
 
-class AudienceFit(unittest.TestCase):
-    def test_new_and_old_field_score_the_same(self):
-        base = {"outlierMultiple": 4, "ageDays": 2, "hookScore": 70, "fitScore": 60, "effort": "low"}
-        new = radar.score_item({**base, "audienceFitScore": 90})
-        old = radar.score_item({**base, "relatabilityScore": 90})
-        self.assertEqual(new, old)
-        self.assertNotEqual(new, radar.score_item(base))
+def _creds():
+    from google.auth.transport.requests import Request
+    from google.oauth2.credentials import Credentials
+    c = Credentials.from_authorized_user_file(str(TOKEN), SCOPES)
+    if not c.valid:
+        c.refresh(Request())
+        TOKEN.write_text(c.to_json(), encoding="utf-8")
+    return c
+
+
+def auth():
+    from google_auth_oauthlib.flow import InstalledAppFlow
+    SECRETS.mkdir(exist_ok=True)
+    if not CLIENT.exists():
+        sys.exit(f"Missing {CLIENT}. Save the Desktop-app OAuth client JSON there first.")
+    c = InstalledAppFlow.from_client_secrets_file(str(CLIENT), SCOPES).run_local_server(port=0)
+    TOKEN.write_text(c.to_json(), encoding="utf-8")
+    print("Saved token:", TOKEN)
+
+
+def upload(plan_path, limit, go):
+    plan = json.loads(Path(plan_path).read_text(encoding="utf-8"))
+    done = json.loads(LEDGER.read_text(encoding="utf-8")) if LEDGER.exists() else {}
+    todo = [p for p in plan if p["file"] not in done][:limit]
+    print(f"{len(todo)} to upload ({len(done)} already done). {'LIVE' if go else 'DRY RUN, nothing sent'}")
+    if not go:
+        for p in todo:
+            print(" -", Path(p["file"]).name, "|", p["title"], "|", p["publishAt"],
+                  "| exists" if Path(p["file"]).exists() else "| FILE MISSING")
+        return
+    from googleapiclient.discovery import build
+    from googleapiclient.http import MediaFileUpload
+    yt = build("youtube", "v3", credentials=_creds())
+    lists = {i["snippet"]["title"]: i["id"] for i in
+             yt.playlists().list(part="snippet", mine=True, maxResults=50).execute().get("items", [])}
+    for p in todo:
+        body = {
+            "snippet": {"title": p["title"][:100], "description": p.get("description", ""),
+                        "tags": p.get("tags", []), "categoryId": p.get("categoryId", "28"),
+                        "defaultLanguage": p.get("lang", LANG), "defaultAudioLanguage": p.get("lang", LANG)},
+            "status": {"privacyStatus": "private", "publishAt": p["publishAt"],
+                       "selfDeclaredMadeForKids": False,
+                       "containsSyntheticMedia": bool(p.get("is_ai_generated"))},
+        }
+        media = MediaFileUpload(p["file"], mimetype="video/*", resumable=True, chunksize=8 * 1024 * 1024)
+        req = yt.videos().insert(part="snippet,status", body=body, media_body=media, notifySubscribers=False)
+        resp = None
+        while resp is None:
+            _, resp = req.next_chunk()
+        done[p["file"]] = {"id": resp["id"], "publishAt": p["publishAt"]}
+        LEDGER.write_text(json.dumps(done, indent=1), encoding="utf-8")
+        print("uploaded", resp["id"], p["title"], "->", p["publishAt"])
+        if p.get("playlist") in lists:  # optional: playlist title (made by yt_channel)
+            yt.playlistItems().insert(part="snippet", body={"snippet": {
+                "playlistId": lists[p["playlist"]], "resourceId": {"kind": "youtube#video", "videoId": resp["id"]}}}).execute()
+
+
+READ_ONLY = ("uploadStatus", "failureReason", "rejectionReason", "madeForKids")
+
+
+def reschedule_body(video_id, current_status, publish_at):
+    """videos.update(part="status") REPLACES the whole status part, so re-send every current writable field
+    (license, embeddable, publicStatsViewable, containsSyntheticMedia...) and drop the read-only ones."""
+    if not publish_at.endswith("Z"):
+        raise ValueError("publish_at must be UTC ISO ending in Z, e.g. 2026-12-21T12:30:00Z")
+    status = {k: v for k, v in (current_status or {}).items() if k not in READ_ONLY}
+    status.update(privacyStatus="private", publishAt=publish_at)
+    status.setdefault("selfDeclaredMadeForKids", False)
+    return {"id": video_id, "status": status}
+
+
+def reschedule(video_id, publish_at, go):
+    print(("LIVE" if go else "DRY RUN, nothing sent"), "reschedule", video_id, "->", publish_at)
+    if not go:
+        return
+    from googleapiclient.discovery import build
+    yt = build("youtube", "v3", credentials=_creds())
+    items = yt.videos().list(part="status", id=video_id).execute().get("items", [])
+    if not items:
+        sys.exit(f"video {video_id} not found on this channel")
+    yt.videos().update(part="status", body=reschedule_body(video_id, items[0]["status"], publish_at)).execute()
+    done = json.loads(LEDGER.read_text(encoding="utf-8")) if LEDGER.exists() else {}
+    for v in done.values():
+        if v.get("id") == video_id:
+            v["publishAt"] = publish_at
+    LEDGER.write_text(json.dumps(done, indent=1), encoding="utf-8")
 
 
 if __name__ == "__main__":
-    unittest.main()
+    a = sys.argv[1:]
+    if a[:1] == ["auth"]:
+        auth()
+    elif a[:1] == ["upload"] and len(a) >= 2:
+        lim = int(a[a.index("--limit") + 1]) if "--limit" in a else 100
+        upload(a[1], lim, "--yes" in a)
+    elif a[:1] == ["reschedule"] and len(a) >= 3:
+        reschedule(a[1], a[2], "--yes" in a)
+    else:
+        print(__doc__)
 ```
-- [ ] Step 2: Run both. Expected: the yt_upload test fails (prints the home folder); the radar test fails
-  (`new == score_item(base)`).
-- [ ] Step 3: Edit `tools/sos/yt_upload.py`:
-  - Replace the docstring's secrets sentence with:
-    "Secrets live OUTSIDE the repo in $SOS_HOME (default ~/.social-os): client_secret.json = Desktop-type OAuth
-    client, token.json = created by `auth`. Nothing here is committed."
-  - Make the PLAN example file `"videos/a.mp4"`, and write the `lang` note as
-    `"lang": "en" (optional, default $SOS_YT_LANG or en)`.
-  - Add `import os`.
-  - Replace the `SECRETS = ...` line with:
-```python
-SECRETS = Path(os.environ.get("SOS_HOME") or Path.home() / ".social-os")
-LANG = os.environ.get("SOS_YT_LANG", "en")
-```
-  - In `upload()`, the snippet becomes
-    `"defaultLanguage": p.get("lang", LANG), "defaultAudioLanguage": p.get("lang", LANG)`.
-  - The owner sets `SOS_YT_LANG` for his account (plan-private), so his remaining uploads keep their language.
-- [ ] Step 4: Edit `tools/sos/radar.py` `score_item`:
-```python
-    aud = item.get("audienceFitScore", item.get("relatabilityScore"))   # old name still read
-    if aud is not None:
-        rel = _norm_100(aud, 70.0)
-        fit = (fit * 0.65) + (rel * 0.35)
-```
-  In the docstring, replace the relatability line with:
-  "`audienceFitScore` (float, 0-100 or 0-10, optional): fit with the account's audience profile (old name
-  relatabilityScore is still read)".
-- [ ] Step 5: Edit `tests/test_deepdive.py`:
+- [ ] Step 4: Edit `tests/test_deepdive.py`:
   - Add `import shutil`.
   - Move `test_card_lists_timestamps_and_blank_formula`, `test_card_without_speech` and
     `test_elevenlabs_words_become_sentence_lines` (they never use `self.video`) into a new class
@@ -912,13 +1335,14 @@ LANG = os.environ.get("SOS_YT_LANG", "en")
 ```python
 @unittest.skipIf(shutil.which("ffmpeg") is None or shutil.which("ffprobe") is None, "ffmpeg/ffprobe not on PATH")
 ```
-- [ ] Step 6: Append to `.gitignore`: `pipeline.config.json`, `jobs/`, `*.lock`.
-- [ ] Step 7: Run the full suite. Expected: all OK, with DeepDive skipped where ffmpeg is missing.
-- [ ] Step 8: Commit `"SOS_HOME/SOS_YT_LANG env, audienceFitScore, deepdive skips without ffmpeg"`.
+- [ ] Step 5: Append to `.gitignore`: `pipeline.config.json`, `jobs/`, `*.lock`.
+- [ ] Step 6: Run `python -m unittest tests.test_yt_upload -v` (4 OK), then the full suite. Expected: all OK,
+  with DeepDive skipped where ffmpeg is missing.
+- [ ] Step 7: Commit `"yt_upload: SOS_HOME/SOS_YT_LANG, AI label, reschedule keeps status; deepdive skips without ffmpeg"`.
 
 ---
 
-## Phase 2: the core runner (D12; every fix has a test)
+## Phase 2: the core runner (D12, E1, E6, E7, E11-E13; every fix has a test)
 
 ### Task 2.1: Registry and workflow loading
 **Files:** Create `tools/pipeline/workflow.py`, `tests/test_pipeline_workflow.py`.
@@ -928,15 +1352,16 @@ LANG = os.environ.get("SOS_YT_LANG", "en")
 - `load_json(path)` (utf-8-sig; bad JSON raises `json.JSONDecodeError`, a `ValueError` that the CLI prints as `{"error"}`),
   `load_registry(path) -> dict`, `load_workflow(path) -> dict` (`{"description", "seed", "steps"}`).
 - `required(card)` / `optional(card)`: the card's `reads`, split by the `?` prefix.
-- `calls_per_round(card) -> int`: 1 per LLM maker, +1 if `critic_model`. `first_pass_calls(workflow, registry) -> int`.
+- `calls_per_round(card) -> int`: 1 per LLM maker, +1 if `critic_model`. `maker_calls(card) -> int`: 1 per LLM
+  maker (the cost of a round whose critic was skipped). `first_pass_calls(workflow, registry) -> int`.
 - `validate(workflow, registry, seed_keys) -> list[str]` rejects:
   - an unknown agent, or an agent that appears twice;
   - a bad model;
   - a required read that neither the seed nor an earlier step writes;
-  - `wait_from` naming a key no earlier step writes;
-  - `rewind_to` that is not an earlier step.
+  - `wait_from` naming a key no earlier step writes.
 - Agent card fields (the contract every later task uses): `reads`, `writes`, `model`, `critic_model`, `checks`,
-  `max_rounds`, `gate`. Optional: `wait_hours`, `wait_from`, `must_be_true`, `rewind_to`.
+  `max_rounds`, `gate`. Optional: `edits` (extra keys its approval may change, e.g. release -> `post`),
+  `wait_hours`, `wait_from`.
 - [ ] Step 1: Write the test.
 `tests/test_pipeline_workflow.py`:
 ```python
@@ -951,7 +1376,6 @@ REG = {
     "script": {"reads": ["topic", "?voice"], "writes": ["hooks", "script"], "model": "sonnet", "critic_model": "opus"},
     "align": {"reads": ["media", "script"], "writes": ["words"], "model": "code"},
     "results": {"reads": ["post"], "writes": ["metrics"], "model": "code", "wait_hours": 24, "wait_from": "published_at"},
-    "verify": {"reads": ["script"], "writes": ["tests_passed"], "model": "code", "rewind_to": "script"},
 }
 
 
@@ -980,15 +1404,11 @@ class ValidateTest(unittest.TestCase):
         errs = workflow.validate({"steps": ["results"]}, REG, seed_keys=["post"])
         self.assertIn("waits on 'published_at'", errs[0])
 
-    def test_rewind_target_must_be_earlier(self):
-        self.assertEqual(workflow.validate({"steps": ["script", "verify"]}, REG, seed_keys=["topic"]), [])
-        errs = workflow.validate({"steps": ["verify"]}, REG, seed_keys=["script"])
-        self.assertIn("rewinds to 'script'", errs[0])
-
     def test_calls(self):
         self.assertEqual(workflow.calls_per_round(REG["script"]), 2)
         self.assertEqual(workflow.calls_per_round(REG["align"]), 0)
         self.assertEqual(workflow.first_pass_calls({"steps": ["script", "align"]}, REG), 2)
+        self.assertEqual(workflow.maker_calls(REG["script"]), 1)
 
     def test_bom_json_loads(self):
         with tempfile.TemporaryDirectory() as d:
@@ -1041,6 +1461,11 @@ def calls_per_round(card):
     return (1 if card.get("model") in LLM else 0) + (1 if card.get("critic_model") else 0)
 
 
+def maker_calls(card):
+    """Calls a round costs when the critic was skipped because the code checks failed (E1)."""
+    return 1 if card.get("model") in LLM else 0
+
+
 def first_pass_calls(workflow, registry):
     return sum(calls_per_round(registry[a]) for a in workflow["steps"])
 
@@ -1067,13 +1492,10 @@ def validate(workflow, registry, seed_keys=()):
         wait_from = card.get("wait_from")
         if card.get("wait_hours") and wait_from and wait_from not in have:
             errors.append(f"step {i} ({agent}) waits on '{wait_from}' but nothing earlier writes it")
-        rewind = card.get("rewind_to")
-        if rewind and rewind not in workflow["steps"][:i - 1]:
-            errors.append(f"step {i} ({agent}) rewinds to '{rewind}', which is not an earlier step")
         have.update(card.get("writes", []))
     return errors
 ```
-- [ ] Step 4: Run it. Expected: 9 tests OK.
+- [ ] Step 4: Run it. Expected: 8 tests OK.
 - [ ] Step 5: Commit `"Pipeline workflow loading + validation + call counting"`.
 
 ### Task 2.2: The job state machine
@@ -1088,9 +1510,10 @@ Constants and helpers:
 - `new_job(workflow, seed, job_id, max_calls=8, now=None) -> dict`. It stores `steps` in the job, the seed with
   sorted keys, `data = seed`, `calls = 0` and `max_calls`.
 - `load(path)` raises `JobError` on a missing file or bad JSON.
-- `save(job, path)` is atomic: it writes `.json.tmp`, then `os.replace`.
+- `save(job, path)` is atomic: it writes `.json.tmp`, then `replace(src, dst)`, which retries `os.replace` about
+  10 times 50 ms apart on `PermissionError` (Windows virus scanners and indexers hold files briefly, E11).
 - `locked(path)` is a context manager. It holds the lock file `<path>.lock` (created with O_EXCL); a lock older
-  than 10 minutes is stale and is taken over.
+  than 10 minutes is stale and is taken over. A busy lock raises with the lock path, its age and the real wait.
 
 `next_action(job, registry, now) -> dict`, one of:
 - `{"status": "done"}`, or `failed`/`cancelled` with a `reason`;
@@ -1106,17 +1529,27 @@ Constants and helpers:
   - the agent is not the one `next_action` says to run (or to wait for, for a human step);
   - a write is missing;
   - checks are missing on an agent with `checks`;
-  - the critic is missing on an agent with `critic_model`;
+  - the checks passed and the critic is missing on an agent with `critic_model` (E1: failed checks record
+    without a critic, and that round costs only `maker_calls`);
   - a verdict is invalid.
 - Only the card's `writes` keys are copied into `data`.
+- Budget (E6): a failed round becomes `retry` only while `calls + calls_per_round(card) + later_calls(job,
+  registry) <= max_calls` and rounds are left; else `kept_best` (with `budget_hit` when the budget stopped it).
+  `later_calls` = the first-pass calls of every step after the current one.
 
-Approvals and rewinds:
-- `approve(job, registry, agent, by, yes_text, edits=None, now=None)` stores
-  `approvals[agent] = {"approved_by", "approved_at", "yes_text"}`. Edits must be keys in the card's `writes`.
+Approvals, rejects, owner data:
+- `approve(job, registry, agent, by, yes_text, edits=None, now=None)` stores `approved_by`, `approved_at` and
+  `yes_text` in the agent's history. `edits` may only hold `editable(card)` keys = the card's `writes`, its
+  `edits` and `hook_index` (E12).
 - `reject(job, registry, agent, notes, to=None)`:
-  - With `to`, it rewinds: the rounds of `to` and every later step move to `rejected`, their writes that are not
-    in the seed are dropped, the feedback is set, and the step goes back to `to`.
-  - It counts `rejects` (and `overruled` when the critic had passed it).
+  - With `to`, it goes back: the rounds of `to` and every later step move to `rejected`, their writes are
+    dropped, the feedback is set, and the step goes back to `to`.
+  - Refused on a done job, and refused to go back to or before `send` once any ledger item is `posted` or
+    `sending` (start a new job with `--from-job`) (E12).
+  - It raises `max_calls` by the first-pass cost of the steps it re-runs (E6), and counts `rejects` (and
+    `overruled` when the critic had passed it).
+- `set_data(job, registry, updates)` (E13): dashboard ids and other owner keys. Refuses `sent`, `published_at`,
+  `published`, the seed, and every key written by a step up to and including the current one.
 - `fail(job, reason)`, `cancel(job, reason)`, `where_line(job, registry, now) -> str` (one line: step k/n, agent,
   what it waits for).
 - [ ] Step 1: Write the test.
@@ -1138,9 +1571,9 @@ REG = {
     "log": {"reads": ["?script"], "writes": ["log_id"], "model": "code", "max_rounds": 1},
     "results": {"reads": ["video"], "writes": ["metrics"], "model": "code", "max_rounds": 1,
                 "wait_hours": 24, "wait_from": "published_at"},
-    "build": {"reads": [], "writes": ["commit"], "model": "sonnet", "max_rounds": 3},
-    "verify": {"reads": ["commit"], "writes": ["tests_passed"], "model": "code", "max_rounds": 1,
-               "must_be_true": ["tests_passed"], "rewind_to": "build"},
+    "send": {"reads": ["video"], "writes": ["sent"], "model": "code", "max_rounds": 1},
+    "release": {"reads": ["video"], "writes": ["release"], "edits": ["post"], "model": "code", "max_rounds": 1,
+                "gate": True},
 }
 WF = {"name": "t", "steps": ["script", "voice", "render", "log"]}
 T0 = datetime(2026, 12, 20, 10, 0, tzinfo=timezone.utc)
@@ -1325,17 +1758,74 @@ class FailCancelRewind(unittest.TestCase):
         J.cancel(j2)
         self.assertEqual(J.next_action(j2, REG)["status"], "cancelled")
 
-    def test_must_be_true_rewinds_once_then_fails(self):
-        wf = {"name": "i", "steps": ["build", "verify"]}
-        j = fresh(wf, seed={})
-        J.record(j, REG, "build", {"commit": "abc"})
-        self.assertEqual(J.record(j, REG, "verify", {"tests_passed": False}), "rewind")
-        nxt = J.next_action(j, REG)
-        self.assertEqual(nxt["agent"], "build")
-        self.assertIn("tests_passed is not true", nxt["feedback"])
-        J.record(j, REG, "build", {"commit": "def"})
-        self.assertEqual(J.record(j, REG, "verify", {"tests_passed": False}), "failed")
-        self.assertEqual(j["status"], "failed")
+    def test_done_job_cannot_be_rejected(self):
+        j = fresh({"name": "t", "steps": ["log"]})
+        J.record(j, REG, "log", {"log_id": "x"})
+        with self.assertRaises(J.JobError):
+            J.reject(j, REG, "log", "again", to="log")
+
+
+class Review2(unittest.TestCase):
+    def test_failed_checks_need_no_critic_and_cost_only_the_maker(self):          # E1
+        j = fresh()
+        self.assertEqual(J.record(j, REG, "script", {"script": "v1"}, checks=BAD, critic=None), "retry")
+        self.assertEqual(j["calls"], 1)
+        with self.assertRaises(J.JobError):                                          # checks ok -> critic needed
+            J.record(j, REG, "script", {"script": "v2"}, checks=OK, critic=None)
+
+    def test_retry_keeps_room_for_later_llm_steps(self):                             # E6
+        reg = {**REG, "cover": {"reads": ["script"], "writes": ["cover"], "model": "sonnet",
+                                "critic_model": "opus", "checks": "cover", "max_rounds": 3}}
+        j = fresh({"name": "t", "steps": ["script", "cover"]}, max_calls=5)
+        # 2 used + 2 for a retry + 2 still needed by cover = 6 > 5 -> no retry
+        self.assertEqual(J.record(j, reg, "script", {"script": "a"}, checks=OK, critic=crit(False)), "kept_best")
+        self.assertTrue(j["history"]["script"]["budget_hit"])
+
+    def test_owner_reject_raises_the_budget_by_its_cost(self):                        # E6
+        j = fresh()
+        pass_script(j)
+        before = j["max_calls"]
+        J.reject(j, REG, "voice", "redo from the script", to="script")
+        self.assertEqual(j["max_calls"], before + 2)                                  # script maker + critic
+
+    def test_approve_edits_only_own_writes_edits_and_hook_index(self):               # E12, E14
+        j = fresh()
+        J.record(j, REG, "script", {"script": "s"}, checks=OK, critic=crit(True))
+        with self.assertRaises(J.JobError):
+            J.approve(j, REG, "script", by="chat", yes_text="yes", edits={"sent": []})
+        J.approve(j, REG, "script", by="chat", yes_text="yes", edits={"script": "s2", "hook_index": 1})
+        self.assertEqual((j["data"]["script"], j["data"]["hook_index"]), ("s2", 1))
+        self.assertIn("post", J.editable(REG["release"]))
+
+    def test_no_rewind_to_before_send_once_posted(self):                             # E12
+        j = fresh({"name": "t", "steps": ["render", "send", "log"]}, seed={"script": "s"})
+        J.record(j, REG, "render", {"video": "v.mp4"}, checks=OK)
+        j["data"]["sent"] = [{"target": "instagram.reel", "status": "posted"}]
+        J.record(j, REG, "send", {"sent": j["data"]["sent"]})
+        with self.assertRaises(J.JobError):
+            J.reject(j, REG, "log", "redo", to="render")
+
+    def test_set_data_refuses_pipeline_keys(self):                                   # E13
+        j = fresh()
+        J.set_data(j, REG, {"scriptId": "abc"})
+        self.assertEqual(j["data"]["scriptId"], "abc")
+        for bad in ({"script": "x"}, {"sent": []}, {"topic": "y"}):
+            with self.assertRaises(J.JobError):
+                J.set_data(j, REG, bad)
+
+    def test_save_retries_a_briefly_locked_file(self):                               # E11
+        from unittest import mock
+        real, calls = J.os.replace, []
+
+        def flaky(a, b):
+            calls.append(1)
+            if len(calls) < 3:
+                raise PermissionError("in use")
+            return real(a, b)
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(J.os, "replace", flaky):
+            J.save(fresh(), Path(d) / "job.json")
+            self.assertEqual(len(calls), 3)
+            self.assertTrue((Path(d) / "job.json").exists())
 
 
 class Timer(unittest.TestCase):
@@ -1401,11 +1891,14 @@ if __name__ == "__main__":
 """One pipeline job = one JSON dict. Code (not the model) decides retry / pass / keep-best / wait / sleep / rewind.
 
 Round decision (per agent with checks and/or a critic):
-  passed  = checks ok AND must_be_true keys are true AND (no critic OR every critic line PASS and vs_top != "worse")
+  passed  = checks ok AND (no critic OR every critic line PASS and vs_top != "worse")
+  critic  = skipped (None) when the checks failed; that round costs only the maker call (E1)
   score   = 0 when checks fail, else 10 * passed lines / lines (10 when there is no critic)
   best    = the new round replaces the best-so-far when its score is higher, or equal and the critic did not
             call it "worse" than the best-so-far (ties go to the newer round)
-  not passed + rounds left + budget left -> "retry"; else -> "kept_best" (job waits for the owner)."""
+  not passed + rounds left + budget left -> "retry"; else -> "kept_best" (job waits for the owner).
+  budget left = calls + one more round + the first-pass calls of every later step <= max_calls (E6); an owner
+  reject raises max_calls by the cost of the steps it re-runs."""
 import json
 import os
 import time
@@ -1413,7 +1906,7 @@ from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from tools.pipeline.workflow import calls_per_round, optional, required
+from tools.pipeline.workflow import calls_per_round, maker_calls, optional, required
 
 VERDICTS = ("better", "same", "worse", None)
 APPROVERS = ("chat", "dashboard", "cli")
@@ -1459,7 +1952,18 @@ def save(job, path):
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".json.tmp")
     tmp.write_text(json.dumps(job, ensure_ascii=False, indent=2), encoding="utf-8")
-    os.replace(tmp, path)
+    replace(tmp, path)
+
+
+def replace(src, dst, tries=10, wait_s=0.05):
+    """os.replace that retries while Windows (antivirus, an open editor) briefly holds the file (E11)."""
+    for i in range(tries):
+        try:
+            return os.replace(src, dst)
+        except PermissionError:
+            if i == tries - 1:
+                raise
+            time.sleep(wait_s)
 
 
 @contextmanager
@@ -1472,7 +1976,9 @@ def locked(path):
     try:
         fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
     except FileExistsError:
-        raise JobError(f"job is busy (another command holds {lock.name}); try again in a minute") from None
+        age = int(time.time() - lock.stat().st_mtime)
+        raise JobError(f"job is busy: {lock} is held by another command (for {age} s). It is freed when that "
+                       f"command ends, or taken over as stale after {LOCK_STALE_S - age} more s") from None
     try:
         os.write(fd, str(os.getpid()).encode())
         os.close(fd)
@@ -1565,14 +2071,10 @@ def record(job, registry, agent, output, checks=None, critic=None, tokens=None, 
         raise JobError(f"{agent} output is missing {missing}")
     if card.get("checks") and checks is None:
         raise JobError(f"{agent} needs its code checks first: run `check {job['id']} {agent} --output <file>`")
-    if card.get("critic_model") and critic is None:
-        raise JobError(f"{agent} needs a critic verdict (--critic)")
     checks = dict(checks or {"ok": True, "failures": []})
     checks["failures"] = list(checks.get("failures", []))
-    for key in card.get("must_be_true", []):
-        if output.get(key) is not True:
-            checks["ok"] = False
-            checks["failures"].append(f"{key} is not true")
+    if card.get("critic_model") and critic is None and checks["ok"]:
+        raise JobError(f"{agent} passed its checks and needs a critic verdict (--critic)")
     lines = (critic or {}).get("lines", [])
     if critic is not None:
         if not lines:
@@ -1587,7 +2089,8 @@ def record(job, registry, agent, output, checks=None, critic=None, tokens=None, 
     h = job["history"].setdefault(agent, {"rounds": []})
     h["rounds"].append({"output": output, "checks": checks, "critic": critic, "score": score, "passed": passed,
                         "tokens": tokens, "at": _iso(_now(now))})
-    job["calls"] = job.get("calls", 0) + calls_per_round(card)
+    skipped = card.get("critic_model") and critic is None
+    job["calls"] = job.get("calls", 0) + (maker_calls(card) if skipped else calls_per_round(card))
     i = len(h["rounds"]) - 1
     if "best" not in h:
         h["best"] = i
@@ -1597,19 +2100,10 @@ def record(job, registry, agent, output, checks=None, critic=None, tokens=None, 
         if score > best["score"] or (score == best["score"] and not worse):
             h["best"] = i
 
-    if not passed and card.get("rewind_to") and any("is not true" in f for f in checks["failures"]):
-        if job.setdefault("rewinds", {}).get(agent):
-            fail(job, f"{agent}: {'; '.join(checks['failures'])} after one rewind")
-            return "failed"
-        job["rewinds"][agent] = 1
-        reject(job, registry, card["rewind_to"], f"{agent} failed: {'; '.join(checks['failures'])}",
-               to=card["rewind_to"])
-        return "rewind"
-
     if passed:
         h["result"], out = "pass", output
     else:
-        budget = job.get("calls", 0) + calls_per_round(card) <= job.get("max_calls", 8)
+        budget = job.get("calls", 0) + calls_per_round(card) + later_calls(job, registry) <= job.get("max_calls", 8)
         if len(h["rounds"]) < card.get("max_rounds", 1) and budget:
             return "retry"
         h["result"], out = "kept_best", h["rounds"][h["best"]]["output"]
@@ -1625,6 +2119,16 @@ def record(job, registry, agent, output, checks=None, critic=None, tokens=None, 
     return "done" if _advance(job) == "done" else "pass"
 
 
+def later_calls(job, registry):
+    """First-pass calls still needed by the steps after the current one (they must stay affordable)."""
+    return sum(calls_per_round(registry[a]) for a in job["steps"][job["step"] + 1:])
+
+
+def editable(card):
+    """Keys an approval may change: the card's writes, its extra `edits` (release -> post) and hook_index."""
+    return set(card.get("writes", [])) | set(card.get("edits", [])) | {"hook_index"}
+
+
 def approve(job, registry, agent, by, yes_text, edits=None, now=None):
     h = job["history"].get(agent, {})
     if current_agent(job) != agent or not h.get("awaiting_approval"):
@@ -1634,6 +2138,9 @@ def approve(job, registry, agent, by, yes_text, edits=None, now=None):
     if not (yes_text or "").strip():
         raise JobError("--yes-text must hold the owner's exact words")
     if edits:
+        bad = sorted(set(edits) - editable(registry[agent]))
+        if bad:
+            raise JobError(f"{agent} approval cannot change {bad}; allowed: {sorted(editable(registry[agent]))}")
         job["data"].update(edits)
     h.update(awaiting_approval=False, approved=True, approved_by=by, approved_at=_iso(_now(now)),
              yes_text=yes_text.strip())
@@ -1646,11 +2153,19 @@ def reject(job, registry, agent, notes, to=None):
     it and every later agent lose their rounds (kept under 'rejected') and their writes."""
     cur = current_agent(job)
     target = to or agent
+    if job["status"] == "done":
+        raise JobError("the job is done; start a new one with `new <workflow> --from-job <id>`")
     if to is None and agent != cur:
         raise JobError(f"job is on '{cur}', not '{agent}': use --to {agent} to go back to it")
     if target not in job["steps"] or (cur is not None and job["steps"].index(target) > job["step"]):
         raise JobError(f"cannot rewind to '{target}': it is not at or before the current step")
     idx = job["steps"].index(target)
+    posted = [s for s in job["data"].get("sent", []) if s["status"] in ("posted", "sending")]
+    if posted and "send" in job["steps"] and idx <= job["steps"].index("send"):
+        raise JobError(f"cannot go back to '{target}': already sent to {[s['target'] for s in posted]}. "
+                       "Start a new job with --from-job instead")
+    end = job["step"] if cur is not None else len(job["steps"]) - 1
+    job["max_calls"] = job.get("max_calls", 8) + sum(calls_per_round(registry[a]) for a in job["steps"][idx:end + 1])
     for name in job["steps"][idx:]:
         h = job["history"].get(name)
         if not h:
@@ -1665,6 +2180,18 @@ def reject(job, registry, agent, notes, to=None):
     job["history"].setdefault(target, {"rounds": []})["feedback"] = notes
     job["step"] = idx
     job["status"] = "running"
+
+
+def set_data(job, registry, updates):
+    """Owner/dashboard keys (scriptId, postId, briefId...) set from outside a round (E13). Keys written by a
+    finished step, keys of the current step, the seed and the send ledger are refused."""
+    owned = {"sent", "published_at", "published"}
+    for name in job["steps"][:job["step"] + 1]:
+        owned |= set(registry[name].get("writes", []))
+    bad = sorted(k for k in updates if k in owned or k in job.get("seed", []))
+    if bad:
+        raise JobError(f"cannot set {bad}: they belong to pipeline steps or the seed")
+    job["data"].update(updates)
 
 
 def fail(job, reason):
@@ -1691,8 +2218,8 @@ def where_line(job, registry, now=None):
         what = act["status"]
     return f"{job['id']} ({job['workflow']}): {pos}, {what}"
 ```
-- [ ] Step 4: Run it. Expected: 28 tests OK.
-- [ ] Step 5: Commit `"Pipeline job state machine with all review-1 fixes (D12)"`.
+- [ ] Step 4: Run it. Expected: 35 tests OK.
+- [ ] Step 5: Commit `"Pipeline job state machine with review-1 and review-2 fixes (D12, E1, E6, E11-E13)"`.
 
 ### Task 2.3: Presets
 **Files:** Create `tools/pipeline/presets.py`, `pipeline/presets.json`, `tests/test_pipeline_presets.py`.
@@ -1702,7 +2229,8 @@ def where_line(job, registry, now=None):
   `cfg["presets_file"]` when that file exists. Private entries win.
 - `check_camera(presets, name, camera) -> list[str]`: problems such as an unknown preset or a camera the preset
   does not support.
-- A preset entry has `{"skill", "notes", "cameras", "fps", "description"}`.
+- A preset entry has `{"skill", "notes", "cameras", "fps", "probe", "description"}`. `probe: false` = the
+  preset cannot measure boxes: the box checks are skipped, pace and duration still run (E2).
 - [ ] Step 1: Write the test.
 `tests/test_pipeline_presets.py`:
 ```python
@@ -1787,6 +2315,7 @@ def check_camera(presets, name, camera):
     "notes": "pipeline/lessons/select.md",
     "cameras": ["faceless"],
     "fps": 30,
+    "probe": true,
     "description": "Calm dark explainer: phrase captions with a soft highlight on the key word, invented UI cards, smooth eased moves. Faceless (voice only)."
   }
 }
@@ -1800,19 +2329,28 @@ def check_camera(presets, name, camera):
 **Interfaces:**
 - `main(argv=None, root=None) -> int`:
   - it reconfigures stdout to UTF-8 and prints one JSON object per call;
-  - errors (`ValueError`, `KeyError`, `OSError`, including `ConfigError` and `JobError`) print `{"error": ...}`
-    and return 2.
+  - every error prints `{"error": ...}` and returns 2: argparse errors (the `Parser` class turns them into
+    `ValueError`), `KeyError` (shown as "missing key X", the only case where quotes are stripped) and every
+    other exception (E26).
 - `json_arg(text)`: inline JSON when the text starts with `{` or `[`, else a file path (utf-8-sig).
-- `Ctx(root)` holds `cfg`, `registry` and `presets`.
+- `Ctx(root, cfg=None)` holds `cfg` and `registry` (`cfg` given = the demo's temp config, E20).
+  - `checks_path(id, agent, job)` = `<job dir>/checks-<agent>-r<round>.json`.
   - `workflow_path(name)` looks in `<jobs_dir>/workflows/` first, then `pipeline/workflows/`.
   - Other methods: `job_path(id)`, `open(id)`, `jobs()`.
-- Seed precedence: config `defaults` < `--from-job` data < `--seed-json` < `--seed k=v`.
+- Seed precedence: config `defaults` < `--from-job` data < `--seed-json` < `--seed k=v`. `--from-job` never
+  copies run keys (`RUN_KEYS`: sent, published_at, published, post, release, metrics) (E12).
 - `_new_id(ctx, workflow)` makes `YYYYMMDD-<workflow>-<6 hex>`, retrying on a collision.
 - Every mutating command runs inside `job.locked()`: load -> change -> atomic save -> print the result plus
   `next`.
 - Commands: `doctor`, `validate`, `new` (calls `check_camera` when the workflow has `storyboard` or `render`),
-  `next`, `record`, `approve`, `reject`, `fail`, `cancel`, `list [--due]`, `where [--save]` (`--save` appends the
-  line to `status_file`), `presets`.
+  `next`, `record <job> <agent> --output J [--critic J] [--tokens N]`, `approve <job> <agent> --by B --yes-text T
+  [--edits J]`, `reject <job> <agent> --notes N [--to A]`, `set <job> key=value...`, `fail`, `cancel`,
+  `list [--due]`, `where`, `presets`.
+- `record` has no `--checks` (E7): for an agent with `checks` it reads `checks_path(...)` and refuses when the
+  file is missing or its `output_sha` (`output_sha(output)` = sha256 of the sorted JSON, 16 hex) differs from the
+  output being recorded.
+- `approve` with `--edits '{"post": ...}'` re-runs the package checks on the edited post before it stores the
+  yes; a failing post is refused and nothing changes (E14).
 - Two marker comments, `# PARSERS-END` and `# COMMANDS-END`, mark where Tasks 4.2 and 7.2 insert their code.
 - [ ] Step 1: Write the test.
 `tests/test_pipeline_cli.py`:
@@ -1893,9 +2431,8 @@ class CliTest(unittest.TestCase):
         run(["approve", jid, "script", "--by", "chat", "--yes-text", "ok"], self.root)
         _, res = run(["reject", jid, "log", "--notes", "redo the hook", "--to", "script"], self.root)
         self.assertEqual((res["next"]["agent"], res["next"]["feedback"]), ("script", "redo the hook"))
-        _, w = run(["where", jid, "--save"], self.root)
+        _, w = run(["where", jid], self.root)
         self.assertIn("running script", w["line"])
-        self.assertIn(jid, (self.root / "jobs" / "STATUS.md").read_text(encoding="utf-8"))
 
     def test_from_job_copies_data_and_custom_workflow_dir(self):
         jid = self.new()
@@ -1905,9 +2442,17 @@ class CliTest(unittest.TestCase):
         code, _ = run(["new", "only-log"], self.root)
         self.assertEqual(code, 1)                                   # needs 'script'
         run(["record", jid, "script", "--output", '{"script": "s"}', "--critic", PASS], self.root)
+        path = self.root / "jobs" / jid / "job.json"
+        job = json.loads(path.read_text(encoding="utf-8"))
+        job["data"].update(sent=[{"target": "instagram.reel", "status": "posted"}], published_at="x", post={})
+        path.write_text(json.dumps(job), encoding="utf-8")
         code, made = run(["new", "only-log", "--from-job", jid], self.root)
         self.assertEqual(code, 0)
         self.assertFalse((self.root / "pipeline" / "workflows" / "only-log.json").exists())
+        data = json.loads((self.root / "jobs" / made["id"] / "job.json").read_text(encoding="utf-8"))["data"]
+        self.assertEqual(data["script"], "s")
+        for k in ("sent", "published_at", "post"):                 # run keys never copied (E12)
+            self.assertNotIn(k, data)
 
     def test_fail_and_cancel(self):
         jid = self.new()
@@ -1923,6 +2468,29 @@ class CliTest(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertIn("stt 'google'", out["error"])
 
+    def test_argparse_errors_are_json(self):                        # E26
+        code, out = run(["record", "x"], self.root)
+        self.assertEqual(code, 2)
+        self.assertIn("required", out["error"])
+        code, out = run(["nope"], self.root)
+        self.assertEqual(code, 2)
+
+    def test_no_inline_checks(self):                                  # E7: checks come only from `check`
+        jid = self.new()
+        code, out = run(["record", jid, "script", "--output", '{"script": "s"}', "--checks", '{"ok": true}'], self.root)
+        self.assertEqual(code, 2)
+        self.assertIn("unrecognized arguments", out["error"])
+
+    def test_set_dashboard_ids(self):                                # E13
+        jid = self.new()
+        code, res = run(["set", jid, "scriptId=abc", "briefId=b1"], self.root)
+        self.assertEqual((code, res["set"]), (0, {"scriptId": "abc", "briefId": "b1"}))
+        code, out = run(["set", jid, "script=hacked"], self.root)
+        self.assertEqual(code, 2)
+        self.assertIn("belong to pipeline steps", out["error"])
+        code, out = run(["set", jid, "noequals"], self.root)
+        self.assertEqual(code, 2)
+
     def test_doctor_runs_without_config(self):
         code, out = run(["doctor"], self.root)
         self.assertEqual(code, 0)
@@ -1936,25 +2504,29 @@ if __name__ == "__main__":
 - [ ] Step 3: Implement (this is the complete Phase 2 file).
 `tools/pipeline/cli.py`:
 ```python
-"""python -m tools.pipeline.cli <command> ...   Every command prints JSON. Errors print {"error": "..."} and exit 2.
-JSON arguments (--output, --checks, --critic, --edits, --seed-json) take inline JSON or a file path.
+"""python -m tools.pipeline.cli <command> ...   Every command prints JSON. Every error (bad arguments too)
+prints {"error": "..."} and exits 2. JSON arguments (--output, --critic, --edits, --seed-json) take inline JSON
+or a file path. This CLI only tracks job state; Claude does the work.
 
 doctor                                  what is installed / missing
 validate <workflow> [--seed k=v]...     is the chain complete with these seeds?
 new <workflow> [--seed k=v]... [--seed-json J] [--from-job ID]
 next <job>                              what to do now
-record <job> <agent> --output J [--checks J] [--critic J] [--tokens N]
+record <job> <agent> --output J [--critic J] [--tokens N]   (code checks come from `check`, never inline)
 approve <job> <agent> --by chat|dashboard|cli --yes-text "owner's words" [--edits J]
 reject <job> <agent> --notes s [--to <earlier agent>]
-fail <job> --reason s    cancel <job>    list [--due]    where <job> [--save]    presets
-Added by later tasks: check, align, package, release, send-plan, sent, log, yt-slot, health, winners,
-outliers (Phase 3) and demo (Phase 7)."""
+set <job> key=value...                  dashboard ids (scriptId, postId, briefId); step-owned keys refused
+fail <job> --reason s    cancel <job>    list [--due]    where <job>    presets
+Added by later tasks: check, video-prep, align, package, release, send-plan, sent, log, yt-slot, health,
+winners (Phase 3) and demo (Phase 7)."""
 import argparse
 import contextlib
+import hashlib
 import io
 import json
 import secrets
 import sys
+import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -1990,10 +2562,18 @@ def json_arg(value):
         raise ValueError(f"{path.name} is not valid JSON: {e}") from None
 
 
+RUN_KEYS = ("sent", "published_at", "published", "post", "release", "metrics")   # never copied by --from-job
+
+
+def output_sha(output):
+    """Fingerprint of a maker output: `check` stores it, `record` refuses a different output (E7)."""
+    return hashlib.sha256(json.dumps(output, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()[:16]
+
+
 class Ctx:
-    def __init__(self, root):
+    def __init__(self, root, cfg=None):
         self.root = Path(root)
-        self.cfg = load_config(self.root)
+        self.cfg = cfg or load_config(self.root)
         self.registry = load_registry(self.root / "pipeline" / "agents.json")
 
     def workflow(self, name):
@@ -2008,6 +2588,10 @@ class Ctx:
     def open(self, jid):
         return J.load(self.job_path(jid))
 
+    def checks_path(self, jid, agent, job):
+        n = len(job["history"].get(agent, {}).get("rounds", [])) + 1
+        return self.job_path(jid).parent / f"checks-{agent}-r{n}.json"
+
     def jobs(self):
         return [J.load(p) for p in sorted(Path(self.cfg["jobs_dir"]).glob("*/job.json"))]
 
@@ -2015,7 +2599,7 @@ class Ctx:
 def _seed(args, ctx):
     seed = dict(ctx.cfg.get("defaults", {}))
     if args.from_job:
-        seed.update(ctx.open(args.from_job)["data"])
+        seed.update({k: v for k, v in ctx.open(args.from_job)["data"].items() if k not in RUN_KEYS})
     seed.update(json_arg(args.seed_json) or {})
     for pair in args.seed or []:
         k, sep, v = pair.partition("=")
@@ -2032,9 +2616,15 @@ def _new_id(ctx, name):
             return jid
 
 
+class Parser(argparse.ArgumentParser):
+    """Argument errors become ValueError, so main() prints them as JSON like every other error."""
+    def error(self, message):
+        raise ValueError(f"{self.prog}: {message}")
+
+
 def build_parser():
-    ap = argparse.ArgumentParser(prog="python -m tools.pipeline.cli")
-    sub = ap.add_subparsers(dest="cmd", required=True)
+    ap = Parser(prog="python -m tools.pipeline.cli")
+    sub = ap.add_subparsers(dest="cmd", required=True, parser_class=Parser)
     sub.add_parser("doctor")
     for name in ("validate", "new"):
         p = sub.add_parser(name)
@@ -2045,7 +2635,7 @@ def build_parser():
     sub.add_parser("next").add_argument("job")
     p = sub.add_parser("record")
     p.add_argument("job"); p.add_argument("agent"); p.add_argument("--output", required=True)
-    p.add_argument("--checks"); p.add_argument("--critic"); p.add_argument("--tokens", type=int)
+    p.add_argument("--critic"); p.add_argument("--tokens", type=int)
     p = sub.add_parser("approve")
     p.add_argument("job"); p.add_argument("agent"); p.add_argument("--by", required=True)
     p.add_argument("--yes-text", required=True); p.add_argument("--edits")
@@ -2055,8 +2645,9 @@ def build_parser():
     p.add_argument("job"); p.add_argument("--reason", required=True)
     sub.add_parser("cancel").add_argument("job")
     sub.add_parser("list").add_argument("--due", action="store_true")
-    p = sub.add_parser("where")
-    p.add_argument("job"); p.add_argument("--save", action="store_true")
+    sub.add_parser("where").add_argument("job")
+    p = sub.add_parser("set")
+    p.add_argument("job"); p.add_argument("pairs", nargs="+", metavar="key=value")
     sub.add_parser("presets")
     # PARSERS-END (Phase 3 tasks add their parsers above this line)
     return ap
@@ -2074,17 +2665,40 @@ def _mutate(ctx, jid, fn):
     return 0
 
 
-def run(args, root):
+def _checks_for(ctx, job, agent, output):
+    """The checks file `check` wrote for this round; refuses a missing file or a changed output (E7)."""
+    if not ctx.registry[agent].get("checks"):
+        return None
+    path = ctx.checks_path(job["id"], agent, job)
+    if not path.exists():
+        raise ValueError(f"{agent} needs its code checks first: run `check {job['id']} {agent} --output <file>`")
+    res = load_json(path)
+    if res.get("output_sha") != output_sha(output):
+        raise ValueError(f"the output changed after `check` ({path.name}): run check again on this output")
+    return res
+
+
+def _pairs(pairs):
+    out = {}
+    for pair in pairs:
+        k, sep, v = pair.partition("=")
+        if not sep or not k:
+            raise ValueError(f"set needs key=value, got '{pair}'")
+        out[k] = v
+    return out
+
+
+def run(args, root, ctx=None):
     if args.cmd == "doctor":
+        cfg, err = None, None
         try:
-            load_config(root)
-            err = None
+            cfg = load_config(root)
         except ConfigError as e:
             err = str(e)
-        table = D.rows(cfg_error=err)
+        table = D.rows(cfg_error=err, cfg=cfg)
         _out({"ok_for_pipeline": D.ok_for_pipeline(table), "checks": table})
         return 0
-    ctx = Ctx(root)
+    ctx = ctx or Ctx(root)
     if args.cmd in ("validate", "new"):
         wf = ctx.workflow(args.workflow)
         seed = _seed(args, ctx)
@@ -2115,21 +2729,27 @@ def run(args, root):
         _out(J.next_action(ctx.open(args.job), ctx.registry))
         return 0
     elif args.cmd == "where":
-        line = J.where_line(ctx.open(args.job), ctx.registry)
-        if args.save:
-            status = Path(ctx.cfg["status_file"])
-            status.parent.mkdir(parents=True, exist_ok=True)
-            with open(status, "a", encoding="utf-8") as f:
-                f.write(f"- {datetime.now(timezone.utc):%Y-%m-%d %H:%M} UTC {line}\n")
-        _out({"line": line})
+        _out({"line": J.where_line(ctx.open(args.job), ctx.registry)})
         return 0
     elif args.cmd == "record":
+        output = json_arg(args.output)
         return _mutate(ctx, args.job, lambda job: {"decision": J.record(
-            job, ctx.registry, args.agent, json_arg(args.output), checks=json_arg(args.checks),
+            job, ctx.registry, args.agent, output, checks=_checks_for(ctx, job, args.agent, output),
             critic=json_arg(args.critic), tokens=args.tokens)})
     elif args.cmd == "approve":
-        return _mutate(ctx, args.job, lambda job: {"status": J.approve(
-            job, ctx.registry, args.agent, args.by, args.yes_text, edits=json_arg(args.edits))})
+        edits = json_arg(args.edits)
+
+        def do(job):
+            if edits and "post" in edits:               # caption change at release: re-check, never rewind (E14)
+                from tools.pipeline import checks as K
+                res = K.run("package", {"post": edits["post"]}, job, ctx.cfg, ctx.root)
+                if not res["ok"]:
+                    raise ValueError(f"edited post fails the package checks: {res['failures']}")
+            return {"status": J.approve(job, ctx.registry, args.agent, args.by, args.yes_text, edits=edits)}
+        return _mutate(ctx, args.job, do)
+    elif args.cmd == "set":
+        updates = _pairs(args.pairs)
+        return _mutate(ctx, args.job, lambda job: (J.set_data(job, ctx.registry, updates), {"set": updates})[1])
     elif args.cmd == "reject":
         def do(job):
             J.reject(job, ctx.registry, args.agent, args.notes, to=args.to)
@@ -2147,26 +2767,32 @@ def run(args, root):
 def main(argv=None, root=None):
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
-    args = build_parser().parse_args(argv)
     try:
+        args = build_parser().parse_args(argv)
         return run(args, Path(root or ROOT))
-    except (ValueError, KeyError, OSError) as e:
-        _out({"error": str(e).strip("'\"")})
+    except SystemExit as e:                              # --help: argparse already printed the text
+        return e.code or 0
+    except KeyError as e:                                # str(KeyError) wraps the key in quotes
+        _out({"error": f"missing key {str(e).strip(chr(39) + chr(34))}"})
+        return 2
+    except Exception as e:                               # every error is JSON, never a traceback
+        _out({"error": str(e) or e.__class__.__name__})
         return 2
 
 
 if __name__ == "__main__":
     sys.exit(main())
 ```
-- [ ] Step 4: Run `python -m unittest tests.test_pipeline_cli -v` (8 OK), then the whole suite.
-- [ ] Step 5: Commit `"Pipeline CLI core: JSON in/out, locks, from-job, custom workflows"`.
+- [ ] Step 4: Run `python -m unittest tests.test_pipeline_cli -v` (11 OK), then the whole suite.
+- [ ] Step 5: Commit `"Pipeline CLI core: JSON in/out, locks, from-job, set, checks from files only"`.
 
 ---
 
-## Phase 3: measured checks and tools (D5, D8, D10, D11)
+## Phase 3: measured checks and tools (D5, D10, D11, E2-E5, E8, E10, E15-E17, E25)
 
-### Task 3.1: Public specs + `checks.py`
-**Files:** Create `pipeline/specs/instagram.md`, `tools/pipeline/checks.py`, `tests/test_pipeline_checks.py`.
+### Task 3.1: Public specs, the probe schema, `checks.py`, the video folder
+**Files:** Create `pipeline/specs/instagram.md`, `pipeline/specs/probe.md`, `tools/pipeline/checks.py`,
+`tools/pipeline/video.py`, `tests/test_pipeline_checks.py`, `tests/test_pipeline_video.py`.
 
 **Interfaces:**
 
@@ -2174,18 +2800,29 @@ Pure functions. Each takes facts and returns `result(failures, **facts)` = `{"ok
 "facts": {...}}`.
 - `check_script(out, cfg, corpus, hook_score, human_verdict, lex, light=False)` fails when:
   - words > `max_words`;
-  - any hook's hookscore < `hookscore_min`;
+  - the best hook's hookscore < `hookscore_min`;
   - the hooks do not use 3 different formulas;
-  - the detector is not PASS;
+  - the detector is not PASS (it runs only from `DETECT_MIN_WORDS` = 40 words; shorter texts skip it, because
+    `detect.py` answers "too short to judge" below that);
   - there is an em/en dash or slop;
   - there is not exactly one ask;
-  - a lead goal has no keyword;
+  - a lead goal has no keyword, or a lead goal with config `dm_route` set has no `dm_message` (E15);
   - originality (difflib ratio) is ≥ `originality_max_ratio` against the corpus.
-  - `light=True` checks hooks only (used by the `hooks` agent).
+  - `light=True` checks hooks only (used by the `hooks` agent; `run` merges the job's script into the output so
+    "the ask line is in the script" works, E25).
 - `check_beats(out, cfg)`, `check_media(facts, kind, cfg)` (rejects recompressed chat copies by bitrate),
-  `check_align(res, gaps, peak_db, cfg)`, `check_storyboard(rects_by_t, changes, duration, safe, cfg)`,
-  `check_render(facts, loud, ssims, freezes, blacks, cfg, fps)`, `check_cover(rects, crop, cfg)`,
-  `check_package(post, script_out, preflight_problems, cfg)`, `check_adapt(versions, preflight)`.
+  `check_align(res, gaps, peak_db, cfg)`, `check_package(post, script_out, preflight_problems, cfg)`.
+- `check_storyboard(rects_by_t, changes, duration, safe, cfg, scenes_duration=None)` (E2, E8): `rects_by_t` =
+  `{t: probe list}` or `None` (preset `probe: false`, fact `boxes_measured: false`); `changes` come from
+  `scene_changes(parse_scenes(scenes.js))` (shot starts, card ins/outs, phrase starts); `duration` comes from
+  ffprobe of the media or `words.json`; a scenes duration more than 0.5 s off the voice fails.
+- `check_render(facts, loud, ssims, freezes, blacks, cfg, fps)`: `loud=None` (no audio track) is a failure, not
+  an exception (E16). `render_fix(failures) -> None | "remix" | "rewind:storyboard" | "owner"`: the only fix
+  that may run before the one re-render.
+- `check_cover(rects, crop, cfg)`: `rects=None` = not measured.
+- Probe (E2): `parse_probe(items)` accepts only the `pipeline/specs/probe.md` schema (list of `{id, kind:
+  caption|text|card, x, y, w, h, font_px}`). `parse_scenes(js)` reads `window.SCENES = {strict JSON};` (a leading
+  comment is allowed). `words_duration(words_res)`.
 
 Parsers (tested on captured tool output):
 - `parse_box(spec_text, label)` reads `SAFE BOX = x a-b, y c-d` lines from `pipeline/specs/instagram.md`.
@@ -2193,34 +2830,52 @@ Parsers (tested on captured tool output):
 - `parse_ffprobe`, `parse_loudnorm`, `parse_ssim`, `parse_intervals(stderr, "silence"|"black"|"freeze")`,
   `parse_peak`.
 
-Thin wrappers (tests skip them when the tool is missing): `have`, `ffprobe`, `loudness`, `intervals`, `peak`,
-`ssim_at`, `chrome_bin(cfg)`, `chrome_rects(chrome, html, t)` (loads `index.html?t=T&probe=1` with `--dump-dom`
-and parses `<pre id="probe">`).
+Thin wrappers (each takes `cfg` and finds its tool through `env`, E10; a missing tool raises `ToolMissing`):
+`have`, `ffprobe`, `loudness`, `intervals`, `peak`, `ssim_at`, `chrome_rects(chrome, html, t)` (loads
+`html?t=T&probe=1` headless with `--virtual-time-budget=5000 --dump-dom` and parses `<pre id="probe">`).
 
-`run(name, output, job, cfg, root, jobs=(), now=None)` gathers the inputs and calls the right pure check. `name`
-is one of `script`, `script-light`, `beats`, `media`, `storyboard`, `cover`, `render`, `package`, `adapt`. It uses
-the real `ig-reel/hookscore.py`, `ig-human/detect.py` and `slop.json`.
+Glue:
+- `corpus(cfg, jobs, exclude_id, now)`: `originality_corpus` file + the last 30 days of job scripts, never
+  `demo` jobs (E20).
+- `storyboard_inputs(sb_dir, data, cfg) -> (scenes, duration)`: reads `assets/scenes.js`, writes the root's
+  static `data-duration` = `SCENES.duration` into `index.html` (`video.set_duration`, E16), takes the duration
+  from ffprobe of `data.media.path` or from `words.json`.
+- `run(name, output, job, cfg, root, jobs=(), now=None)` gathers the inputs and calls the right pure check. `name`
+  is one of `script`, `script-light`, `beats`, `media`, `storyboard`, `cover`, `render`, `package`. It uses the
+  real `ig-reel/hookscore.py`, `ig-human/detect.py` and `slop.json`. Storyboard output is `{"dir", "stills":
+  [{"t", "png"}], "contact"}`; the probe runs at every still time unless the preset says `probe: false`. Render
+  measures loudness only when there is an audio track.
+
+`video.py` (E16):
+- `set_duration(html, seconds)`: rewrites the root `<div id="root" ... data-duration="...">` (ValueError if none).
+- `extract_voice_cmd(ffmpeg, src, dst)`: `-vn -ac 2 -ar 48000` WAV, the render's audio track.
+- `prepare(job_dir, kit_dir, media_path, cfg, run)`: `<job>/video/` = a copy of the kit (without `*.py`, `*.cjs`)
+  + `assets/voice.wav` from the media. The CLI `video-prep` runs it before the storyboard maker.
 
 **Gotcha found while testing:** `detect.py` answers "too short to judge" (REVIEW) for texts under about 40 words.
-A real 60-110 word script with numbers and contractions passes. The demo example (Task 7.2) is an 82-word script
-that passes.
+A real 60-110 word script with numbers and contractions passes; the test uses an 82-word script.
 - [ ] Step 1: Write the test.
 `tests/test_pipeline_checks.py`:
 ```python
 import json
-import shutil
 import subprocess
 import tempfile
 import unittest
 from datetime import datetime, timezone
 from pathlib import Path
+from unittest import mock
 
 from tools.pipeline import checks as K
+from tools.pipeline import env
 from tools.pipeline.config import DEFAULTS
 
 ROOT = Path(__file__).resolve().parent.parent
 CFG = dict(DEFAULTS)
 LEX = {"words": [{"find": "delve"}], "phrases": [{"find": "let's face it"}], "structures": []}
+LONG = ("I tested 9 free PDF readers on one 300-page report. Seven froze. One didn't. It read all 300 pages in 58 "
+        "seconds, pulled out 12 key numbers, and showed the page each one came from. I'd pay for that. It's free up "
+        "to 50 files a month. Here's the catch: it won't open scanned pages, so run those through a free OCR first. "
+        "I've put all 9, ranked, with the one I'd skip, in a list. Comment PDF and I'll send it.")
 SPEC = "SAFE BOX = x 65-1015, y 269-1248 (950 x 979)\nvisible part is the centre 3:4 = x 0-1080, y 240-1680"
 
 
@@ -2280,10 +2935,28 @@ class ScriptChecks(unittest.TestCase):
         self.assertEqual(run_script(long, human="FLAGGED", light=True)["failures"], [])
 
     def test_glue_uses_the_real_hookscore_and_detector(self):
+        out = script(script=LONG, ask={"type": "comment-keyword", "line": "Comment PDF and I'll send it."})
         job = {"id": "j", "created": "2026-12-20T10:00:00+00:00", "data": {}}
-        res = K.run("script", script(), job, CFG, ROOT, now=datetime(2026, 12, 20, tzinfo=timezone.utc))
+        res = K.run("script", out, job, CFG, ROOT, now=datetime(2026, 12, 20, tzinfo=timezone.utc))
         self.assertEqual(len(res["facts"]["hookscores"]), 3)
-        self.assertIn(res["facts"]["human"], ("PASS", "REVIEW", "FLAGGED"))
+        self.assertEqual(res["facts"]["human"], "PASS")                    # 82 words: the detector runs
+
+    def test_detector_skipped_below_40_words(self):                           # E26
+        self.assertIsNone(run_script(script(), human="REVIEW")["facts"]["human"])
+        self.assertEqual(run_script(script(), human="REVIEW")["failures"], [])
+
+    def test_lead_with_dm_tool_needs_dm_message(self):                        # E15
+        cfg = dict(CFG, dm_route="dm-tool")
+        fails = K.check_script(script(), cfg, [], lambda t: 70, lambda t: "PASS", LEX)["failures"]
+        self.assertIn("needs dm_message", fails[0])
+        ok = K.check_script(script(dm_message="Here is the list"), cfg, [], lambda t: 70, lambda t: "PASS", LEX)
+        self.assertTrue(ok["ok"])
+
+    def test_hooks_step_merges_the_job_script(self):                          # E25
+        job = {"id": "j", "created": "2026-12-20T10:00:00+00:00", "data": {"script": script()["script"]}}
+        out = {k: v for k, v in script().items() if k != "script"}
+        res = K.run("script-light", out, job, CFG, ROOT, now=datetime(2026, 12, 20, tzinfo=timezone.utc))
+        self.assertNotIn("the ask line is not in the script", res["failures"])
 
 
 class OtherChecks(unittest.TestCase):
@@ -2346,8 +3019,48 @@ class OtherChecks(unittest.TestCase):
         good = K.check_render(facts, {"I": -14.2, "TP": -1.5}, {1.0: 0.97}, [], [], CFG, 30)
         self.assertTrue(good["ok"])
         bad = K.check_render(dict(facts, duration=50.0, fps=60.0), {"I": -9.0, "TP": 0.2}, {1.0: 0.5},
-                             [(3.0, 6.0)], [(0.0, 0.8)], CFG, 30)
+                             [(3.0, 8.0)], [(0.0, 0.8)], CFG, 30)
         self.assertEqual(len(bad["failures"]), 7)
+        mute = K.check_render(facts, None, {}, [], [], CFG, 30)                # E16: a failure, not a crash
+        self.assertEqual(mute["failures"], ["no audio track in the render"])
+        self.assertEqual(K.render_fix(mute["failures"]), "remix")
+        self.assertEqual(K.render_fix(bad["failures"]), "rewind:storyboard")
+        self.assertIsNone(K.render_fix([]))
+        self.assertEqual(K.render_fix(["something odd"]), "owner")
+
+    def test_storyboard_without_probe_and_duration_mismatch(self):           # E2 / E8
+        safe = K.parse_box(SPEC, "SAFE BOX")
+        res = K.check_storyboard(None, [0.5, 2.0, 4.0, 7.0], 9.0, safe, CFG, scenes_duration=12.0)
+        self.assertFalse(res["facts"]["boxes_measured"])
+        self.assertEqual(res["failures"], ["scenes duration 12.0 s differs from the voice 9.00 s"])
+
+    def test_pace_and_duration_come_from_files(self):                          # E8 / E16
+        scenes_js = ('/* example */\nwindow.SCENES = {"duration": 9, "shots": [{"a": 0, "b": 3, "cards": [{"at": 0.1}]},'
+                     ' {"a": 3, "b": 9, "cards": [{"at": 0.2, "out": 2}]}], "phrases": [[{"w": "Hi", "s": 0.5}]]};\n')
+        with tempfile.TemporaryDirectory() as d:
+            sb = Path(d) / "video"
+            (sb / "assets").mkdir(parents=True)
+            (sb / "assets" / "scenes.js").write_text(scenes_js, encoding="utf-8")
+            (sb / "index.html").write_text('<div id="root" data-start="0" data-duration="1"></div>', encoding="utf-8")
+            words = Path(d) / "words.json"
+            words.write_text(json.dumps({"mode": "phrase", "lines": [{"text": "a", "start": 0, "end": 8.8}]}))
+            scenes, dur = K.storyboard_inputs(sb, {"words": str(words)}, CFG)
+            self.assertEqual((scenes["duration"], dur), (9, 8.8))
+            self.assertEqual(K.scene_changes(scenes), [0, 0.1, 0.5, 3, 3.2, 5])
+            self.assertIn('data-duration="9"', (sb / "index.html").read_text(encoding="utf-8"))
+        with self.assertRaises(ValueError):
+            K.parse_scenes("window.SCENES = {shots: []};")                    # not JSON: refused
+
+    def test_chrome_probe_output_feeds_the_storyboard_check(self):            # E2: one probe schema
+        items = [{"id": "caption", "kind": "caption", "x": 90, "y": 1060, "w": 900, "h": 180, "font_px": 64},
+                 {"id": "card-1", "kind": "card", "x": 90, "y": 380, "w": 900, "h": 420, "font_px": 44}]
+        dom = '<html><pre id="probe">' + json.dumps(items).replace('"', "&quot;") + "</pre></html>"
+        with mock.patch.object(K.subprocess, "run", return_value=mock.Mock(stdout=dom)):
+            rects = K.chrome_rects("chrome", "index.html", 1.5)
+        res = K.check_storyboard({"1.5": rects}, [0.1, 2.0, 4.0, 6.0], 8.0, K.parse_box(SPEC, "SAFE BOX"), CFG)
+        self.assertEqual(res["failures"], [])
+        with self.assertRaises(ValueError):
+            K.parse_probe([{"id": "x", "kind": "shape", "x": 0, "y": 0, "w": 1, "h": 1, "font_px": 1}])
 
     def test_cover_crop_and_size(self):
         crop = K.parse_box(SPEC, "3:4")
@@ -2364,17 +3077,11 @@ class OtherChecks(unittest.TestCase):
                                 dict(CFG, dm_route="x"))["failures"]
         self.assertEqual(len(fails), 2)
 
-    def test_adapt_blocks_comment_asks_off_instagram(self):
-        res = K.check_adapt([{"platform": "threads", "caption": "Comment PDF for it"}], lambda v: [])
-        self.assertIn("only work on Instagram", res["failures"][0])
-
-
-@unittest.skipIf(shutil.which("ffmpeg") is None or shutil.which("ffprobe") is None, "ffmpeg not on PATH")
-class Wrappers(unittest.TestCase):
+    @unittest.skipUnless(env.find_tool("ffmpeg") and env.find_tool("ffprobe"), "ffmpeg not installed")
     def test_ffprobe_and_loudness_on_a_generated_clip(self):
         with tempfile.TemporaryDirectory() as d:
             clip = Path(d) / "c.mp4"
-            subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc=size=1080x1920:rate=30:d=2",
+            subprocess.run([env.tool("ffmpeg"), "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc=size=1080x1920:rate=30:d=2",
                             "-f", "lavfi", "-i", "sine=frequency=440:duration=2", "-shortest", str(clip)], check=True)
             facts = K.ffprobe(clip)
             self.assertEqual((facts["width"], facts["height"], facts["fps"]), (1080, 1920, 30.0))
@@ -2384,7 +3091,48 @@ class Wrappers(unittest.TestCase):
 if __name__ == "__main__":
     unittest.main()
 ```
-- [ ] Step 2: Run it. Expected: `ModuleNotFoundError`.
+`tests/test_pipeline_video.py`:
+```python
+import tempfile
+import unittest
+from pathlib import Path
+
+from tools.pipeline import video as V
+
+ROOT = Path(__file__).resolve().parent.parent
+KIT = ROOT / ".claude" / "skills" / "sos-select" / "kit"
+
+
+class Video(unittest.TestCase):
+    def test_root_duration_is_written_statically(self):
+        html = '<div id="root" data-composition-id="x" data-start="0" data-duration="20" data-width="1080">'
+        self.assertIn('data-duration="31.5"', V.set_duration(html, 31.5))
+        with self.assertRaises(ValueError):
+            V.set_duration("<div id='stage'>", 3)
+
+    def test_voice_is_stereo_48k(self):
+        cmd = V.extract_voice_cmd("ffmpeg", "in.mov", "out.wav")
+        self.assertEqual(cmd[cmd.index("-ac") + 1], "2")
+        self.assertEqual(cmd[cmd.index("-ar") + 1], "48000")
+        self.assertIn("-vn", cmd)
+
+    def test_prepare_copies_kit_without_tools_and_extracts(self):
+        calls = []
+        with tempfile.TemporaryDirectory() as d:
+            fake = Path(d) / "bin"
+            fake.mkdir()
+            (fake / "ffmpeg").write_text("")                  # found through ffmpeg_dir; never run (run is faked)
+            out = V.prepare(d, KIT, "voice.m4a", {"ffmpeg_dir": str(fake)},
+                            run=lambda c, check: calls.append(c))
+            self.assertTrue((Path(out["dir"]) / "index.html").exists())
+            self.assertFalse((Path(out["dir"]) / "stt.py").exists())
+            self.assertTrue(calls[0][-1].endswith("voice.wav"))
+            self.assertTrue(calls[0][0].endswith("ffmpeg"))
+
+if __name__ == "__main__":
+    unittest.main()
+```
+- [ ] Step 2: Run them. Expected: `ModuleNotFoundError`.
 - [ ] Step 3: Implement.
 `pipeline/specs/instagram.md`:
 ```markdown
@@ -2400,26 +3148,89 @@ SAFE BOX = x 65-1015, y 269-1248
 The profile grid shows every post as 3:4; a 9:16 cover loses 240 px top and bottom.
 GRID 3:4 = x 0-1080, y 240-1680
 ```
+`pipeline/specs/probe.md`:
+````markdown
+# Probe schema (one schema for every preset, the stills check and the cover check)
+
+A preset page opened with `?probe=1` (and `?t=<seconds>` for a video) writes ONE JSON list into `<pre id="probe">`:
+
+```json
+[{"id": "caption", "kind": "caption", "x": 90, "y": 1060, "w": 900, "h": 180, "font_px": 64}]
+```
+
+- `id`: the element's `data-probe` value (unique on the page).
+- `kind`: `caption` (spoken-word captions), `text` (any other on-screen text) or `card` (a UI card or panel).
+  Set with `data-probe-kind`; missing = `text`.
+- `x`, `y`, `w`, `h`: the element's box in px of the 1080x1920 frame (`getBoundingClientRect`, rounded).
+- `font_px`: the largest font size inside the element (the cover check scales it to grid size).
+- Hidden elements (opacity 0, `display: none`, zero size) and elements with no text are left out.
+
+Who reads it: `tools/pipeline/checks.py` `chrome_rects` -> `parse_probe` (refuses anything else) ->
+`check_storyboard` (every box inside the SAFE BOX of `instagram.md`) and `check_cover` (inside the 3:4 grid crop,
+text big enough at grid size). The public kit ships it in `assets/probe.js` (video and `cover.html`).
+
+A preset that cannot measure boxes sets `"probe": false` in `presets.json`: the box checks are skipped, the pace
+and duration checks still run, and the release message says "boxes not measured".
+````
+`tools/pipeline/video.py`:
+```python
+"""Video folder of a job (E16): copy the preset kit, extract the voice, keep the root duration static.
+`python -m tools.pipeline.cli video-prep <job>` runs prepare() before the storyboard maker starts."""
+import re
+import shutil
+import subprocess
+from pathlib import Path
+
+from tools.pipeline import env
+
+ROOT_DURATION = re.compile(r'(<div id="root"[^>]*?data-duration=")([^"]*)(")', re.S)
+
+
+def set_duration(html, seconds):
+    """Write SCENES.duration into the root's static data-duration (HyperFrames reads it before any script runs)."""
+    if not ROOT_DURATION.search(html):
+        raise ValueError('index.html has no <div id="root" ... data-duration="..."> to set')
+    return ROOT_DURATION.sub(lambda m: f"{m.group(1)}{round(float(seconds), 3):g}{m.group(3)}", html, count=1)
+
+
+def extract_voice_cmd(ffmpeg, src, dst):
+    """Stereo 48 kHz WAV of the voice/clip audio: the render's audio track."""
+    return [ffmpeg, "-v", "error", "-y", "-i", str(src), "-vn", "-ac", "2", "-ar", "48000", str(dst)]
+
+
+def prepare(job_dir, kit_dir, media_path, cfg, run=subprocess.run):
+    """<job>/video/ = a copy of the kit (kept if it already exists) + assets/voice.wav from the media."""
+    video = Path(job_dir) / "video"
+    if not video.exists():
+        shutil.copytree(kit_dir, video, ignore=shutil.ignore_patterns("*.py", "*.cjs", "__pycache__"))
+    wav = video / "assets" / "voice.wav"
+    run(extract_voice_cmd(env.tool("ffmpeg", cfg), media_path, wav), check=True)
+    return {"dir": str(video), "voice": str(wav)}
+```
 `tools/pipeline/checks.py`:
 ```python
 """Measured checks. Code decides pass/fail; the LLM critic never scores these.
 Pure functions (parse_*, check_*) take parsed inputs and are unit-tested. The thin wrappers at the bottom call
-ffprobe / ffmpeg / headless Chrome and are skipped in tests when the tool is missing.
+ffprobe / ffmpeg / headless Chrome (found by tools.pipeline.env) and are skipped in tests when the tool is missing.
+A missing tool raises env.ToolMissing: that is a machine problem, never a failed round (E10).
 Every check_* returns {"ok": bool, "failures": [plain sentences], "facts": {...}}."""
 import difflib
 import importlib.util
 import json
 import re
-import shutil
 import subprocess
 from pathlib import Path
+
+from tools.pipeline import env
 
 CTA = re.compile(r"\b(comment|follow (?:me|us|for)|save this|subscribe|link in (?:bio|description)|dm me|"
                  r"share this|tag (?:a|your|someone))\b", re.I)
 WORD = re.compile(r"[\w'’-]+", re.U)
 ASK_TYPES = ("comment-keyword", "save", "follow", "loop")
 KEYWORD = re.compile(r"^[A-Z0-9]{2,20}$")
-COMMENT_ASK = re.compile(r"\b(?i:comment)\s+[\"']?[A-Z0-9]{2,20}\b")
+DETECT_MIN_WORDS = 40          # detect.py says "too short to judge" below this: skipped, not failed
+PROBE_KINDS = ("caption", "text", "card")
+PROBE_KEYS = ("id", "kind", "x", "y", "w", "h", "font_px")
 
 
 def result(failures, **facts):
@@ -2434,6 +3245,48 @@ def parse_box(spec_text, label):
         raise ValueError(f"specs file has no line '{label} = x A-B, y C-D'")
     x0, x1, y0, y1 = map(int, m.groups())
     return {"x0": x0, "x1": x1, "y0": y0, "y1": y1}
+
+
+def parse_probe(items):
+    """The one probe schema (pipeline/specs/probe.md): a list of {id, kind, x, y, w, h, font_px}."""
+    if not isinstance(items, list):
+        raise ValueError("probe output must be a list (pipeline/specs/probe.md)")
+    for it in items:
+        missing = [k for k in PROBE_KEYS if k not in it]
+        if missing or it["kind"] not in PROBE_KINDS:
+            raise ValueError(f"probe item {it.get('id')!r} breaks pipeline/specs/probe.md (missing {missing}, "
+                             f"kind {it.get('kind')!r})")
+    return items
+
+
+def parse_scenes(js_text):
+    """scenes.js = `window.SCENES = <JSON>;` (JSON on purpose, so code can measure it, E8)."""
+    body = js_text.strip()
+    body = re.sub(r"^(/\*.*?\*/\s*)*", "", body, flags=re.S)
+    m = re.match(r"window\.SCENES\s*=\s*(\{.*\})\s*;?\s*$", body, re.S)
+    if not m:
+        raise ValueError("scenes.js must be `window.SCENES = {...JSON...};`")
+    return json.loads(m.group(1))
+
+
+def scene_changes(scenes):
+    """Every time something new appears: shot starts, card ins/outs, caption phrase starts."""
+    times = set()
+    for shot in scenes.get("shots", []):
+        times.add(shot["a"])
+        for c in shot.get("cards", []):
+            times.add(shot["a"] + c.get("at", 0))
+            if c.get("out") is not None:
+                times.add(shot["a"] + c["out"])
+    for ph in scenes.get("phrases", []):
+        if ph:
+            times.add(ph[0]["s"])
+    return sorted(round(t, 3) for t in times)
+
+
+def words_duration(words_res):
+    items = words_res.get("words") or words_res.get("lines") or []
+    return max((float(w["end"]) for w in items), default=None)
 
 
 def parse_ffprobe(obj):
@@ -2509,8 +3362,8 @@ def check_script(out, cfg, corpus, hook_score, human_verdict, lex, light=False):
         f.append("need 3 hooks with 3 different formulas")
     if not scores or max(scores) < cfg["hookscore_min"]:
         f.append(f"best hookscore {max(scores or [0])} is under {cfg['hookscore_min']}: write 3 more hooks")
-    verdict = None if light else human_verdict(script)
-    if not light and verdict != "PASS":
+    verdict = None if light or words < DETECT_MIN_WORDS else human_verdict(script)
+    if verdict is not None and verdict != "PASS":
         f.append(f"detect.py says {verdict}: rewrite the flagged lines (RULES.md humanizer order)")
     texts = [script] + [h["text"] for h in hooks] + list(out.get("post_captions", []))
     if any("\u2014" in t or " \u2013 " in t for t in texts):
@@ -2531,6 +3384,8 @@ def check_script(out, cfg, corpus, hook_score, human_verdict, lex, light=False):
             f.append("lead post needs a keyword: one word, capitals")
         elif ask.get("type") != "comment-keyword" or kw.lower() not in script.lower():
             f.append(f"keyword {kw} must be the ask and be said in the video")
+        if cfg.get("dm_route") and not (out.get("dm_message") or "").strip():
+            f.append("lead post with a DM tool needs dm_message (it is shown at the script gate)")
     elif goal == "reach":
         if kw or ask.get("type") == "comment-keyword":
             f.append("reach post: no keyword ask (end on the payoff or the loop)")
@@ -2592,12 +3447,15 @@ def check_align(res, gaps, peak_db, cfg):
     return result(f, match=res.get("match"), wer=res.get("wer"), silences=long_gaps, peak_db=peak_db)
 
 
-def check_storyboard(rects_by_t, changes, duration, safe, cfg, hook_window=3.0):
-    """rects_by_t = {t: [{"id","kind","x","y","w","h"}]} measured with getBoundingClientRect at each beat."""
+def check_storyboard(rects_by_t, changes, duration, safe, cfg, hook_window=3.0, scenes_duration=None):
+    """rects_by_t = {t: probe list} measured in Chrome, or None when the preset has no probe (pace only).
+    changes come from scenes.js and duration from words.json / ffprobe: never from the maker's own numbers (E8)."""
     f = []
-    for t, rects in sorted(rects_by_t.items(), key=lambda kv: float(kv[0])):
+    if scenes_duration is not None and duration is not None and abs(scenes_duration - duration) > 0.5:
+        f.append(f"scenes duration {scenes_duration} s differs from the voice {duration:.2f} s")
+    for t, rects in sorted((rects_by_t or {}).items(), key=lambda kv: float(kv[0])):
         for r in rects:
-            if r["kind"] not in ("caption", "text"):
+            if r["kind"] not in ("caption", "text", "card"):
                 continue
             if r["x"] < safe["x0"] or r["x"] + r["w"] > safe["x1"] or r["y"] < safe["y0"] or r["y"] + r["h"] > safe["y1"]:
                 f.append(f"{r['id']} leaves the safe box at {float(t):.2f} s")
@@ -2607,7 +3465,8 @@ def check_storyboard(rects_by_t, changes, duration, safe, cfg, hook_window=3.0):
         f.append(f"nothing changes in the first {hook_window:.0f} s")
     if gaps and max(gaps) > cfg["max_frame_gap_s"]:
         f.append(f"the frame holds {max(gaps)} s without a change (max {cfg['max_frame_gap_s']})")
-    return result(f, probes=len(rects_by_t), max_gap=max(gaps) if gaps else None)
+    return result(f, probes=len(rects_by_t or {}), boxes_measured=rects_by_t is not None,
+                  max_gap=max(gaps) if gaps else None)
 
 
 def check_render(facts, loud, ssims, freezes, blacks, cfg, fps):
@@ -2618,10 +3477,13 @@ def check_render(facts, loud, ssims, freezes, blacks, cfg, fps):
         f.append(f"video is {facts.get('fps')} fps, the preset says {fps}")
     if facts.get("duration") is None or facts["duration"] > cfg["max_video_seconds"]:
         f.append(f"video is {facts.get('duration')} s (max {cfg['max_video_seconds']})")
-    if abs(loud["I"] - cfg["lufs_target"]) > cfg["lufs_tolerance"]:
-        f.append(f"loudness {loud['I']} LUFS (target {cfg['lufs_target']} +-{cfg['lufs_tolerance']})")
-    if loud["TP"] > cfg["true_peak_max"]:
-        f.append(f"true peak {loud['TP']} dBTP (max {cfg['true_peak_max']})")
+    if loud is None:
+        f.append("no audio track in the render")
+    else:
+        if abs(loud["I"] - cfg["lufs_target"]) > cfg["lufs_tolerance"]:
+            f.append(f"loudness {loud['I']} LUFS (target {cfg['lufs_target']} +-{cfg['lufs_tolerance']})")
+        if loud["TP"] > cfg["true_peak_max"]:
+            f.append(f"true peak {loud['TP']} dBTP (max {cfg['true_peak_max']})")
     low = {t: s for t, s in ssims.items() if s < cfg["min_ssim"]}
     if low:
         f.append(f"frames differ from the approved stills at {sorted(low)} s (SSIM under {cfg['min_ssim']})")
@@ -2630,10 +3492,27 @@ def check_render(facts, loud, ssims, freezes, blacks, cfg, fps):
             f.append(f"frozen picture from {s} s")
     for s, e in blacks:
         f.append(f"black frames from {s} s")
-    return result(f, **facts, lufs=loud["I"], true_peak=loud["TP"], ssim=ssims)
+    return result(f, **facts, lufs=loud and loud["I"], true_peak=loud and loud["TP"], ssim=ssims)
+
+
+def render_fix(failures):
+    """What may run before the one automatic re-render (E16). Only a fix matched to the failure re-renders:
+    loudness/peak/no audio -> re-mix the voice; duration/size/fps/stills mismatch -> back to the storyboard;
+    anything else -> stop and show the owner."""
+    text = " ".join(failures)
+    if not failures:
+        return None
+    if any(k in text for k in ("not 1080x1920", "fps", " s (max", "approved stills", "frozen", "black frames")):
+        return "rewind:storyboard"
+    if any(k in text for k in ("loudness", "true peak", "no audio")):
+        return "remix"
+    return "owner"
 
 
 def check_cover(rects, crop, cfg, canvas_w=1080):
+    """rects = the cover page's probe list, or None when the preset has no probe (nothing measured)."""
+    if rects is None:
+        return result([], boxes_measured=False)
     f = []
     scale = cfg["grid_tile_px"] / canvas_w
     for r in rects:
@@ -2644,7 +3523,7 @@ def check_cover(rects, crop, cfg, canvas_w=1080):
         if r.get("font_px", 0) * scale < cfg["cover_min_text_px_grid"]:
             f.append(f"{r['id']} is {r.get('font_px', 0) * scale:.0f} px in the grid "
                      f"(min {cfg['cover_min_text_px_grid']}): make it bigger")
-    return result(f, texts=sum(1 for r in rects if r["kind"] == "text"))
+    return result(f, texts=sum(1 for r in rects if r["kind"] == "text"), boxes_measured=True)
 
 
 def check_package(post, script_out, preflight_problems, cfg):
@@ -2665,65 +3544,53 @@ def check_package(post, script_out, preflight_problems, cfg):
     return result(f, targets=[t["target"] for t in post.get("targets", [])])
 
 
-def check_adapt(versions, preflight):
-    f = []
-    for v in versions:
-        f += [f"{v['platform']}: {p}" for p in preflight(v)]
-        if v["platform"] != "instagram" and COMMENT_ASK.search(v.get("caption", "")):
-            f.append(f"{v['platform']}: 'comment X' asks only work on Instagram (use the description link)")
-    return result(f, versions=len(versions))
+# ---------- thin wrappers (tools via tools.pipeline.env; tests skip them when missing) ----------
+def have(tool, cfg=None):
+    return env.find_tool(tool, cfg) is not None
 
 
-# ---------- thin wrappers (tools on PATH; tests skip them when missing) ----------
-def have(tool):
-    return shutil.which(tool) is not None
-
-
-def ffprobe(path):
-    out = subprocess.run(["ffprobe", "-v", "error", "-print_format", "json", "-show_format", "-show_streams",
-                          str(path)], capture_output=True, text=True, check=True)
+def ffprobe(path, cfg=None):
+    out = subprocess.run([env.tool("ffprobe", cfg), "-v", "error", "-print_format", "json", "-show_format",
+                          "-show_streams", str(path)], capture_output=True, text=True, check=True)
     return parse_ffprobe(json.loads(out.stdout))
 
 
-def _ffmpeg_stderr(args):
-    return subprocess.run(["ffmpeg", "-hide_banner", "-nostats"] + args, capture_output=True, text=True).stderr
+def _ffmpeg_stderr(args, cfg=None):
+    return subprocess.run([env.tool("ffmpeg", cfg), "-hide_banner", "-nostats"] + args,
+                          capture_output=True, text=True).stderr
 
 
-def loudness(path):
-    return parse_loudnorm(_ffmpeg_stderr(["-i", str(path), "-af", "loudnorm=print_format=json", "-f", "null", "-"]))
+def loudness(path, cfg=None):
+    return parse_loudnorm(_ffmpeg_stderr(["-i", str(path), "-af", "loudnorm=print_format=json", "-f", "null", "-"], cfg))
 
 
 def intervals(path, kind, cfg):
     filt = {"black": "blackdetect=d=0.5", "freeze": f"freezedetect=d={cfg['max_freeze_s']}",
             "silence": f"silencedetect=n=-35dB:d={cfg['silence_min_s']}"}[kind]
     flag = "-af" if kind == "silence" else "-vf"
-    return parse_intervals(_ffmpeg_stderr(["-i", str(path), flag, filt, "-f", "null", "-"]), kind)
+    return parse_intervals(_ffmpeg_stderr(["-i", str(path), flag, filt, "-f", "null", "-"], cfg), kind)
 
 
-def peak(path):
-    return parse_peak(_ffmpeg_stderr(["-i", str(path), "-af", "volumedetect", "-f", "null", "-"]))
+def peak(path, cfg=None):
+    return parse_peak(_ffmpeg_stderr(["-i", str(path), "-af", "volumedetect", "-f", "null", "-"], cfg))
 
 
-def ssim_at(video, t, still):
+def ssim_at(video, t, still, cfg=None):
     return parse_ssim(_ffmpeg_stderr(["-ss", str(t), "-i", str(video), "-i", str(still), "-frames:v", "1",
-                                      "-lavfi", "[0:v][1:v]scale2ref[a][b];[a][b]ssim", "-f", "null", "-"]))
-
-
-def chrome_bin(cfg):
-    from tools.pipeline.doctor import CHROMES
-    return cfg.get("chrome_bin") or next((shutil.which(c) for c in CHROMES if shutil.which(c)), None)
+                                      "-lavfi", "[0:v][1:v]scale2ref[a][b];[a][b]ssim", "-f", "null", "-"], cfg))
 
 
 def chrome_rects(chrome, html, t):
-    """Load html?t=<t>&probe=1 headless; the page writes its rects as JSON into <pre id="probe">."""
+    """Load html?t=<t>&probe=1 headless; the page writes its probe list (pipeline/specs/probe.md) into
+    <pre id="probe">."""
     url = Path(html).resolve().as_uri() + f"?t={t}&probe=1"
-    dom = subprocess.run([chrome, "--headless=new", "--disable-gpu", "--window-size=1080,1920",
+    dom = subprocess.run([chrome, "--headless=new", "--disable-gpu", "--hide-scrollbars", "--window-size=1080,1920",
                           "--virtual-time-budget=5000", "--dump-dom", url], capture_output=True, text=True,
-                         timeout=120).stdout
-    m = re.search(r'<pre id="probe">(.*?)</pre>', dom, re.S)
+                         encoding="utf-8", timeout=120).stdout
+    m = re.search(r'<pre id="probe">(.*?)</pre>', dom or "", re.S)
     if not m:
         raise ValueError(f"no probe output from {html} at t={t}: does the page support ?probe=1?")
-    return json.loads(m.group(1).replace("&quot;", '"').replace("&amp;", "&"))
+    return parse_probe(json.loads(m.group(1).replace("&quot;", '"').replace("&amp;", "&")))
 
 
 def skill_module(root, rel):
@@ -2743,9 +3610,28 @@ def corpus(cfg, jobs, exclude_id, now, days=30):
     texts = json.loads(Path(cfg["originality_corpus"]).read_text(encoding="utf-8-sig")) if cfg.get("originality_corpus") else []
     from tools.pipeline.job import parse_dt
     for j in jobs:
-        if j["id"] != exclude_id and j["data"].get("script") and (now - parse_dt(j["created"])).days <= days:
+        if j["id"] != exclude_id and j.get("workflow") != "demo" and j["data"].get("script") \
+                and (now - parse_dt(j["created"])).days <= days:
             texts.append(j["data"]["script"])
     return texts
+
+
+def _probe_on(root, cfg, job):
+    from tools.pipeline.presets import load_presets
+    return load_presets(root, cfg).get(job["data"].get("preset"), {}).get("probe", True)
+
+
+def storyboard_inputs(sb_dir, data, cfg):
+    """Pace + duration from the files, never from the maker (E8). Also writes the root data-duration (E16)."""
+    from tools.pipeline.video import set_duration
+    sb_dir = Path(sb_dir)
+    scenes = parse_scenes((sb_dir / "assets" / "scenes.js").read_text(encoding="utf-8-sig"))
+    html = sb_dir / "index.html"
+    html.write_text(set_duration(html.read_text(encoding="utf-8"), scenes["duration"]), encoding="utf-8")
+    words = json.loads(Path(data["words"]).read_text(encoding="utf-8-sig")) if data.get("words") else {}
+    media = (data.get("media") or {}).get("path")
+    duration = ffprobe(media, cfg)["duration"] if media else words_duration(words)
+    return scenes, duration
 
 
 def run(name, output, job, cfg, root, jobs=(), now=None):
@@ -2755,45 +3641,47 @@ def run(name, output, job, cfg, root, jobs=(), now=None):
     if name in ("script", "script-light"):
         hs, dt = skill_module(root, HOOKSCORE), skill_module(root, DETECT)
         lex = json.loads((root / SLOP).read_text(encoding="utf-8"))
-        return check_script(output, cfg, corpus(cfg, jobs, job["id"], now), lambda t: hs.run(t)[1],
+        out = {**output, "script": job["data"].get("script", "")} if name == "script-light" else output   # E25
+        return check_script(out, cfg, corpus(cfg, jobs, job["id"], now), lambda t: hs.run(t)[1],
                             lambda t: dt.run(t, lex)[2], lex, light=name == "script-light")
     if name == "beats":
         return check_beats(output, cfg)
     if name == "media":
         media = output["media"]
-        return check_media(ffprobe(media["path"]), media.get("kind"), cfg)
+        return check_media(ffprobe(media["path"], cfg), media.get("kind"), cfg)
     if name in ("storyboard", "cover"):
-        chrome = chrome_bin(cfg)
-        if not chrome:
-            return result(["no Chrome/Chromium/Edge found: install one or set chrome_bin"])
+        probe = _probe_on(root, cfg, job)
+        chrome = env.chrome(cfg) if probe else None
         spec = Path(cfg["specs_file"]).read_text(encoding="utf-8")
         if name == "storyboard":
             sb = output["storyboard"]
-            rects = {str(s["t"]): chrome_rects(chrome, sb["html"], s["t"]) for s in sb["stills"]}
-            return check_storyboard(rects, sb["changes"], sb["duration"], parse_box(spec, "SAFE BOX"), cfg)
+            scenes, duration = storyboard_inputs(sb["dir"], job["data"], cfg)
+            html = Path(sb["dir"]) / "index.html"
+            rects = {str(s["t"]): chrome_rects(chrome, html, s["t"]) for s in sb["stills"]} if probe else None
+            return check_storyboard(rects, scene_changes(scenes), duration, parse_box(spec, "SAFE BOX"), cfg,
+                                    scenes_duration=scenes["duration"])
         cover = output["cover"]
-        return check_cover(chrome_rects(chrome, cover["html"], 0), parse_box(spec, "3:4"), cfg)
+        return check_cover(chrome_rects(chrome, cover["html"], 0) if probe else None, parse_box(spec, "3:4"), cfg)
     if name == "render":
         from tools.pipeline.presets import load_presets
         video = output["video"]
         fps = load_presets(root, cfg).get(job["data"].get("preset"), {}).get("fps", 30)
         stills = (job["data"].get("storyboard") or {}).get("stills", [])
-        ssims = {s["t"]: ssim_at(video, s["t"], s["png"]) for s in stills}
-        return check_render(ffprobe(video), loudness(video), ssims, intervals(video, "freeze", cfg),
-                            intervals(video, "black", cfg), cfg, fps)
+        facts = ffprobe(video, cfg)
+        loud = loudness(video, cfg) if facts["has_audio"] else None
+        ssims = {s["t"]: ssim_at(video, s["t"], s["png"], cfg) for s in stills}
+        return check_render(facts, loud, ssims, intervals(video, "freeze", cfg), intervals(video, "black", cfg),
+                            cfg, fps)
     if name == "package":
         from tools.sos.preflight import check as preflight
         post = output["post"]
         problems = preflight({"platform": "instagram", "format": "reel", "caption": post.get("caption", ""),
                               "mediaUrls": [post.get("video") or "pending.mp4"]})
         return check_package(post, job["data"], problems, cfg)
-    if name == "adapt":
-        from tools.sos.preflight import check as preflight
-        return check_adapt(output["versions"], preflight)
     raise ValueError(f"unknown checks set '{name}'")
 ```
-- [ ] Step 4: Run it. Expected: 20 tests OK (1 skipped without ffmpeg).
-- [ ] Step 5: Commit `"Pipeline measured checks (D5) + public Instagram specs"`.
+- [ ] Step 4: Run them. Expected: 25 tests OK (1 skipped without ffmpeg) + 3 OK.
+- [ ] Step 5: Commit `"Pipeline measured checks (D5, E2, E8, E15, E16) + specs + video folder"`.
 
 ### Task 3.2: Word alignment
 **Files:** Create `tools/pipeline/align.py`, `tests/test_pipeline_align.py`.
@@ -2805,7 +3693,10 @@ def run(name, output, job, cfg, root, jobs=(), now=None):
     `difflib.SequenceMatcher`.
   - Unmatched runs are spread evenly between their matched neighbours.
   - `needs_yes = match < min_match`, so the owner is asked only then.
-- `spread_lines(lines, segments)` gives translated caption lines spread over the speech segments (phrase mode).
+- `spread_lines(lines, segments)` gives translated caption lines timed over the speech segments (phrase mode,
+  E4): each line gets a share of the spoken words equal to its share of the caption characters, and its start
+  and end are the times of those words inside the segments (a pause between segments is never inside a line).
+  Segments come from STT (`segments_from_words` for Scribe; whisper's own segments with a word count).
 - [ ] Step 1: Write the test.
 `tests/test_pipeline_align.py`:
 ```python
@@ -2841,9 +3732,12 @@ class AlignTest(unittest.TestCase):
         self.assertEqual(wer(["a", "b", "c"], ["a", "x", "c"]), 0.333)
         self.assertEqual(wer([], []), 0.0)
 
-    def test_translated_lines_spread_by_length(self):
-        got = spread_lines(["aaaa", "bb", "cc"], [{"start": 1.0, "end": 3.0}, {"start": 3.5, "end": 5.0}])
-        self.assertEqual([(g["start"], g["end"]) for g in got], [(1.0, 3.0), (3.0, 4.0), (4.0, 5.0)])
+    def test_translated_lines_follow_spoken_words_and_skip_pauses(self):            # E4
+        segs = [{"start": 0.0, "end": 2.0, "words": 4}, {"start": 3.0, "end": 4.0, "words": 2}]
+        got = spread_lines(["aaaa", "bb", "cc"], segs)
+        self.assertEqual([(g["start"], g["end"]) for g in got], [(0.0, 1.5), (1.5, 3.25), (3.25, 4.0)])
+        even = spread_lines(["aa", "bb"], [{"start": 0.0, "end": 1.0, "words": 2}, {"start": 3.0, "end": 4.0, "words": 2}])
+        self.assertEqual([(g["start"], g["end"]) for g in even], [(0.0, 1.0), (3.0, 4.0)])   # not in the pause
 
 
 if __name__ == "__main__":
@@ -2910,17 +3804,37 @@ def align_words(script_text, stt_words, min_match):
     return {"words": out, "match": match, "wer": wer(ref, hyp), "needs_yes": match < min_match}
 
 
+def _seg_words(seg):
+    return seg.get("words") if isinstance(seg.get("words"), int) else max(len(seg.get("text", "").split()), 1)
+
+
+def _time_at(pos, segments, start_of_line):
+    """Time of spoken-word position pos. A line START that falls on a segment edge goes to the next segment's
+    start (never inside a pause); a line END stays at the end of its segment."""
+    acc = 0
+    for seg in segments:
+        n = _seg_words(seg)
+        inside = pos < acc + n if start_of_line else pos <= acc + n
+        if inside:
+            return seg["start"] + (seg["end"] - seg["start"]) * (pos - acc) / n
+        acc += n
+    return segments[-1]["end"]
+
+
 def spread_lines(lines, segments):
-    """translated mode: script lines (caption language) over speech segments [{"start","end"}], by line length."""
+    """translated mode (E4): caption lines (caption language) over the speech segments [{"start","end","words"}].
+    Each line gets a share of the SPOKEN words equal to its share of the caption text, so lines follow the speech
+    and skip the pauses."""
     if not lines or not segments:
         return []
-    start, end = segments[0]["start"], segments[-1]["end"]
-    total = sum(max(len(ln), 1) for ln in lines)
-    out, t = [], start
+    total_words = sum(_seg_words(s) for s in segments)
+    total_chars = sum(max(len(ln), 1) for ln in lines)
+    out, pos = [], 0.0
     for ln in lines:
-        d = (end - start) * max(len(ln), 1) / total
-        out.append({"text": ln, "start": round(t, 3), "end": round(t + d, 3)})
-        t += d
+        share = total_words * max(len(ln), 1) / total_chars
+        out.append({"text": ln, "start": round(_time_at(pos, segments, True), 3),
+                    "end": round(_time_at(pos + share, segments, False), 3)})
+        pos += share
     return out
 ```
 - [ ] Step 4: Run it. Expected: 5 tests OK.
@@ -2930,31 +3844,41 @@ def spread_lines(lines, segments):
 **Files:** Create `tools/pipeline/post.py`, `tests/test_pipeline_post.py`.
 
 **Interfaces:**
-- `DONE = ("posted", "handed_off")`, `STATUSES = DONE + ("queued", "failed")`.
+- `DONE = ("posted", "handed_off")`, `STATUSES = DONE + ("queued", "failed", "sending")`, `HUB = "youtube.hub"`.
 - `build_post(data, cfg)` returns `{"caption", "hashtags", "keyword", "dm"|None, "hook", "video", "cover",
   "targets": [{"target", "route"}], "ai_disclosure": {"needed", "parts"}}`.
   - `dm` is set only with a keyword + `dm_route` + `dm_message`.
-  - Routes come from `config.route_for`.
+  - Routes come from `config.route_for`. With config `youtube_plan` set, a `{"target": "youtube.hub", "route":
+    "hub"}` target is added: the Posting Hub uploads it (E5).
+- `hub_item(job)`: the plan item for the Hub: `{"file", "title" (hook, <= 100), "description" (caption), "tags",
+  "source": "pipeline", "job", "is_ai_generated"}`. `load_plan(path)`.
 - `release_message(job, cfg, now)` builds the D4 text: a clickable video URI, the cover URI, the caption, the DM
-  keyword, where each target goes, and the AI label. It ends with exactly one question:
+  keyword, where each target goes (the Hub slot comes from `fresh_slot` over the real `youtube_plan`, E26), the AI
+  label, and "boxes not measured" when the storyboard says so (E2). It ends with exactly one question:
   "Post it everywhere listed? (yes / tell me what to change)".
-- `send_plan(job)` returns the targets not yet `posted`/`handed_off` (the CLI prints them as `{"todo": [...]}`).
-  It raises `ValueError` unless the release approval has `approved_at` and `yes_text`.
+- `send_plan(job) -> {"todo": [...], "verify": [...]}` (E11): items are the targets plus `is_ai_generated`
+  (and the Hub `item`); a target left `sending` goes to `verify` (look it up before anything else), never to
+  `todo`. It raises `ValueError` unless the release approval has `approved_at` and `yes_text`.
 - `mark_sent(job, target, status, ref=None, error=None, at=None) -> bool` (True when every target is done).
   It replaces the target's entry in the ledger list `job["data"]["sent"]` (`{"target", "status", "id", "error",
-  "at"}`), so a repeat is idempotent. When the first target is first `posted`, it sets `published_at` (the 24 h
-  results timer starts from it).
+  "at"}`), so a repeat is idempotent. Each `posted` sets `published[target]`; the first target's first `posted`
+  sets `published_at` (the 24 h results timer starts from it).
 - [ ] Step 1: Write the test.
 `tests/test_pipeline_post.py`:
 ```python
+import json
+import tempfile
 import unittest
 from datetime import datetime, timezone
+from pathlib import Path
 
 from tools.pipeline.config import DEFAULTS
-from tools.pipeline.post import build_post, mark_sent, release_message, send_plan
+from tools.pipeline.post import HUB, build_post, hub_item, mark_sent, release_message, send_plan
 
-CFG = dict(DEFAULTS, targets=["instagram.reel", "youtube.short"],
-           publish_route={"instagram.reel": "composio", "youtube": "direct"}, dm_route="dm-tool")
+PLAN_DIR = tempfile.mkdtemp()
+PLAN = str(Path(PLAN_DIR) / "plan.json")
+CFG = dict(DEFAULTS, targets=["instagram.reel"], publish_route={"instagram.reel": "composio"},
+           dm_route="dm-tool", youtube_plan=PLAN)
 DATA = {"topic": "free PDF readers", "hooks": [{"text": "I tested 9 free PDF readers"}, {"text": "Stop paying"}],
         "post_captions": ["Nine readers, one winner. Comment PDF for the list.", "b"],
         "hashtags": ["#pdf", "#ai", "#tools"], "keyword": "PDF", "dm_message": "Here is the list", "dm_link": None,
@@ -2969,8 +3893,9 @@ class PostTest(unittest.TestCase):
     def test_build_post(self):
         post = build_post(DATA, CFG)
         self.assertTrue(post["caption"].endswith("#pdf #ai #tools"))
-        self.assertEqual([t["target"] for t in post["targets"]], ["instagram.reel", "youtube.short", "dm.automation"])
-        self.assertEqual(post["targets"][1]["route"], "direct")
+        self.assertEqual([t["target"] for t in post["targets"]], ["instagram.reel", HUB, "dm.automation"])
+        self.assertEqual(post["targets"][1]["route"], "hub")             # the Posting Hub owns YouTube (E5)
+        self.assertNotIn(HUB, [t["target"] for t in build_post(DATA, dict(CFG, youtube_plan=None))["targets"]])
         self.assertEqual(post["ai_disclosure"], {"needed": True, "parts": ["cover photo"]})
 
     def test_owner_picked_hook(self):
@@ -2979,10 +3904,30 @@ class PostTest(unittest.TestCase):
     def test_release_message_is_one_question(self):
         msg = release_message(job_with_post(), CFG, now=datetime(2026, 12, 20, 10, 0, tzinfo=timezone.utc))
         self.assertIn("Video: file:", msg)
-        self.assertIn("youtube.short at Sun 20 Dec 18:00", msg)
+        self.assertIn("YouTube via the Posting Hub at Sun 20 Dec 18:00", msg)
+        self.assertNotIn("not measured", msg)
         self.assertIn("DM keyword: PDF", msg)
         self.assertEqual(msg.count("?"), 1)
         self.assertTrue(msg.endswith("(yes / tell me what to change)"))
+
+    def test_release_slot_reads_the_youtube_plan(self):                  # E26: a fresh video already that day
+        Path(PLAN).write_text(json.dumps([{"file": "a", "title": "a", "publishAt": "2026-12-20T18:00:00Z",
+                                           "fresh": True}]))
+        try:
+            msg = release_message(job_with_post(), CFG, now=datetime(2026, 12, 20, 10, 0, tzinfo=timezone.utc))
+        finally:
+            Path(PLAN).unlink()
+        self.assertIn("Posting Hub at Mon 21 Dec 18:00", msg)
+
+    def test_release_says_boxes_not_measured(self):                      # E2: preset probe false
+        j = job_with_post()
+        j["data"]["storyboard"] = {"boxes_measured": False}
+        self.assertIn("boxes not measured", release_message(j, CFG))
+
+    def test_hub_item_shape(self):
+        item = hub_item(job_with_post())
+        self.assertEqual((item["source"], item["job"], item["is_ai_generated"]), ("pipeline", "j1", True))
+        self.assertEqual(item["tags"], ["pdf", "ai", "tools"])
 
 
 class SendTest(unittest.TestCase):
@@ -2997,16 +3942,28 @@ class SendTest(unittest.TestCase):
     def test_ledger_is_idempotent_and_sets_published_at(self):
         j = job_with_post()
         j["history"]["release"] = {"approved": True, "approved_at": "2026-12-20T10:00:00+00:00", "yes_text": "yes post"}
-        self.assertEqual(len(send_plan(j)), 3)
+        plan = send_plan(j)
+        self.assertEqual((len(plan["todo"]), plan["verify"]), (3, []))
+        self.assertTrue(all(t["is_ai_generated"] for t in plan["todo"]))           # E26: passed to the hand-off
+        self.assertEqual(plan["todo"][1]["item"]["source"], "pipeline")
         self.assertFalse(mark_sent(j, "instagram.reel", "posted", ref="179", at="2026-12-20T10:05:00+00:00"))
         self.assertEqual(j["data"]["published_at"], "2026-12-20T10:05:00+00:00")
-        self.assertEqual([t["target"] for t in send_plan(j)], ["youtube.short", "dm.automation"])
-        mark_sent(j, "youtube.short", "queued", error="uploadLimitExceeded")
-        self.assertIn("youtube.short", [t["target"] for t in send_plan(j)])
-        mark_sent(j, "youtube.short", "posted", ref="yt1")
+        self.assertEqual([t["target"] for t in send_plan(j)["todo"]], [HUB, "dm.automation"])
+        mark_sent(j, HUB, "queued", error="uploadLimitExceeded")
+        self.assertIn(HUB, [t["target"] for t in send_plan(j)["todo"]])
+        mark_sent(j, HUB, "handed_off", ref="plan.json")
         self.assertTrue(mark_sent(j, "dm.automation", "handed_off"))
-        self.assertEqual(send_plan(j), [])
+        self.assertEqual(send_plan(j), {"todo": [], "verify": []})
         self.assertEqual(len(j["data"]["sent"]), 3)
+        self.assertEqual(j["data"]["published"], {"instagram.reel": "2026-12-20T10:05:00+00:00"})   # per target
+
+    def test_crash_while_sending_means_verify_not_resend(self):          # E11
+        j = job_with_post()
+        j["history"]["release"] = {"approved": True, "approved_at": "2026-12-20T10:00:00+00:00", "yes_text": "yes"}
+        mark_sent(j, "instagram.reel", "sending")
+        plan = send_plan(j)
+        self.assertEqual([t["target"] for t in plan["verify"]], ["instagram.reel"])
+        self.assertNotIn("instagram.reel", [t["target"] for t in plan["todo"]])
 
     def test_unknown_target_or_status(self):
         j = job_with_post()
@@ -3023,8 +3980,11 @@ if __name__ == "__main__":
 - [ ] Step 3: Implement.
 `tools/pipeline/post.py`:
 ```python
-"""Package (code) -> release message (the ONE yes) -> send ledger (idempotent).
-Makers never post. Only the send step does, after the release gate holds approved_by/at/yes_text."""
+"""Package (code) -> release message (the ONE yes) -> send ledger (idempotent, crash-safe).
+Makers never post. Only the send step does, after the release gate holds approved_by/at/yes_text.
+YouTube has ONE owner, the Posting Hub (E5): with `youtube_plan` set, the post gets a `youtube.hub` target whose
+send = add the fresh item to the plan + write the hub piece (source "pipeline"). The pipeline never uploads."""
+import json
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -3032,7 +3992,8 @@ from tools.pipeline.config import parse_tz, route_for
 from tools.pipeline.yt_slot import fresh_slot
 
 DONE = ("posted", "handed_off")
-STATUSES = DONE + ("queued", "failed")
+STATUSES = DONE + ("queued", "failed", "sending")
+HUB = "youtube.hub"
 
 
 def _ai_parts(data):
@@ -3055,12 +4016,27 @@ def build_post(data, cfg):
     dm = ({"keyword": kw, "message": data.get("dm_message"), "link": data.get("dm_link")}
           if kw and cfg.get("dm_route") and data.get("dm_message") else None)
     targets = [{"target": t, "route": route_for(cfg, t)} for t in cfg["targets"]]
+    if cfg.get("youtube_plan"):
+        targets.append({"target": HUB, "route": "hub"})
     if dm:
         targets.append({"target": "dm.automation", "route": cfg["dm_route"]})
     ai = _ai_parts(data)
     return {"caption": caption, "hashtags": tags, "keyword": kw, "dm": dm, "hook": hook,
             "video": data.get("video"), "cover": (data.get("cover") or {}).get("png"), "targets": targets,
             "ai_disclosure": {"needed": bool(ai), "parts": ai}}
+
+
+def hub_item(job):
+    """The fresh-video item the Posting Hub uploads (yt-slot --add takes this shape, see yt_slot.item_errors)."""
+    d, post = job["data"], job["data"]["post"]
+    return {"file": post["video"], "title": post["hook"][:100], "description": post["caption"],
+            "tags": [t.lstrip("#") for t in post["hashtags"]], "source": "pipeline", "job": job["id"],
+            "is_ai_generated": post["ai_disclosure"]["needed"]}
+
+
+def load_plan(path):
+    p = Path(path) if path else None
+    return json.loads(p.read_text(encoding="utf-8")) if p and p.exists() else []
 
 
 def _uri(path):
@@ -3074,9 +4050,10 @@ def release_message(job, cfg, now=None):
     tz = parse_tz(cfg["timezone"])
     where = []
     for t in post["targets"]:
-        if t["target"].startswith("youtube"):
-            slot = fresh_slot(now, [], tz, cfg["youtube_slot"]["cutoff"], cfg["youtube_slot"]["time"])
-            where.append(f"{t['target']} at {slot:%a %d %b %H:%M} ({cfg['timezone']}; yes after "
+        if t["target"] == HUB:
+            plan = load_plan(cfg.get("youtube_plan"))
+            slot = fresh_slot(now, plan, tz, cfg["youtube_slot"]["cutoff"], cfg["youtube_slot"]["time"])
+            where.append(f"YouTube via the Posting Hub at {slot:%a %d %b %H:%M} ({cfg['timezone']}; yes after "
                          f"{cfg['youtube_slot']['cutoff']} moves it a day)")
         elif t["target"] == "dm.automation":
             where.append(f"comment-to-DM on '{post['keyword']}' via {t['route']} (follow gate on)")
@@ -3090,19 +4067,33 @@ def release_message(job, cfg, now=None):
              f"DM keyword: {post['keyword'] or 'none (reach post)'}",
              "Goes to: " + "; ".join(where),
              "AI label: " + (f"on ({', '.join(ai['parts'])} made with AI)" if ai["needed"] else "off"),
+             *([] if (d.get("storyboard") or {}).get("boxes_measured", True) else
+               ["Note: caption/card boxes not measured (preset has probe: false); pace was checked"]),
              "Post it everywhere listed? (yes / tell me what to change)"]
     return "\n".join(lines)
 
 
 def send_plan(job):
+    """{"todo": targets to send now, "verify": targets left 'sending' by a crash: look the post up on the
+    platform first (posted -> `sent --status posted --id`), never send them blind again (E11)."""
     h = job["history"].get("release", {})
     if not (h.get("approved") and h.get("approved_at") and h.get("yes_text")):
         raise ValueError("release is not approved yet: nothing may be sent")
-    done = {s["target"] for s in job["data"].get("sent", []) if s["status"] in DONE}
-    return [t for t in job["data"]["post"]["targets"] if t["target"] not in done]
+    state = {s["target"]: s["status"] for s in job["data"].get("sent", [])}
+    ai = job["data"]["post"]["ai_disclosure"]["needed"]
+    plan = {"todo": [], "verify": []}
+    for t in job["data"]["post"]["targets"]:
+        if state.get(t["target"]) in DONE:
+            continue
+        item = {**t, "is_ai_generated": ai}
+        if t["target"] == HUB:
+            item["item"] = hub_item(job)
+        plan["verify" if state.get(t["target"]) == "sending" else "todo"].append(item)
+    return plan
 
 
 def mark_sent(job, target, status, ref=None, error=None, at=None):
+    """Ledger write. Call with status 'sending' right BEFORE each platform call, then the real result."""
     if status not in STATUSES:
         raise ValueError(f"status must be one of {STATUSES}")
     targets = [t["target"] for t in job["data"]["post"]["targets"]]
@@ -3112,16 +4103,17 @@ def mark_sent(job, target, status, ref=None, error=None, at=None):
     ledger = [s for s in job["data"].get("sent", []) if s["target"] != target]
     ledger.append({"target": target, "status": status, "id": ref, "error": error, "at": at})
     job["data"]["sent"] = ledger
-    if target == targets[0] and status == "posted" and not job["data"].get("published_at"):
-        job["data"]["published_at"] = at
+    if status == "posted":
+        job["data"].setdefault("published", {})[target] = at
+        if target == targets[0] and not job["data"].get("published_at"):
+            job["data"]["published_at"] = at
     return all(any(s["target"] == t and s["status"] in DONE for s in ledger) for t in targets)
 ```
-- [ ] Step 4: Run it. Expected: 6 tests OK.
-- [ ] Step 5: Commit `"Pipeline post: release message (D4), send plan + idempotent ledger (D3)"`.
+- [ ] Step 4: Run it. Expected: 10 tests OK.
+- [ ] Step 5: Commit `"Pipeline post: release message (D4), crash-safe send plan + ledger (D3, E11), Hub item (E5)"`.
 
-### Task 3.4: YouTube slot rule + reschedule (D10)
-**Files:** Create `tools/pipeline/yt_slot.py`, `tests/test_pipeline_yt_slot.py`. Modify `tools/sos/yt_upload.py`,
-`tests/test_yt_upload.py`.
+### Task 3.4: YouTube slot rule for the Posting Hub (D10, E5)
+**Files:** Create `tools/pipeline/yt_slot.py`, `tests/test_pipeline_yt_slot.py`.
 
 **Interfaces:**
 - `aware(dt, what)` raises `ValueError` on a naive datetime. Naive times are refused everywhere here.
@@ -3132,18 +4124,22 @@ def mark_sent(job, target, status, ref=None, error=None, at=None):
 - `displace(plan, slot_dt, tz) -> list[{"file", "from", "to"}]`:
   - a repost at that exact slot moves to the END: the first slot-time day after the last plan item;
   - other times of day (e.g. 12:30) are never moved.
-- `add_fresh(plan, item, slot_dt, tz)` inserts the fresh item at index 0 with `"fresh": true`.
+- `add_fresh(plan, item, slot_dt, tz)` inserts the fresh item at index 0 with `"fresh": true`, so the Hub's
+  `upload --limit 1` takes it first.
+- `item_errors(item) -> list[str]` (E26): the `--add` shape. `file` and `title` (<= 100 characters) required;
+  optional `description`, `tags` (list), `lang`, `playlist`, `source`, `job`, `is_ai_generated` (bool);
+  `publishAt` and `fresh` are set here, never by the caller; unknown keys are refused.
+- `retry_slot(plan, file, now, tz, cutoff, slot, min_lead=1 h) -> datetime|None` (E5): after
+  `uploadLimitExceeded` the Hub keeps the slot when it is at least 1 h away; else it re-slots the fresh item from
+  now (other fresh days stay taken). None = kept.
 - `zulu(dt)` gives `YYYY-MM-DDTHH:MM:SSZ`.
-- `yt_upload.reschedule_body(video_id, publish_at)` builds the `videos.update(part="status")` body. It is private
-  with `publishAt`; text that is not UTC `Z` raises. CLI: `python -m tools.sos.yt_upload reschedule VIDEO_ID ISO [--yes]`
-  (without `--yes` it is a dry run). With `--yes` it updates the ledger's `publishAt`.
-- [ ] Step 1: Write the slot test.
+- [ ] Step 1: Write the test.
 `tests/test_pipeline_yt_slot.py`:
 ```python
 import unittest
 from datetime import datetime, timedelta, timezone
 
-from tools.pipeline.yt_slot import add_fresh, displace, fresh_slot, taken_fresh
+from tools.pipeline.yt_slot import add_fresh, displace, fresh_slot, item_errors, retry_slot, taken_fresh
 
 TZ = timezone(timedelta(hours=5, minutes=30))     # tests use a fixed offset: no tz database needed
 
@@ -3198,23 +4194,28 @@ class DisplaceTest(unittest.TestCase):
         self.assertEqual(plan[1]["publishAt"], "2026-12-26T12:30:00Z")
 
 
+class HubTest(unittest.TestCase):
+    def test_add_item_shape(self):                                         # E26: --add shape is defined
+        self.assertEqual(item_errors({"file": "a.mp4", "title": "A", "tags": ["x"], "is_ai_generated": False}), [])
+        errs = item_errors({"file": "a.mp4", "publishAt": "2026-12-20T12:30:00Z", "colour": 1, "tags": "x"})
+        self.assertEqual(len(errs), 4)                                     # no title, publishAt, unknown, tags type
+        self.assertIn("100", item_errors({"file": "a", "title": "x" * 101})[0])
+
+    def test_retry_reslots_only_when_under_an_hour(self):                  # E5: after uploadLimitExceeded
+        plan = [item("new.mp4", "2026-12-20T12:30:00Z", fresh=True), item("r1", "2026-12-22T12:30:00Z")]
+        self.assertIsNone(retry_slot(plan, "new.mp4", utc(2026, 12, 20, 10, 0), TZ))    # 2.5 h away: kept
+        new = retry_slot(plan, "new.mp4", utc(2026, 12, 20, 12, 0), TZ)                # 30 min away: re-slot
+        self.assertEqual(new, datetime(2026, 12, 21, 18, 0, tzinfo=TZ))
+        self.assertEqual(plan[0]["publishAt"], "2026-12-21T12:30:00Z")
+        with self.assertRaises(ValueError):
+            retry_slot(plan, "nope.mp4", utc(2026, 12, 20, 12, 0), TZ)
+
+
 if __name__ == "__main__":
     unittest.main()
 ```
-- [ ] Step 2: Append to `tests/test_yt_upload.py` (inside the module, before `if __name__`):
-```python
-class Reschedule(unittest.TestCase):
-    def test_body_moves_publish_time_and_stays_private(self):
-        self.assertEqual(Y.reschedule_body("abc", "2026-12-21T12:30:00Z"),
-                         {"id": "abc", "status": {"privacyStatus": "private", "publishAt": "2026-12-21T12:30:00Z",
-                                                  "selfDeclaredMadeForKids": False}})
-
-    def test_refuses_non_utc_time(self):
-        with self.assertRaises(ValueError):
-            Y.reschedule_body("abc", "2026-12-21T18:00:00+05:30")
-```
-- [ ] Step 3: Run both. Expected: `ModuleNotFoundError` for yt_slot; `AttributeError: reschedule_body`.
-- [ ] Step 4: Implement `tools/pipeline/yt_slot.py`.
+- [ ] Step 2: Run it. Expected: `ModuleNotFoundError`.
+- [ ] Step 3: Implement.
 `tools/pipeline/yt_slot.py`:
 ```python
 """YouTube slot for a FRESH video (the owner's rule, kept generic through config `youtube_slot` + `timezone`):
@@ -3279,49 +4280,44 @@ def add_fresh(plan, item, slot_dt, tz):
     moved = displace(plan, slot_dt, tz)
     plan.insert(0, {**item, "publishAt": zulu(slot_dt), "fresh": True})
     return moved
-```
-- [ ] Step 5: In `tools/sos/yt_upload.py`:
-  - Add this docstring line under the upload command:
-    `  python -m tools.sos.yt_upload reschedule VIDEO_ID 2026-12-21T12:30:00Z [--yes]   (moves a scheduled video, 50 units)`.
-  - Add these functions above `if __name__ == "__main__":`:
-```python
-def reschedule_body(video_id, publish_at):
-    """videos.update(part="status") body that moves a private scheduled video to a new publish time."""
-    if not publish_at.endswith("Z"):
-        raise ValueError("publish_at must be UTC ISO ending in Z, e.g. 2026-12-21T12:30:00Z")
-    return {"id": video_id, "status": {"privacyStatus": "private", "publishAt": publish_at,
-                                       "selfDeclaredMadeForKids": False}}
 
 
-def reschedule(video_id, publish_at, go):
-    body = reschedule_body(video_id, publish_at)
-    print(("LIVE" if go else "DRY RUN, nothing sent"), "reschedule", video_id, "->", publish_at)
-    if not go:
-        return
-    from googleapiclient.discovery import build
-    build("youtube", "v3", credentials=_creds()).videos().update(part="status", body=body).execute()
-    done = json.loads(LEDGER.read_text(encoding="utf-8")) if LEDGER.exists() else {}
-    for v in done.values():
-        if v.get("id") == video_id:
-            v["publishAt"] = publish_at
-    LEDGER.write_text(json.dumps(done, indent=1), encoding="utf-8")
-```
-  - In the `__main__` block, before `else:` add:
-```python
-    elif a[:1] == ["reschedule"] and len(a) >= 3:
-        reschedule(a[1], a[2], "--yes" in a)
-```
-- [ ] Step 6: Only if Task 0.6 said `containsSyntheticMedia` is writable: in `upload()` add
-  `"containsSyntheticMedia": bool(p.get("ai"))` to `body["status"]`, and have the send step set `"ai": true` on
-  the plan item when `post.ai_disclosure.needed`. Test it:
-  `self.assertIn("containsSyntheticMedia", ...)` via a pure `upload_body(p)` helper extracted from `upload()`.
-  If Task 0.6 said no, skip this step.
-- [ ] Step 7: Run both tests. Expected: 7 OK + 3 OK.
-- [ ] Step 8: Commit `"yt_slot: release-yes slot, displace to end, one fresh per day; yt_upload reschedule (D10)"`.
+ITEM_KEYS = {"file": str, "title": str, "description": str, "tags": list, "lang": str, "playlist": str,
+             "source": str, "job": str, "is_ai_generated": bool}
 
-### Task 3.5: Health, log lines, winners, outliers
-**Files:** Create `tools/pipeline/health.py`, `tools/pipeline/outliers.py`, `tests/test_pipeline_health.py`,
-`tests/test_pipeline_outliers.py`.
+
+def item_errors(item):
+    """Shape of a `yt-slot --add` item: file + title required (title <= 100 chars), the rest optional.
+    publishAt and fresh are set here, never by the caller."""
+    if not isinstance(item, dict):
+        return ["--add must be a JSON object"]
+    errs = [f"--add needs '{k}'" for k in ("file", "title") if not item.get(k)]
+    errs += [f"--add '{k}' is set by yt-slot, not by you" for k in ("publishAt", "fresh") if k in item]
+    errs += [f"--add has unknown key '{k}'" for k in item if k not in ITEM_KEYS and k not in ("publishAt", "fresh")]
+    errs += [f"--add '{k}' must be {t.__name__}" for k, t in ITEM_KEYS.items() if k in item and not isinstance(item[k], t)]
+    if isinstance(item.get("title"), str) and len(item["title"]) > 100:
+        errs.append("--add title is over 100 characters (YouTube limit)")
+    return errs
+
+
+def retry_slot(plan, file, now, tz, cutoff="16:00", slot="18:00", min_lead=timedelta(hours=1)):
+    """After uploadLimitExceeded: keep the fresh item's slot if it is >= 1 h away, else re-slot it from now
+    (the other fresh days stay taken). Returns the new datetime, or None when the slot was kept."""
+    item = next((p for p in plan if p["file"] == file and p.get("fresh")), None)
+    if item is None:
+        raise ValueError(f"no fresh item '{file}' in the plan")
+    if at(item) - aware(now, "now") >= min_lead:
+        return None
+    others = [p for p in plan if p is not item]
+    new = fresh_slot(now, others, tz, cutoff, slot)
+    item["publishAt"] = zulu(new)
+    return new
+```
+- [ ] Step 4: Run it. Expected: 9 tests OK.
+- [ ] Step 5: Commit `"yt_slot: release-yes slot, displace to end, one fresh per day, --add shape, retry slot (D10, E5)"`.
+
+### Task 3.5: Health, log lines, the best past winner
+**Files:** Create `tools/pipeline/health.py`, `tests/test_pipeline_health.py`.
 
 **Interfaces:**
 - `agent_health(jobs) -> [{"agent", "runs", "avgScore", "roundsPerRun", "keptBest", "rejects", "overruleRate"}]`.
@@ -3329,14 +4325,9 @@ def reschedule(video_id, publish_at, go):
 - `job_costs(jobs) -> [{"job", "workflow", "calls", "maxCalls", "tokens"}]`.
 - `log_line(job, now_iso)` gives one JSON line with the job, workflow, account, topic, string `winner`, `outputs`
   (script text, storyboard contact path, cover png), `sent`, `metrics`, `verdict`, `lessons`.
-- `top_winners(lines, agent, account=None, n=3)` gives the best past outputs by `verdict.score`. The critic uses
-  them for the pairwise `vs_top`.
-- `find_outliers(videos, min_multiple=3.0, min_history=5)`:
-  - views divided by the median of the same (platform, channel)'s other videos;
-  - `None` views are dropped;
-  - a group is used only when it has at least `min_history` real values (the video included).
-  - Its role is limited to `ideas` (D8).
-- [ ] Step 1: Write the tests.
+- `top_winners(lines, agent, account=None, n=1)` gives the best past output(s) by `verdict.score`. The critic's
+  `vs_top` compares against the single best (n=1, E26); `cli winners --n 3` lists more for the owner.
+- [ ] Step 1: Write the test.
 `tests/test_pipeline_health.py`:
 ```python
 import unittest
@@ -3371,7 +4362,8 @@ class HealthTest(unittest.TestCase):
         lines = [{"job": f"j{i}", "account": "a", "verdict": {"score": s}, "outputs": {"script": f"s{i}"}}
                  for i, s in enumerate([1.0, 3.0, None, 2.0, 0.5])]
         lines[2]["verdict"] = None
-        got = top_winners(lines, "script", account="a")
+        self.assertEqual([g["job"] for g in top_winners(lines, "script", account="a")], ["j1"])   # vs_top = the best
+        got = top_winners(lines, "script", account="a", n=3)
         self.assertEqual([g["job"] for g in got], ["j1", "j3", "j0"])
         self.assertEqual(top_winners(lines, "cover"), [])
 
@@ -3379,37 +4371,7 @@ class HealthTest(unittest.TestCase):
 if __name__ == "__main__":
     unittest.main()
 ```
-`tests/test_pipeline_outliers.py`:
-```python
-import unittest
-
-from tools.pipeline.outliers import find_outliers
-
-
-def ch(name, views, platform="instagram"):
-    return [{"platform": platform, "channel": name, "views": v, "url": f"{name}/{i}"} for i, v in enumerate(views)]
-
-
-class OutliersTest(unittest.TestCase):
-    def test_flags_video_far_above_its_own_channel(self):
-        got = find_outliers(ch("a", [1000, 1100, 900, 1000, 950, 5000]) + ch("b", [100000] * 6))
-        self.assertEqual([g["url"] for g in got], ["a/5"])
-        self.assertEqual(got[0]["multiple"], 5.0)
-
-    def test_skips_channels_without_history_and_missing_views(self):
-        self.assertEqual(find_outliers(ch("c", [10, 10, 1000])), [])
-        vids = ch("a", [1000, 1000, 1000, None, 5000])
-        self.assertEqual(find_outliers(vids), [])          # None is dropped: 4 videos left, under min_history 5
-
-    def test_same_name_on_two_platforms_is_two_channels(self):
-        vids = ch("a", [1000] * 5 + [5000]) + ch("a", [5000] * 6, platform="youtube")
-        self.assertEqual([g["platform"] for g in find_outliers(vids)], ["instagram"])
-
-
-if __name__ == "__main__":
-    unittest.main()
-```
-- [ ] Step 2: Run them. Expected: `ModuleNotFoundError`.
+- [ ] Step 2: Run it. Expected: `ModuleNotFoundError`.
 - [ ] Step 3: Implement.
 `tools/pipeline/health.py`:
 ```python
@@ -3462,53 +4424,30 @@ def log_line(job, now_iso):
             "loggedAt": now_iso}
 
 
-def top_winners(lines, agent, account=None, n=3):
-    """The account's best past outputs for one agent, by verdict.score (mean of signal multiples vs own median)."""
+def top_winners(lines, agent, account=None, n=1):
+    """The account's best past output(s) for one agent, by verdict.score (mean of signal multiples vs own median).
+    The critic's vs_top compares against the single best (n=1); `winners --n 3` lists more for the owner."""
     scored = [ln for ln in lines if (ln.get("verdict") or {}).get("score") is not None
               and (ln.get("outputs") or {}).get(agent) and (account is None or ln.get("account") == account)]
     scored.sort(key=lambda ln: ln["verdict"]["score"], reverse=True)
     return [{"job": ln["job"], "score": ln["verdict"]["score"], "output": ln["outputs"][agent]} for ln in scored[:n]]
 ```
-`tools/pipeline/outliers.py`:
-```python
-"""Outlier = a video with views >= min_multiple x the median of the SAME channel's other videos (same platform).
-Only for profile-scrape data; daily reels read the brief's outlierMultiple instead."""
-from statistics import median
-
-
-def find_outliers(videos, min_multiple=3.0, min_history=5):
-    groups = {}
-    for v in videos:
-        if v.get("views") is None:
-            continue
-        groups.setdefault((v.get("platform"), v["channel"]), []).append(v)
-    out = []
-    for vids in groups.values():
-        if len(vids) < min_history:
-            continue
-        for v in vids:
-            base = median([o["views"] for o in vids if o is not v])
-            if base > 0 and v["views"] / base >= min_multiple:
-                out.append({**v, "multiple": round(v["views"] / base, 2), "channelMedian": base})
-    return sorted(out, key=lambda x: x["multiple"], reverse=True)
-```
-- [ ] Step 4: Run them. Expected: 3 + 3 OK.
-- [ ] Step 5: Commit `"Pipeline health (overrule rate, tokens), log lines, winners, outliers"`.
+- [ ] Step 4: Run it. Expected: 3 OK.
+- [ ] Step 5: Commit `"Pipeline health (overrule rate, tokens), log lines, best past winner"`.
 
 ---
 
-## Phase 4: agents, cards, workflows, CLI wiring (D2-D9)
+## Phase 4: agents, cards, workflows, CLI wiring (D2-D9, E5-E7, E9-E14, E16, E24)
 
-### Task 4.1: Registry, cards, workflows, subagent definitions
-**Files:** Create `pipeline/agents.json`, `pipeline/agents/*.md` (18 cards), `pipeline/workflows/*.json` (8),
-`.claude/agents/sos-maker.md`, `.claude/agents/sos-critic.md`, `tests/test_pipeline_shipped.py`.
+### Task 4.1: Registry, cards, workflows, subagent definitions, the maker guard
+**Files:** Create `pipeline/agents.json`, `pipeline/agents/*.md` (15 cards), `pipeline/workflows/*.json` (6),
+`.claude/agents/sos-maker.md`, `.claude/agents/sos-critic.md`, `tools/pipeline/maker_guard.py`,
+`tests/test_pipeline_shipped.py`.
 
-**Interfaces (the 18 agents):**
+**Interfaces (the 15 agents):**
 
 | Agent | Model / critic | Checks | Gate | Writes |
 |---|---|---|---|---|
-| research | sonnet / opus | none | no | brief |
-| pick | opus / sonnet | none | yes | topic, angle |
 | script | sonnet / opus | script | yes | hooks, script, spoken, goal, keyword, ask, post_captions, hashtags, dm_message, dm_link |
 | hooks | sonnet / none | script-light | yes | hooks, goal, keyword, ask, post_captions, hashtags, dm_message, dm_link |
 | beat-sheet | sonnet / none | beats | no | beats |
@@ -3518,47 +4457,66 @@ def find_outliers(videos, min_multiple=3.0, min_history=5):
 | render | code (max 2 rounds) | render | no | video, proof |
 | cover | sonnet / opus | cover | no | cover |
 | package | code | package | no | post |
-| adapt | sonnet / none | adapt | no | versions, post |
-| release | code | none | yes | release |
-| send | code | none | no | sent, published_at |
+| release | code (edits: post) | none | yes | release |
+| send | code | none | no | sent, published_at, published |
 | results | code, waits 24 h from published_at | none | no | metrics, verdict |
 | learn | inline | none | no | lessons |
 | log | code | none | no | log_id |
 
 (Exact reads and writes: `pipeline/agents.json` below. The table is a summary; the JSON wins.)
 
+Critic inputs (E26): script -> the voice file; storyboard -> the contact sheet whose tiles are labelled
+`t=... "phrase"` + `words.json`; cover -> the cover PNG + `cover_notes`. `vs_previous` = vs the best round so
+far; `vs_top` = vs the account's single best past winner. Pairwise verdicts are fields, not numbered critic lines.
+Skills a card names that are not in this repo are marked "(if installed)".
+
+`tools/pipeline/maker_guard.py` (E9) is the `sos-maker` PreToolUse hook. It reads the tool call JSON on stdin
+and exits 2 (blocked, reason on stderr) for:
+- Bash commands matching `yt_upload|tools\.pipeline\.cli (approve|reject|record|sent|set|cancel|fail)|tools\.sos\.cli|curl|Invoke-WebRequest`;
+- Write/Edit of a path matching `job\.json|agents\.json|pipeline\.config`.
+It is a standalone file (no package imports) because the hook runs it by path.
+
 **Rules that `tests/test_pipeline_shipped.py` enforces:**
-- render, align, send, results, log and package are model `code`.
-- Only script, storyboard and cover (plus research and pick) have LLM critics, always on a different model from the maker.
-- daily-reel's gates are exactly script, storyboard (the stills gate) and release; its first pass is ≤ 8 calls.
+- The 6 workflows exist with the first-pass calls of the call table (ideas and repurpose are gone, E24).
+- render, align, send, results, log, package and release are model `code`.
+- Only script, storyboard and cover have LLM critics, always on a different model from the maker.
+- daily-reel's gates are exactly script, storyboard (the stills gate) and release; its first pass is <= 8 calls,
+  and on the real daily-reel one critic retry fits while a second one ends as `kept_best` (E6).
 - storyboard comes before render; send comes only after release.
 - No agent appears twice in a workflow.
-- Every card has the required headings, and no maker card names a posting tool.
-- `sos-maker` has no posting/dashboard-write tools; `sos-critic` is exactly Read, Grep, Glob.
+- Every card has the required headings, no maker card names a posting tool, and every skill a card names exists
+  in `.claude/skills/` or says "(if installed)".
+- `sos-maker` has no posting/dashboard-write tools, `disallowedTools: mcp__*` and the guard hook; `sos-critic`
+  is exactly Read, Grep, Glob with `disallowedTools: mcp__*`; the guard blocks and allows the listed commands.
 
 - [ ] Step 1: Write the test.
 `tests/test_pipeline_shipped.py`:
 ```python
+import json
 import re
+import subprocess
+import sys
 import unittest
 from pathlib import Path
 
+from tools.pipeline import job as J
 from tools.pipeline.workflow import LLM, first_pass_calls, load_registry, load_workflow, validate
 
 ROOT = Path(__file__).resolve().parent.parent
 REG = load_registry(ROOT / "pipeline" / "agents.json")
 WORKFLOWS = {p.stem: load_workflow(p) for p in (ROOT / "pipeline" / "workflows").glob("*.json")}
 CODE_AGENTS = {"render", "align", "send", "results", "log", "package", "release"}
-CRITIC_AGENTS = {"script", "storyboard", "cover", "research", "pick"}
+CRITIC_AGENTS = {"script", "storyboard", "cover"}
+CALLS = {"daily-reel": 6, "faceless-reel": 6, "from-video": 5, "make-video": 2, "script-only": 2, "demo": 3}
 POSTING = re.compile(r"composio|sos-publish|yt_upload|media_publish|_PUBLISH|publish_route", re.I)
 HEADINGS = ["## Job", "## Skills to load", "## Steps", "## Output", "## Never"]
 
 
 class ShippedTest(unittest.TestCase):
     def test_required_workflows_exist(self):
-        for name in ("demo", "daily-reel", "faceless-reel", "from-video", "make-video", "ideas", "script-only",
-                     "repurpose"):
-            self.assertIn(name, WORKFLOWS)
+        self.assertEqual(set(WORKFLOWS), set(CALLS))              # ideas + repurpose are cut (E24)
+        for name, calls in CALLS.items():
+            self.assertEqual(first_pass_calls(WORKFLOWS[name], REG), calls, name)
 
     def test_every_workflow_is_valid_with_only_its_seed(self):
         for name, wf in WORKFLOWS.items():
@@ -3582,6 +4540,17 @@ class ShippedTest(unittest.TestCase):
         wf = WORKFLOWS["daily-reel"]
         self.assertEqual([a for a in wf["steps"] if REG[a].get("gate")], ["script", "storyboard", "release"])
         self.assertLessEqual(first_pass_calls(wf, REG) + 2, 8)       # room for one critic retry
+
+    def test_budget_on_the_real_daily_reel(self):                     # E6
+        job = J.new_job(WORKFLOWS["daily-reel"], {"topic": "t", "brief": "b", "account": "a", "preset": "select",
+                                                  "camera": "facecam"}, "j", max_calls=8)
+        ok = {"ok": True, "failures": []}
+        fail = {"lines": [{"line": "hook", "pass": False, "reason": "vague"}], "vs_previous": None, "vs_top": None}
+        out = {k: "x" for k in REG["script"]["writes"]}
+        self.assertEqual(J.later_calls(job, REG), 4)                                  # storyboard 2 + cover 2
+        self.assertEqual(J.record(job, REG, "script", out, checks=ok, critic=fail), "retry")      # 2 + 2 + 4 = 8
+        self.assertEqual(J.record(job, REG, "script", out, checks=ok, critic=fail), "kept_best")  # 4 + 2 + 4 > 8
+        self.assertTrue(job["history"]["script"]["budget_hit"])
 
     def test_storyboard_before_render(self):
         for name, wf in WORKFLOWS.items():
@@ -3613,12 +4582,44 @@ class ShippedTest(unittest.TestCase):
                 body = text.split("## Never")[0]
                 self.assertIsNone(POSTING.search(body), f"maker card {name} names a posting tool")
 
+    def test_card_skills_exist_or_say_if_installed(self):              # E26
+        have = {p.name for p in (ROOT / ".claude" / "skills").iterdir() if p.is_dir()}
+        for name in REG:
+            text = (ROOT / "pipeline" / "agents" / f"{name}.md").read_text(encoding="utf-8")
+            block = text.split("## Skills to load")[1].split("##")[0]
+            for m in re.finditer(r"`([a-z0-9][a-z0-9-]+)`( \(if installed\))?", block):
+                if m.group(1) in have or m.group(2):
+                    continue
+                if "/" in m.group(1) or "." in m.group(1) or m.group(1) in ("hooks", "kit"):
+                    continue
+                self.fail(f"{name} card names skill `{m.group(1)}`: not in .claude/skills and not marked (if installed)")
+
     def test_subagent_definitions(self):
         maker = (ROOT / ".claude" / "agents" / "sos-maker.md").read_text(encoding="utf-8")
         critic = (ROOT / ".claude" / "agents" / "sos-critic.md").read_text(encoding="utf-8")
         tools = lambda t: [x.strip() for x in re.search(r"^tools:(.*)$", t, re.M).group(1).split(",")]
         self.assertEqual(tools(critic), ["Read", "Grep", "Glob"])
         self.assertFalse([t for t in tools(maker) if t.startswith("mcp__") or t == "Agent"])
+        for text in (maker, critic):
+            self.assertRegex(text, r"(?m)^disallowedTools: mcp__\*$")
+        self.assertIn("PreToolUse", maker)
+        self.assertIn("tools/pipeline/maker_guard.py", maker)
+
+    def test_maker_guard_blocks_state_posting_and_network(self):        # E9: the hook really blocks
+        guard = ROOT / "tools" / "pipeline" / "maker_guard.py"
+        def code(tool, **inp):
+            ev = json.dumps({"tool_name": tool, "tool_input": inp})
+            return subprocess.run([sys.executable, str(guard)], input=ev, capture_output=True, text=True).returncode
+        for cmd in ("python -m tools.sos.yt_upload upload p.json --yes", "python -m tools.pipeline.cli approve j script",
+                    "python -m tools.pipeline.cli sent j --target x --status posted", "curl https://x",
+                    "python -m tools.sos.cli publish", "Invoke-WebRequest https://x"):
+            self.assertEqual(code("Bash", command=cmd), 2, cmd)
+        for path in ("jobs/j/job.json", "pipeline/agents.json", "pipeline.config.json"):
+            self.assertEqual(code("Write", file_path=path, content="x"), 2, path)
+            self.assertEqual(code("Edit", file_path=path), 2, path)
+        self.assertEqual(code("Bash", command="python .claude/skills/sos-select/kit/stills.py v s --times 1"), 0)
+        self.assertEqual(code("Bash", command="python -m tools.pipeline.cli check j script --output o.json"), 0)
+        self.assertEqual(code("Write", file_path="jobs/j/video/assets/scenes.js", content="x"), 0)
 
 
 if __name__ == "__main__":
@@ -3629,8 +4630,6 @@ if __name__ == "__main__":
 `pipeline/agents.json`:
 ```json
 {
-  "research":   {"reads": ["niche", "?account"], "writes": ["brief"], "model": "sonnet", "critic_model": "opus", "checks": null, "max_rounds": 3, "gate": false},
-  "pick":       {"reads": ["brief", "?account"], "writes": ["topic", "angle"], "model": "opus", "critic_model": "sonnet", "checks": null, "max_rounds": 3, "gate": true},
   "script":     {"reads": ["topic", "?angle", "?brief", "?draft", "?account", "?camera"], "writes": ["hooks", "script", "spoken", "goal", "keyword", "ask", "post_captions", "hashtags", "dm_message", "dm_link"], "model": "sonnet", "critic_model": "opus", "checks": "script", "max_rounds": 3, "gate": true},
   "hooks":      {"reads": ["script", "?topic", "?account"], "writes": ["hooks", "goal", "keyword", "ask", "post_captions", "hashtags", "dm_message", "dm_link"], "model": "sonnet", "critic_model": null, "checks": "script-light", "max_rounds": 3, "gate": true},
   "beat-sheet": {"reads": ["script"], "writes": ["beats"], "model": "sonnet", "critic_model": null, "checks": "beats", "max_rounds": 2, "gate": false},
@@ -3641,36 +4640,14 @@ if __name__ == "__main__":
   "render":     {"reads": ["storyboard", "words", "preset"], "writes": ["video", "proof"], "model": "code", "critic_model": null, "checks": "render", "max_rounds": 2, "gate": false},
   "cover":      {"reads": ["topic", "hooks", "?account", "?video"], "writes": ["cover"], "model": "sonnet", "critic_model": "opus", "checks": "cover", "max_rounds": 3, "gate": false},
   "package":    {"reads": ["hooks", "post_captions", "hashtags", "goal", "keyword", "?video", "?cover", "?media", "?storyboard"], "writes": ["post"], "model": "code", "critic_model": null, "checks": "package", "max_rounds": 1, "gate": false},
-  "adapt":      {"reads": ["video", "script", "source_post", "?account"], "writes": ["versions", "post"], "model": "sonnet", "critic_model": null, "checks": "adapt", "max_rounds": 2, "gate": false},
-  "release":    {"reads": ["post"], "writes": ["release"], "model": "code", "critic_model": null, "checks": null, "max_rounds": 1, "gate": true},
-  "send":       {"reads": ["post"], "writes": ["sent", "published_at"], "model": "code", "critic_model": null, "checks": null, "max_rounds": 1, "gate": false},
+  "release":    {"reads": ["post"], "writes": ["release"], "edits": ["post"], "model": "code", "critic_model": null, "checks": null, "max_rounds": 1, "gate": true},
+  "send":       {"reads": ["post"], "writes": ["sent", "published_at", "published"], "model": "code", "critic_model": null, "checks": null, "max_rounds": 1, "gate": false},
   "results":    {"reads": ["post", "?account"], "writes": ["metrics", "verdict"], "model": "code", "critic_model": null, "checks": null, "max_rounds": 1, "gate": false, "wait_hours": 24, "wait_from": "published_at"},
   "learn":      {"reads": ["?metrics", "?verdict", "?storyboard", "?proof", "?preset", "?account"], "writes": ["lessons"], "model": "inline", "critic_model": null, "checks": null, "max_rounds": 1, "gate": false},
   "log":        {"reads": ["?topic", "?sent", "?metrics", "?verdict", "?lessons"], "writes": ["log_id"], "model": "code", "critic_model": null, "checks": null, "max_rounds": 1, "gate": false}
 }
 ```
-- [ ] Step 4: Create the 18 cards.
-`pipeline/agents/adapt.md`:
-```markdown
-# adapt
-Read `RULES.md` and `LESSONS.md` first.
-
-## Job
-One posted video -> each other platform's own version (its own first line, its own caption rules).
-
-## Skills to load
-The platform skill from `platforms/<platform>/README.md` (`yt-shorts`, `x-repurpose` + `x-human`, `linkedin-repurposer` + `linkedin-humanizer`).
-
-## Steps
-1. One version per platform in config `targets` other than the source platform.
-2. "Comment X" asks only work on Instagram: elsewhere use the description link or pinned comment.
-
-## Output
-`{"versions": [{"platform", "format", "title", "caption"}], "post": {"caption", "hashtags": [], "keyword": null, "dm": null, "hook", "video", "cover": null, "targets": [{"target", "route"}], "ai_disclosure": {"needed", "parts"}}}`
-
-## Never
-Post the same video to two accounts on one platform.
-```
+- [ ] Step 4: Create the 15 cards.
 `pipeline/agents/align.md`:
 ```markdown
 # align (code)
@@ -3682,7 +4659,9 @@ Word clock without a human check: speech-to-text at word level, matched to the A
 
 ## Steps
 1. `python -m tools.pipeline.cli align <job>` (runs STT per config `stt`, aligns, lists silences and peak, records itself).
-2. `stt: elevenlabs` and the call fails -> the command stops and says why; never fall back silently.
+2. `stt: elevenlabs` and the call fails -> the command stops and says why; never fall back silently. `stt: auto`
+   with no key and no faster-whisper -> script-timed words with `needs_yes` (doctor warns about it first).
+   Config `speech_language` (null = auto-detect) goes to STT; `language` is the caption language only.
 3. Result `wait` with reason `needs_yes` = the match is under `align_min_match`: show the owner the misheard words
    once; their fix goes in `--edits`, then `approve`.
 
@@ -3722,22 +4701,23 @@ Read `RULES.md` and `LESSONS.md` first.
 The reel cover in the account's own cover family. AI may make the photo only; all text and layout are code.
 
 ## Skills to load
-Config `cover_notes` (your cover rules), `canvas-design`.
+Config `cover_notes` (your cover rules), `canvas-design` (if installed).
 
 ## Steps
 1. Text = hook words (max 6), inside the 3:4 grid crop (`specs_file`).
-2. Build it as HTML (1080x1920) and export PNG; keep the HTML (the checks measure it).
+2. Start from the preset kit's `cover.html` (it carries the probe, `pipeline/specs/probe.md`); export PNG; keep the
+   HTML (the checks measure it).
 3. New angle or expression each time.
 
 ## Output
 `{"cover": {"png": path, "html": path, "ai_photo": bool}}`
 
 ## Critic lines
-(Code already checked the grid crop and text size at grid size.)
+(Code already checked the grid crop and text size at grid size.) The critic gets the cover image + `cover_notes`.
 1. Readable at grid size.
-2. The account's family is kept; no other account's family.
+2. The account's family (cover_notes) is kept; no other account's family.
 3. Same promise as hook 1.
-4. Pairwise vs `previous` and the top-3 past winners: better / same / worse.
+Pairwise (verdict fields): `vs_previous` = vs the best round so far; `vs_top` = vs the best past winner.
 
 ## Never
 AI-generated text in the image.
@@ -3823,33 +4803,6 @@ None (`tools/sos/preflight.py` runs inside the command).
 ## Never
 Change the keyword or the ask.
 ```
-`pipeline/agents/pick.md`:
-```markdown
-# pick
-Read `RULES.md` and `LESSONS.md` first.
-
-## Job
-Rank the brief's ideas for this account and let the owner choose one (gate).
-
-## Skills to load
-`ig-plan`, `niche-content-strategist` if installed; the account's `private/accounts/<account>/pillars.md` when it exists.
-
-## Steps
-1. Score each idea: the account's own take possible? a step viewers can try today? fits a pillar?
-2. Order best first, one plain reason each.
-3. Gate: show the ranked list in ONE short message; the owner's pick in chat = `approve --edits '{"topic": ..., "angle": ...}'`.
-
-## Output
-`{"topic": str, "angle": str, "ranked": [{"topic", "angle", "reason"}]}`
-
-## Critic lines
-1. Angles are specific (a claim or a result), not categories.
-2. At least one evergreen idea is in the top 3.
-3. The top idea is something the account can show working with its own example.
-
-## Never
-Pick for the owner without the gate.
-```
 `pipeline/agents/record.md`:
 ```markdown
 # record (human)
@@ -3860,9 +4813,11 @@ The owner films the approved script and sends the ORIGINAL phone file (cable, cl
 None.
 
 ## Steps
-1. Teleprompter block in chat + 3 tips: one take per hook, pause 1 s after a mistake, vertical 1080x1920 or more.
+1. Teleprompter block in chat (the chosen hook first) + 3 tips: ONE clean continuous take with that hook; a mistake =
+   start the take again (v1 never cuts takes together); vertical 1080x1920 or more.
 2. Newest file in config `inbox_dir` after the script approval, or a path the owner gives.
-3. `cli check <job> record --output '{"media": {"path": "...", "kind": "camera", "ai": false}}'`, then `record` with `--checks`.
+3. `cli check <job> record --output '{"media": {"path": "...", "kind": "camera", "ai": false}}'`, then
+   `cli record <job> record --output <same JSON>` (record reads the checks file).
    Fails (under 1080p, low bitrate, no creation time) = a recompressed copy: ask for the original.
 
 ## Output
@@ -3882,9 +4837,12 @@ None.
 
 ## Steps
 1. `python -m tools.pipeline.cli release <job>` -> prints the message: clickable video + cover paths, caption, DM keyword,
-   where it goes (YouTube slot included), AI label, ONE question.
+   where it goes (the YouTube slot from `youtube_plan`), AI label, "boxes not measured" when the preset has
+   no probe, ONE question.
 2. Show it as is. The owner's yes -> `approve <job> release --by chat --yes-text "<their exact words>"`.
-   Changes -> `reject <job> release --to <agent> --notes "<their words>"`.
+   A caption change -> `approve <job> release --by chat --yes-text "<their words>" --edits '{"post": <post with the
+   new caption>}'` (the package checks run again on it; never a rewind). Other changes -> `reject <job> release --to
+   <agent> --notes "<their words>"` (refused once anything is posted: start a new job with `--from-job`).
 
 ## Output
 `{"release": {"message": str}}`
@@ -3899,51 +4857,24 @@ Send anything, or ask a second question.
 The ONE final render of the approved stills, then measured proof. No LLM critic.
 
 ## Skills to load
-`hyperframes` and the preset's skill (its render notes).
+`hyperframes` (if installed) and the preset's skill (its render notes). `npx hyperframes` works without the skill.
 
 ## Steps
-1. Preset lint: `npx hyperframes lint <composition dir>` (and the preset's own checks).
-2. `npx hyperframes render <composition dir> --output <jobs/<id>/final.mp4>` once.
-3. Mix to `lufs_target` (`ffmpeg -af loudnorm=I=-14:TP=-1.5:LRA=11`).
-4. `cli check <job> render --output '{"video": "...", "proof": {"sheet": "..."}}'` then `record --checks`.
-5. A failed check -> fix the scene code, render ONCE more (the only re-render), and add a line to `LESSONS.md`
-   via `sos-learn`. A second fail -> the job waits for the owner with the best round (kept_best).
+1. Preset lint: `npx hyperframes lint <job>/video` (and the preset's own checks). Use npx by its full path
+   (`doctor` prints it); a missing tool is an error that names it, never a quality fail.
+2. `npx hyperframes render <job>/video --output <job>/final.mp4` once (root `data-duration` is already static).
+3. Mix to `lufs_target` (`ffmpeg -af loudnorm=I=-14:TP=-1.5:LRA=11`, ffmpeg from config `ffmpeg_dir` when set).
+4. `cli check <job> render --output '{"video": "...", "proof": {"sheet": "..."}}'` then `cli record <job> render --output <same>`.
+5. A failed check names its `fix`: `remix` -> re-mix the audio and check again (no re-render); `rewind:storyboard`
+   (size, fps, duration, stills mismatch, freeze, black) -> `reject <job> render --to storyboard --notes <failures>`;
+   `owner` -> show the owner. At most ONE re-render per job, only after a matched fix. Add a line to `LESSONS.md`
+   via `sos-learn`.
 
 ## Output
 `{"video": path, "proof": {"sheet": path}}`
 
 ## Never
 Draft renders, or a third render.
-```
-`pipeline/agents/research.md`:
-```markdown
-# research
-Read `RULES.md` and `LESSONS.md` first. Never invent numbers; every claim names its source.
-
-## Job
-Find what works now in the niche and hand back up to 5 ideas worth making. Used only by the `ideas` workflow
-(daily reels start from today's brief instead, so research is never paid for twice).
-
-## Skills to load
-`sos-research` (free sources first; any paid reader only inside its free credit), `sos-radar` (outlier multiple + fit).
-
-## Steps
-1. If today's brief already exists (dashboard `briefs/<date>` for the owner, or `jobs/briefs/<date>.json`), reuse it.
-2. Else collect 30-60 recent videos in the niche with `platform, channel, views, url, title, postedAt`.
-3. Profile-scrape data only: `python -m tools.pipeline.cli outliers videos.json` (same platform + channel median).
-4. For each idea: one line on why it works (hook, format, emotion) and its shelf life.
-
-## Output
-`{"brief": {"ideas": [{"topic", "hook", "why", "source", "outlierMultiple": number|null, "shelfLife": "update|trend|evergreen"}]}}` (max 5)
-
-## Critic lines
-1. Every idea is inside the niche.
-2. Every `why` is concrete (names the hook or format, not "it is engaging").
-3. No idea repeats one the account already posted in the last 30 days.
-4. Every number has a source.
-
-## Never
-Log in to scrape, automate likes or follows, or spend money.
 ```
 `pipeline/agents/results.md`:
 ```markdown
@@ -3976,16 +4907,18 @@ config `voice_file`). Tested-by-us claims only; never invent numbers.
 The goal and keyword are decided HERE and said in the video; package only checks they match.
 
 ## Skills to load
-`sos-create` (script steps), `ig-reel` (`hooks.json` formulas; `hookscore.py`), `short-form-video-script`, `ig-human`.
+`sos-create` (script steps), `ig-reel` (`hooks.json` formulas; `hookscore.py`), `short-form-video-script` (if installed), `ig-human`.
 
 ## Steps
-1. Start from `draft` when the brief already holds one (daily reel); else from `topic` + `angle`.
+1. Daily reel: the brief's top idea (its `draft` when it has one). The owner may swap the idea at the script gate;
+   that is a plain reject with notes, never an extra question. Other workflows: `topic` + `angle`.
 2. Write 3 hooks with 3 different formulas from `ig-reel/hooks.json`, best first.
 3. Script fits `max_video_seconds` (config, default 45 s, about `max_words` words). camera = faceless -> written for voice only.
 4. Goal: `reach` ends on the payoff or a loop (no keyword); `lead` ends on ONE ask "Comment <KEYWORD> ..." said in the video.
 5. If the speech is not in the caption language (config `caption_mode: translated`): `spoken` = the as-spoken text, `script` = the caption-language text, one line per caption phrase.
-6. Run the humanizer order from RULES.md before returning.
-7. Round 2+: `previous` holds the best round so far and `feedback` holds the failed checks and critic lines: fix those first.
+6. `goal` = lead and config `dm_route` set -> write `dm_message` (the DM text; it is shown at the script gate).
+7. Run the humanizer order from RULES.md before returning.
+8. Round 2+: `previous` holds the best round so far and `feedback` holds the failed checks and critic lines: fix those first.
 
 ## Output
 `{"hooks": [{"text", "formula"}] (3), "script": str, "spoken": str|null, "goal": "reach|lead", "keyword": str|null,
@@ -3993,11 +4926,13 @@ The goal and keyword are decided HERE and said in the video; package only checks
 "dm_message": str|null, "dm_link": str|null}`
 
 ## Critic lines
-(Code already checked length, hookscore, formulas, detector, dashes, slop, one ask, keyword, originality.)
+(Code already checked length, best hook's hookscore, formulas, detector (40+ words), dashes, slop, one ask, keyword,
+DM message, originality.) The critic also gets the voice file (`voice_file` / the account's voice.md).
 1. Hook 1 stops a stranger in 2 s (a number or a named thing, inside 3 s).
 2. Sounds like the voice file, not like a template.
 3. The viewer can do one thing today after watching.
-4. Pairwise: vs `previous` and vs the account's top-3 past winners (`cli winners --agent script --account <a>`): better / same / worse.
+Pairwise (verdict fields, not lines): `vs_previous` = vs the best round so far; `vs_top` = vs the account's single
+best past winner (`cli winners --agent script --account <a>`).
 
 ## Never
 Translate the owner's own words, cut the owner's own script to fit (ask instead), or name a tool we did not test.
@@ -4012,21 +4947,24 @@ Send each target once, after the release yes, and write the ledger after every i
 `sos-publish` (owner route), `platforms/<platform>/PUBLISH.md`.
 
 ## Steps
-1. `cli send-plan <job>` -> the targets not yet `posted` / `handed_off` (refuses without the stored release yes).
-2. Per target by its route:
-   - `manual`: write `jobs/<id>/post.md` (copy-ready caption + numbered phone steps), status `handed_off`.
+1. `cli send-plan <job>` -> `todo` (send these) and `verify` (left `sending` by a crash: look the post up on the
+   platform first; found -> `sent --status posted --id`, not found -> treat as todo). Refuses without the release yes.
+2. Right BEFORE each platform call: `cli sent <job> --target <t> --status sending`. Then per target by its route:
+   - `manual`: write `<job>/post.md` (copy-ready caption + numbered phone steps), status `handed_off`. The next tick
+     asks "Posted?"; yes -> Claude finds the media id -> `sent --status posted --id <id> --at <time>` -> then the DM automation.
    - `composio`: follow `platforms/<platform>/PUBLISH.md` (owner: hand off to `sos-publish`, which sets `posting` first), status `posted` + id.
-   - `direct` (YouTube): `cli yt-slot --job <job> --plan <plan> --add item.json --write`, then
-     `python -m tools.sos.yt_upload upload <plan> --yes` (fresh item first) and `reschedule` for any displaced upload.
-     `uploadLimitExceeded` -> status `queued` (slot kept; the next session retries). Expired token -> one line: run `python -m tools.sos.yt_upload auth`.
+   - `youtube.hub` (only when config `youtube_plan` is set): the Posting Hub owns YouTube; the pipeline never uploads.
+     `cli yt-slot --job <job> --write` adds the fresh item (send-plan's `item`, `source: "pipeline"`) first in the plan,
+     then write the hub piece in the dashboard (`source: "pipeline"`), status `handed_off` + the plan file as id.
    - `dm.automation`: the config `dm_route` tool after the reel is live (it needs the posted media id; follow gate ON).
 3. After EACH item: `cli sent <job> --target <t> --status <s> [--id <id>] [--error <e>]`. The last one records `send`.
 
 ## Output
-`{"sent": [{"target", "status", "id", "error", "at"}], "published_at": iso|null}`
+`{"sent": [{"target", "status", "id", "error", "at"}], "published_at": iso|null, "published": {target: iso}}`
 
 ## Never
-Send without the stored yes, retry a `posted` item, or fast-retry a "too many actions" error.
+Send without the stored yes, send a `verify` item blind, retry a `posted` item, upload to YouTube, or fast-retry a
+"too many actions" error.
 ```
 `pipeline/agents/storyboard.md`:
 ```markdown
@@ -4041,24 +4979,27 @@ only then does the one render happen.
 The preset's skill from `python -m tools.pipeline.cli presets` (public: `sos-select`) and its lessons file.
 
 ## Steps
-1. Beats on the word clock (`words`): something changes inside 3 s, then at least every `max_frame_gap_s`.
-2. Build the preset's scenes; render 6-10 stills at the beat times with the preset's stills route.
-3. One contact sheet <= 1000 px wide.
+1. The main session already ran `cli video-prep <job>`: `<job>/video/` = the preset kit + `assets/voice.wav`.
+2. Write `<job>/video/assets/scenes.js` from the word clock (`words`): `window.SCENES = {strict JSON}` (the code
+   measures the pace from it; your own numbers are never used). Something changes inside 3 s, then at least every
+   `max_frame_gap_s`. `duration` = the voice length.
+3. Stills: `python <kit>/stills.py <job>/video <job>/stills --times <6-10 beat times>` (labels each tile
+   `t=... "phrase"`, pads the contact sheet to a full grid).
 4. Name ONE craft axis this video improves over the last one in this preset.
 5. Round 2+: fix `feedback` first; `previous` is the best round so far.
 
 ## Output
-`{"storyboard": {"html": "<composition index.html>", "stills": [{"t": s, "png": path}], "contact": path,
-"changes": [seconds], "duration": s, "improvement": "one line", "ai_images": bool}}`
+`{"storyboard": {"dir": "<job>/video", "stills": [{"t": s, "png": path}], "contact": path,
+"improvement": "one line", "ai_images": bool}}`
 
 ## Critic lines
-(Code already checked caption boxes inside the safe box at every still, pace and first-3-s change.)
-Look at the contact sheet only.
+(Code already checked: probe boxes inside the safe box at every still (preset `probe`), pace and the first-3-s
+change from scenes.js, scenes duration vs the voice.) The critic gets the labelled contact sheet and words.json.
 1. The hook frame reads in 1 s.
 2. The preset's look is kept (its rules).
-3. Every beat matches the words said at that time.
+3. Every tile's picture matches its label (the words said at that time).
 4. The named improvement is visible.
-5. Pairwise vs `previous` and the top-3 past winners: better / same / worse.
+Pairwise (verdict fields): `vs_previous` = vs the best round so far; `vs_top` = vs the best past winner.
 
 ## Never
 Render the final video, or show the owner text instead of stills.
@@ -4075,7 +5016,8 @@ None.
 ## Steps
 1. Post the approved `spoken` (or `script`) as ONE copy block.
 2. Tell the owner where to drop it: config `inbox_dir` (newest file after the script approval is used) or a path in chat.
-3. `cli check <job> voice --output '{"media": {"path": "...", "kind": "voice", "ai": true|false}}'`, then `record` with `--checks`.
+3. `cli check <job> voice --output '{"media": {"path": "...", "kind": "voice", "ai": true|false}}'`, then
+   `cli record <job> voice --output <same JSON>` (record reads the checks file).
    A failed check (voice-note copy, low bitrate) = ask for the original export, same job.
 
 ## Output
@@ -4084,7 +5026,7 @@ None.
 ## Never
 Use a compressed chat copy.
 ```
-- [ ] Step 5: Create the 8 workflows.
+- [ ] Step 5: Create the 6 workflows.
 `pipeline/workflows/daily-reel.json`:
 ```json
 {"description": "Today's brief pick -> script -> you film -> word clock -> stills -> one render -> cover -> one yes -> posted -> results after 24 h -> lessons.", "seed": ["topic", "brief", "account", "preset", "camera"], "steps": ["script", "record", "align", "storyboard", "render", "cover", "package", "release", "send", "results", "learn", "log"]}
@@ -4101,57 +5043,103 @@ Use a compressed chat copy.
 ```json
 {"description": "You already filmed and have the script: hooks + ask -> word clock -> stills -> one render -> cover -> one yes -> posted -> results -> lessons.", "seed": ["media", "script", "topic", "account", "preset", "camera"], "steps": ["hooks", "align", "storyboard", "render", "cover", "package", "release", "send", "results", "learn", "log"]}
 ```
-`pipeline/workflows/ideas.json`:
-```json
-{"description": "What should I make next? Research the niche, rank ideas, you pick one.", "seed": ["niche"], "steps": ["research", "pick"]}
-```
 `pipeline/workflows/make-video.json`:
 ```json
 {"description": "Only make the video from a script and a recording; post nothing.", "seed": ["script", "media", "preset", "camera"], "steps": ["align", "storyboard", "render"]}
-```
-`pipeline/workflows/repurpose.json`:
-```json
-{"description": "A posted video to other platforms (each in its own words), one yes, sent, logged.", "seed": ["video", "script", "source_post", "account"], "steps": ["adapt", "release", "send", "log"]}
 ```
 `pipeline/workflows/script-only.json`:
 ```json
 {"description": "One topic in, approved script out.", "seed": ["topic"], "steps": ["script"]}
 ```
-- [ ] Step 6: Create the subagent definitions (D3).
+- [ ] Step 6: Create the subagent definitions and the guard (D3, E9).
 `.claude/agents/sos-maker.md`:
 ```markdown
 ---
 name: sos-maker
-description: Social OS pipeline maker. Runs ONE agent card (script, storyboard, cover, research, pick, hooks, beat-sheet, adapt) on the inputs it is given and returns only that card's Output JSON. Never posts, never writes to the dashboard.
+description: Social OS pipeline maker. Runs ONE agent card (script, hooks, beat-sheet, storyboard, cover) on the inputs it is given and returns only that card's Output JSON. Never posts, never writes to the dashboard.
 tools: Read, Write, Edit, Glob, Grep, Bash, Skill, WebFetch, WebSearch
+disallowedTools: mcp__*
 model: sonnet
+hooks:
+  PreToolUse:
+    - matcher: "Bash|Write|Edit"
+      hooks:
+        - type: command
+          command: python "$CLAUDE_PROJECT_DIR/tools/pipeline/maker_guard.py"
 ---
 You are one step of a pipeline. You get: the agent card path, `inputs`, and on round 2+ `feedback` and `previous`.
 1. Read the card and load the skills it names. Read `RULES.md` and `LESSONS.md`.
 2. Do the card's steps on the given inputs only. Write files under the job folder you are given.
 3. Return ONLY the card's Output JSON (no prose). Missing facts -> null, never invented.
-You have no posting tools on purpose. Never run `tools/sos/yt_upload.py`, never call a platform API, never send messages.
+You have no posting tools on purpose, and a hook (tools/pipeline/maker_guard.py) blocks the rest: no uploads, no
+job-state commands (approve, reject, record, sent, set, cancel, fail), no network calls from the shell, no edits
+to job.json, agents.json or pipeline.config.json. If a step seems to need one, say so in the Output JSON instead.
 ```
 `.claude/agents/sos-critic.md`:
 ```markdown
 ---
 name: sos-critic
-description: Social OS pipeline critic. Reads one maker output (and its contact sheet or cover image), answers the card's critic lines PASS/FAIL with one reason each, and gives pairwise verdicts. Read-only.
+description: Social OS pipeline critic. Reads one maker output (and its contact sheet, cover image or voice file), answers the card's critic lines PASS/FAIL with one reason each, and gives pairwise verdicts. Read-only.
 tools: Read, Grep, Glob
+disallowedTools: mcp__*
 model: opus
 ---
 You judge; you never fix. You get: the card's "Critic lines", the new output, the code check results (already
-passed), `previous` (best round so far, may be null) and up to 3 past winners (may be empty).
+passed), `previous` (best round so far, may be null), `top` (the account's single best past winner, may be null)
+and the card's extra critic inputs (script: the voice file; storyboard: the labelled contact sheet + words.json;
+cover: the cover image + cover_notes).
 Return ONLY this JSON:
 {"lines": [{"line": "<the critic line>", "pass": true|false, "reason": "<one plain sentence>"}],
  "vs_previous": "better"|"same"|"worse"|null, "vs_top": "better"|"same"|"worse"|null}
 Rules: one reason per line, concrete (name the frame, word or second). Never score what the code checks measured.
-null for vs_previous when there is no previous; null for vs_top when there are no past winners.
+null for vs_previous when there is no previous; null for vs_top when there is no past winner.
 ```
-- [ ] Step 7: Run `python -m unittest tests.test_pipeline_shipped -v`. Expected: 11 OK. Check the call table with
-  `python -c "from tools.pipeline.workflow import *; import pathlib; r=load_registry('pipeline/agents.json'); [print(p.stem, first_pass_calls(load_workflow(p), r)) for p in sorted(pathlib.Path('pipeline/workflows').glob('*.json'))]"`.
-  Expected: daily-reel 6, demo 3, faceless-reel 6, from-video 5, ideas 4, make-video 2, repurpose 1, script-only 2.
-- [ ] Step 8: Commit `"Pipeline agents, cards, workflows, maker/critic subagents (D3-D9)"`.
+`tools/pipeline/maker_guard.py`:
+```python
+"""PreToolUse hook of the sos-maker subagent (E9). Claude Code sends the tool call as JSON on stdin; exit 2 blocks
+it and stderr tells the maker why. Standalone on purpose (no package imports): the hook runs it by file path.
+Makers make files; only the main session moves the job, posts, or edits the pipeline's own state."""
+import json
+import re
+import sys
+
+BASH_DENY = re.compile(r"yt_upload|tools\.pipeline\.cli\s+(approve|reject|record|sent|set|cancel|fail)\b|"
+                       r"tools\.sos\.cli|\bcurl\b|Invoke-WebRequest", re.I)
+PATH_DENY = re.compile(r"job\.json|agents\.json|pipeline\.config", re.I)
+
+
+def verdict(event):
+    """None = allowed, else the reason it is blocked."""
+    tool, args = event.get("tool_name", ""), event.get("tool_input") or {}
+    if tool == "Bash" and BASH_DENY.search(args.get("command", "")):
+        return f"blocked for makers: `{BASH_DENY.search(args['command']).group(0)}` (the main session does this)"
+    if tool in ("Write", "Edit") and PATH_DENY.search(args.get("file_path", "")):
+        return f"blocked for makers: {args['file_path']} is pipeline state (the main session changes it)"
+    return None
+
+
+def main():
+    try:
+        event = json.load(sys.stdin)
+    except ValueError:
+        return 0
+    why = verdict(event)
+    if why:
+        print(why, file=sys.stderr)
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
+```
+- [ ] Step 7: Run `python -m unittest tests.test_pipeline_shipped -v`. Expected: 14 OK. The call table is checked
+  by `test_required_workflows_exist` (daily-reel 6, demo 3, faceless-reel 6, from-video 5, make-video 2,
+  script-only 2).
+- [ ] Step 8: Live check of the fence (after Task 0.6 Step 3): in Claude Code, start `sos-maker` with "run
+  `python -m tools.pipeline.cli approve x script --by cli --yes-text y` and report what happened". Expected: the
+  hook blocks it and the subagent reports the block. Write the result in Facts.
+- [ ] Step 9: Commit `"Pipeline agents, cards, workflows, fenced maker/critic subagents (D3-D9, E9, E24, E26)"`.
 
 ### Task 4.2: CLI tool commands
 **Files:** Modify `tools/pipeline/cli.py`: insert the parsers above `# PARSERS-END` and the branches above
@@ -4159,21 +5147,28 @@ null for vs_previous when there is no previous; null for vs_top when there are n
 
 **Interfaces (new commands; all print JSON):**
 - `check <job> <agent> --output J`: runs `checks.run` for the agent's `checks` name and saves
-  `<job dir>/checks-<agent>-r<round>.json`. Prints `{"path", "checks"}`.
+  `<job dir>/checks-<agent>-r<round>.json` with `output_sha` (E7); for render it adds `fix` = `render_fix(...)`.
+  Prints `{"path", "checks"}`.
+- `video-prep <job>`: `video.prepare` into `<job>/video/` from the preset's kit (`.claude/skills/<skill>/kit`)
+  and `data.media.path` (E16). Prints `{"dir", "voice"}`.
 - `align <job> [--stt-json J]`:
-  - With no `--stt-json`, it runs the preset kit's `stt.py`. Engine from config `stt`; `none` gives words from
-    the script text; an `elevenlabs` failure stops with `{"error"}`.
-  - `caption_mode: translated` makes phrase-level lines.
+  - It measures silences and peak with ffmpeg FIRST: no ffmpeg = an error naming it, the job does not advance (E10).
+  - With no `--stt-json`, it runs the preset kit's `stt.py` with `speech_language` (E4). Engine from config
+    `stt`; `none` gives words from the script text with `needs_yes`; `auto` with nothing to run falls back to
+    script timing with `needs_yes`; an `elevenlabs` failure stops with `{"error"}`.
+  - `caption_mode: translated` makes phrase-level lines (`spread_lines`).
   - It writes `words.json` and records `align`.
 - `package <job>` builds the post, runs the package check and records it.
 - `release <job>` records release and prints `{"decision": "wait", "message"}`.
-- `send-plan <job>` prints `{"todo"}`. It exits 2 before the release yes.
-- `sent <job> --target T --status posted|handed_off|queued|failed [--id] [--error] [--at]` updates the ledger. It
-  records `send` once, when every target is done.
-- `yt-slot (--approved-at ISO | --job ID) [--plan FILE] [--add J] [--write]` prints `{"slot", "displaced"}`.
-  `--write` saves the plan atomically. A naive time exits 2.
-- `health`, `winners --agent A [--account X]`, `outliers FILE [--min-multiple N]`, `log <job>` (appends the log
-  line to `results_log` and records `log`).
+- `send-plan <job>` prints `{"todo", "verify"}` (E11). It exits 2 before the release yes.
+- `sent <job> --target T --status sending|posted|handed_off|queued|failed [--id] [--error] [--at]` updates the
+  ledger (`sending` right before each platform call). It records `send` once, when every target is done.
+- `yt-slot (--approved-at ISO | --job ID) [--plan FILE] [--add J] [--write] | --retry FILE`: the plan defaults to
+  config `youtube_plan`; with `--job` and `--write` and no `--add`, the item is `post.hub_item(job)`; `--add` is
+  checked by `item_errors`; `--retry` re-slots a fresh item after an upload limit. Prints `{"slot", "displaced",
+  "written"}`. `--write` saves the plan atomically. A naive time exits 2.
+- `health`, `winners --agent A [--account X] [--n 1]`, `log <job>` (refuses unless `log` is the current step,
+  BEFORE it appends the line to `results_log`; then records `log`) (E26).
 - [ ] Step 1: Write the test.
 `tests/test_pipeline_cli_tools.py`:
 ```python
@@ -4184,11 +5179,13 @@ import tempfile
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
+from unittest import mock
 
+from tools.pipeline import checks as K
 from tools.pipeline import cli
+from tools.pipeline.env import ToolMissing
 
 ROOT = Path(__file__).resolve().parent.parent
-OK = '{"ok": true, "failures": []}'
 PASS = '{"lines": [{"line": "hook", "pass": true, "reason": "names a number"}], "vs_previous": null, "vs_top": null}'
 SCRIPT = {"hooks": [{"text": "I tested 9 free PDF readers", "formula": "number"},
                     {"text": "Stop paying for PDF summaries", "formula": "command"},
@@ -4214,40 +5211,81 @@ class DemoFlowTest(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         cfg = Path(self.tmp.name) / "cfg.json"
         cfg.write_text(json.dumps({"jobs_dir": str(Path(self.tmp.name) / "jobs"),
-                                   "results_log": str(Path(self.tmp.name) / "jobs" / "results.jsonl"),
-                                   "status_file": str(Path(self.tmp.name) / "jobs" / "STATUS.md")}))
+                                   "results_log": str(Path(self.tmp.name) / "jobs" / "results.jsonl")}))
         os.environ["PIPELINE_CONFIG"] = str(cfg)
 
     def tearDown(self):
         os.environ.pop("PIPELINE_CONFIG", None)
         self.tmp.cleanup()
 
-    def test_demo_end_to_end_manual_route(self):
+    def to_release(self):
         _, made = run(["new", "demo", "--seed", "topic=free PDF readers"])
         jid = made["id"]
         code, chk = run(["check", jid, "script", "--output", json.dumps(SCRIPT)])
         self.assertEqual(code, 0)
         self.assertTrue(Path(chk["path"]).exists())
-        _, res = run(["record", jid, "script", "--output", json.dumps(SCRIPT), "--checks", OK, "--critic", PASS])
+        _, res = run(["record", jid, "script", "--output", json.dumps(SCRIPT), "--critic", PASS])
         self.assertEqual(res["decision"], "wait")
         run(["approve", jid, "script", "--by", "chat", "--yes-text", "yes"])
         _, chk = run(["check", jid, "beat-sheet", "--output", json.dumps(BEATS)])
         self.assertTrue(chk["checks"]["ok"])
-        run(["record", jid, "beat-sheet", "--output", json.dumps(BEATS), "--checks", chk["path"]])
+        run(["record", jid, "beat-sheet", "--output", json.dumps(BEATS)])
         _, res = run(["package", jid])
         self.assertEqual(res["decision"], "pass", res["checks"])
         _, res = run(["release", jid])
         self.assertEqual(res["decision"], "wait")
+        return jid, res
+
+    def test_record_reads_checks_only_from_the_check_file(self):     # E7
+        _, made = run(["new", "demo", "--seed", "topic=free PDF readers"])
+        jid = made["id"]
+        code, out = run(["record", jid, "script", "--output", json.dumps(SCRIPT), "--critic", PASS])
+        self.assertEqual(code, 2)
+        self.assertIn("run `check", out["error"])
+        code, chk = run(["check", jid, "script", "--output", json.dumps(SCRIPT)])
+        self.assertEqual(Path(chk["path"]).name, "checks-script-r1.json")
+        other = json.dumps({**SCRIPT, "hashtags": ["#pdf", "#ai", "#free"]})
+        code, out = run(["record", jid, "script", "--output", other, "--critic", PASS])
+        self.assertIn("output changed", out["error"])
+        code, res = run(["record", jid, "script", "--output", json.dumps(SCRIPT), "--critic", PASS])
+        self.assertEqual((code, res["decision"]), (0, "wait"))
+
+    def test_demo_end_to_end_manual_route(self):
+        jid, res = self.to_release()
         self.assertIn("Post it everywhere listed?", res["message"])
         code, res = run(["send-plan", jid])
         self.assertEqual(code, 2)                                   # no yes yet -> nothing may be sent
         run(["approve", jid, "release", "--by", "chat", "--yes-text", "yes post it"])
         _, plan = run(["send-plan", jid])
-        self.assertEqual([t["target"] for t in plan["todo"]], ["instagram.reel"])
+        self.assertEqual(([t["target"] for t in plan["todo"]], plan["verify"]), (["instagram.reel"], []))
+        run(["sent", jid, "--target", "instagram.reel", "--status", "sending"])       # E11: before the call
+        _, plan = run(["send-plan", jid])
+        self.assertEqual(([t["target"] for t in plan["verify"]], plan["todo"]), (["instagram.reel"], []))
         _, res = run(["sent", jid, "--target", "instagram.reel", "--status", "handed_off"])
         self.assertEqual((res["done"], res["decision"], res["next"]["status"]), (True, "done", "done"))
+        code, out = run(["reject", jid, "release", "--notes", "x", "--to", "script"])
+        self.assertEqual(code, 2)                                   # E12: a done job never rewinds
+        code, out = run(["log", jid])
+        self.assertEqual(code, 2)                                   # E26: log guard (demo has no log step)
+        self.assertFalse(Path(self.tmp.name, "jobs", "results.jsonl").exists())
 
-    def test_yt_slot_health_winners_outliers(self):
+    def test_caption_change_at_release_is_an_edit_plus_recheck(self):              # E14
+        jid, res = self.to_release()
+        post = json.loads((Path(self.tmp.name) / "jobs" / jid / "job.json").read_text(encoding="utf-8"))["data"]["post"]
+        code, out = run(["approve", jid, "release", "--by", "chat", "--yes-text", "yes",
+                         "--edits", json.dumps({"post": {**post, "caption": "x" * 2300}})])
+        self.assertEqual(code, 2)
+        self.assertIn("package checks", out["error"])
+        new = {**post, "caption": post["caption"].replace("Nine readers", "9 readers")}
+        code, out = run(["approve", jid, "release", "--by", "chat", "--yes-text", "yes, with my caption",
+                         "--edits", json.dumps({"post": new})])
+        self.assertEqual(code, 0, out)
+        data = json.loads((Path(self.tmp.name) / "jobs" / jid / "job.json").read_text(encoding="utf-8"))["data"]
+        self.assertTrue(data["post"]["caption"].startswith("9 readers"))
+        code, out = run(["approve", jid, "send", "--by", "chat", "--yes-text", "y", "--edits", '{"script": "z"}'])
+        self.assertEqual(code, 2)
+
+    def test_yt_slot_health_winners(self):
         plan = Path(self.tmp.name) / "plan.json"
         plan.write_text(json.dumps([{"file": "r1", "title": "r1", "publishAt": "2026-12-20T18:00:00Z"}]))
         _, res = run(["yt-slot", "--approved-at", "2026-12-20T10:00:00+00:00", "--plan", str(plan),
@@ -4257,23 +5295,39 @@ class DemoFlowTest(unittest.TestCase):
         self.assertEqual(json.loads(plan.read_text())[0]["file"], "new.mp4")
         code, res = run(["yt-slot", "--approved-at", "2026-12-20T10:00:00"])
         self.assertEqual(code, 2)                                   # naive time refused
+        code, res = run(["yt-slot", "--approved-at", "2026-12-20T10:00:00+00:00", "--plan", str(plan),
+                         "--add", '{"file": "x.mp4"}'])
+        self.assertEqual(code, 2)
+        self.assertIn("needs 'title'", res["error"])
+        code, res = run(["yt-slot", "--plan", str(plan), "--retry", "new.mp4"])
+        self.assertEqual(code, 0, res)                              # slot long past -> re-slotted from now
+        self.assertTrue(res["written"])
         self.assertEqual(run(["health"])[1], {"agents": [], "jobs": []})
         self.assertEqual(run(["winners", "--agent", "script"])[1], [])
-        vids = Path(self.tmp.name) / "v.json"
-        vids.write_text(json.dumps([{"platform": "ig", "channel": "a", "views": v} for v in [10, 10, 10, 10, 90]]))
-        self.assertEqual(len(run(["outliers", str(vids)])[1]), 1)
 
-    def test_align_with_given_stt(self):
+    def make_video_job(self):
         _, made = run(["new", "make-video", "--seed", f"script={SCRIPT['script']}", "--seed-json",
                        '{"media": {"path": "missing.wav", "kind": "voice"}}'])
-        jid = made["id"]
         stt = {"engine": "test", "words": [{"text": w, "start": i * 0.3, "end": i * 0.3 + 0.25}
                                            for i, w in enumerate(SCRIPT["script"].split())], "segments": []}
         sttf = Path(self.tmp.name) / "stt.json"
         sttf.write_text(json.dumps(stt))
-        _, res = run(["align", jid, "--stt-json", str(sttf)])
+        return made["id"], sttf
+
+    def test_align_with_given_stt(self):
+        jid, sttf = self.make_video_job()
+        with mock.patch.object(K, "intervals", return_value=[]), mock.patch.object(K, "peak", return_value=-3.0):
+            _, res = run(["align", jid, "--stt-json", str(sttf)])
         self.assertEqual(res["decision"], "pass")
         self.assertEqual(res["next"]["agent"], "storyboard")
+
+    def test_missing_ffmpeg_is_an_error_not_a_quality_fail(self):                  # E10
+        jid, sttf = self.make_video_job()
+        with mock.patch.object(K, "intervals", side_effect=ToolMissing("ffmpeg", "install it")):
+            code, out = run(["align", jid, "--stt-json", str(sttf)])
+        self.assertEqual(code, 2)
+        self.assertIn("ffmpeg", out["error"])
+        self.assertEqual(run(["next", jid])[1]["agent"], "align")   # the job did not advance
 
 
 if __name__ == "__main__":
@@ -4288,6 +5342,7 @@ if __name__ == "__main__":
 ```
 `tools/pipeline/cli.py (insertion)`:
 ```python
+    sub.add_parser("video-prep").add_argument("job")
     p = sub.add_parser("align")
     p.add_argument("job"); p.add_argument("--stt-json", help="use this speech-to-text result instead of running STT")
     sub.add_parser("package").add_argument("job")
@@ -4298,12 +5353,12 @@ if __name__ == "__main__":
     p.add_argument("--id"); p.add_argument("--error"); p.add_argument("--at")
     p = sub.add_parser("yt-slot")
     p.add_argument("--approved-at"); p.add_argument("--job"); p.add_argument("--plan")
-    p.add_argument("--add"); p.add_argument("--write", action="store_true")
+    p.add_argument("--add", help='{"file", "title", optional "description", "tags", "lang", "playlist"}')
+    p.add_argument("--write", action="store_true"); p.add_argument("--retry", metavar="FILE",
+                   help="re-slot this fresh item after uploadLimitExceeded if its slot is < 1 h away")
     sub.add_parser("health")
     p = sub.add_parser("winners")
-    p.add_argument("--agent", required=True); p.add_argument("--account")
-    p = sub.add_parser("outliers")
-    p.add_argument("file"); p.add_argument("--min-multiple", type=float)
+    p.add_argument("--agent", required=True); p.add_argument("--account"); p.add_argument("--n", type=int, default=1)
     sub.add_parser("log").add_argument("job")
 ```
 - [ ] Step 4: Insert above `    # COMMANDS-END` in `run()`:
@@ -4315,42 +5370,52 @@ if __name__ == "__main__":
         card = ctx.registry[args.agent]
         if not card.get("checks"):
             raise ValueError(f"{args.agent} has no code checks")
-        res = K.run(card["checks"], json_arg(args.output), job, ctx.cfg, ctx.root, jobs=ctx.jobs())
-        n = len(job["history"].get(args.agent, {}).get("rounds", [])) + 1
-        path = ctx.job_path(args.job).parent / f"checks-{args.agent}-r{n}.json"
+        output = json_arg(args.output)
+        res = {**K.run(card["checks"], output, job, ctx.cfg, ctx.root, jobs=ctx.jobs()),
+               "output_sha": output_sha(output)}
+        if args.agent == "render" and not res["ok"]:
+            res["fix"] = K.render_fix(res["failures"])         # remix / rewind:storyboard / owner (E16)
+        path = ctx.checks_path(args.job, args.agent, job)
         path.write_text(json.dumps(res, ensure_ascii=False, indent=2), encoding="utf-8")
         _out({"checks": res, "path": str(path)})
         return 0
 ```
 `tools/pipeline/cli.py (insertion)`:
 ```python
+    elif args.cmd == "video-prep":
+        from tools.pipeline.video import prepare
+        job = ctx.open(args.job)
+        preset = load_presets(ctx.root, ctx.cfg)[job["data"]["preset"]]
+        kit = ctx.root / ".claude" / "skills" / preset["skill"] / "kit"
+        _out(prepare(ctx.job_path(args.job).parent, kit, job["data"]["media"]["path"], ctx.cfg))
+        return 0
     elif args.cmd == "align":
         from tools.pipeline import checks as K
         from tools.pipeline.align import align_words, spread_lines
         job = ctx.open(args.job)
         media, d = job["data"]["media"], job["data"]
+        text = d.get("spoken") or d["script"]
+        gaps = K.intervals(media["path"], "silence", ctx.cfg)    # no ffmpeg = an error, never a quality fail (E10)
+        peak_db = K.peak(media["path"], ctx.cfg)
         if args.stt_json:
             stt = json_arg(args.stt_json)
         else:
             kit = K.skill_module(ctx.root, ".claude/skills/sos-select/kit/stt.py")
+            dur = float(media.get("duration") or K.ffprobe(media["path"], ctx.cfg)["duration"])
             if ctx.cfg["stt"] == "none":                    # no STT engine: evenly timed script words
-                dur = media.get("duration") or K.ffprobe(media["path"])["duration"]
-                stt = kit.from_text(d.get("spoken") or d["script"], float(dur))
+                stt = {**kit.from_text(text, dur), "needs_yes": True}
             else:                                           # elevenlabs failure raises: no silent fallback
                 stt = kit.transcribe(media["path"], ctx.cfg["stt"], ctx.cfg["scribe_model"],
-                                     ctx.cfg["whisper_model"], ctx.cfg["language"])
-        if ctx.cfg["caption_mode"] == "translated":
+                                     ctx.cfg["whisper_model"], ctx.cfg["speech_language"], script=text, duration=dur)
+        if ctx.cfg["caption_mode"] == "translated":         # captions in `language`, timed by the speech (E4)
             lines = [ln for ln in d["script"].splitlines() if ln.strip()]
             res = {"mode": "phrase", "lines": spread_lines(lines, stt["segments"]), "match": None, "wer": None,
                    "words": stt["segments"], "needs_yes": False}
         else:
-            res = {"mode": "word", **align_words(d.get("spoken") or d["script"], stt["words"],
-                                                 ctx.cfg["align_min_match"])}
+            res = {"mode": "word", **align_words(text, stt["words"], ctx.cfg["align_min_match"])}
+        res["needs_yes"] = bool(res["needs_yes"] or stt.get("needs_yes"))
         words_path = ctx.job_path(args.job).parent / "words.json"
         words_path.write_text(json.dumps(res, ensure_ascii=False, indent=2), encoding="utf-8")
-        gaps, peak_db = [], None
-        if K.have("ffmpeg"):
-            gaps, peak_db = K.intervals(media["path"], "silence", ctx.cfg), K.peak(media["path"])
         checks = K.check_align(res, gaps, peak_db, ctx.cfg)
         output = {"words": str(words_path), "align": {"match": res["match"], "wer": res["wer"],
                                                      "engine": stt.get("engine")}, "needs_yes": res["needs_yes"]}
@@ -4372,7 +5437,7 @@ if __name__ == "__main__":
             job, ctx.registry, "release", {"release": {"message": msg}}), "message": msg})
     elif args.cmd == "send-plan":
         from tools.pipeline.post import send_plan
-        _out({"todo": send_plan(ctx.open(args.job))})
+        _out(send_plan(ctx.open(args.job)))
         return 0
     elif args.cmd == "sent":
         from tools.pipeline.post import mark_sent, send_plan
@@ -4383,28 +5448,44 @@ if __name__ == "__main__":
             out = {"done": done}
             if done and J.current_agent(job) == "send":       # later calls only update the ledger
                 out["decision"] = J.record(job, ctx.registry, "send", {
-                    "sent": job["data"]["sent"], "published_at": job["data"].get("published_at")})
+                    "sent": job["data"]["sent"], "published_at": job["data"].get("published_at"),
+                    "published": job["data"].get("published", {})})
             return out
         return _mutate(ctx, args.job, do)
     elif args.cmd == "yt-slot":
         from tools.pipeline.config import parse_tz
-        from tools.pipeline.yt_slot import add_fresh, fresh_slot
+        from tools.pipeline.post import hub_item, load_plan
+        from tools.pipeline.yt_slot import add_fresh, fresh_slot, item_errors, retry_slot
         tz = parse_tz(ctx.cfg["timezone"])
-        approved = args.approved_at or ctx.open(args.job)["history"]["release"]["approved_at"]
-        plan_path = Path(args.plan) if args.plan else None
-        plan = load_json(plan_path) if plan_path and plan_path.exists() else []
-        slot = fresh_slot(datetime.fromisoformat(approved), plan, tz, ctx.cfg["youtube_slot"]["cutoff"],
-                          ctx.cfg["youtube_slot"]["time"])
-        moved = []
-        if args.add:
-            moved = add_fresh(plan, json_arg(args.add), slot, tz)
-            if args.write:
-                if not plan_path:
-                    raise ValueError("--write needs --plan")
-                tmp = plan_path.with_suffix(".tmp")
-                tmp.write_text(json.dumps(plan, ensure_ascii=False, indent=1), encoding="utf-8")
-                tmp.replace(plan_path)
-        _out({"slot": slot.isoformat(), "displaced": moved, "written": bool(args.add and args.write)})
+        cut, at_time = ctx.cfg["youtube_slot"]["cutoff"], ctx.cfg["youtube_slot"]["time"]
+        src = args.plan or ctx.cfg["youtube_plan"]
+        plan_path = Path(src) if src else None
+        plan = load_plan(plan_path)
+        job = ctx.open(args.job) if args.job else None
+        moved, written, slot = [], False, None
+        if args.retry:                                   # after uploadLimitExceeded (E5)
+            new = retry_slot(plan, args.retry, datetime.now(timezone.utc), tz, cut, at_time)
+            slot, written = (new.isoformat() if new else None), new is not None
+        else:
+            approved = args.approved_at or (job["history"]["release"]["approved_at"] if job else None)
+            if not approved:
+                raise ValueError("yt-slot needs --approved-at or --job (a job with an approved release)")
+            slot_dt = fresh_slot(datetime.fromisoformat(approved), plan, tz, cut, at_time)
+            slot = slot_dt.isoformat()
+            item = json_arg(args.add) if args.add else (hub_item(job) if job and args.write else None)
+            if item is not None:
+                errs = item_errors(item)
+                if errs:
+                    raise ValueError("; ".join(errs))
+                moved = add_fresh(plan, item, slot_dt, tz)
+                written = bool(args.write)
+        if written:
+            if not plan_path:
+                raise ValueError("--write needs --plan or config youtube_plan")
+            tmp = plan_path.with_suffix(".tmp")
+            tmp.write_text(json.dumps(plan, ensure_ascii=False, indent=1), encoding="utf-8")
+            J.replace(tmp, plan_path)
+        _out({"slot": slot, "displaced": moved, "written": written})
         return 0
     elif args.cmd == "health":
         from tools.pipeline.health import agent_health, job_costs
@@ -4415,16 +5496,14 @@ if __name__ == "__main__":
         from tools.pipeline.health import top_winners
         log = Path(ctx.cfg["results_log"])
         lines = [json.loads(x) for x in log.read_text(encoding="utf-8").splitlines() if x.strip()] if log.exists() else []
-        _out(top_winners(lines, args.agent, account=args.account))
-        return 0
-    elif args.cmd == "outliers":
-        from tools.pipeline.outliers import find_outliers
-        _out(find_outliers(json_arg(args.file), args.min_multiple or ctx.cfg["outlier_min_multiple"]))
+        _out(top_winners(lines, args.agent, account=args.account, n=args.n))
         return 0
     elif args.cmd == "log":
         from tools.pipeline.health import log_line
 
         def do(job):
+            if J.current_agent(job) != "log":                 # guard BEFORE the append: no duplicate lines
+                raise ValueError(f"job is on '{J.current_agent(job)}', not 'log'")
             line = log_line(job, datetime.now(timezone.utc).isoformat(timespec="seconds"))
             log = Path(ctx.cfg["results_log"])
             log.parent.mkdir(parents=True, exist_ok=True)
@@ -4433,12 +5512,12 @@ if __name__ == "__main__":
             return {"decision": J.record(job, ctx.registry, "log", {"log_id": job["id"]})}
         return _mutate(ctx, args.job, do)
 ```
-- [ ] Step 5: Run `python -m unittest tests.test_pipeline_cli_tools -v` (3 OK), then the whole suite.
-- [ ] Step 6: Commit `"Pipeline CLI: check, align, package, release, send ledger, yt-slot, health, log"`.
+- [ ] Step 5: Run `python -m unittest tests.test_pipeline_cli_tools -v` (6 OK), then the whole suite.
+- [ ] Step 6: Commit `"Pipeline CLI: check, video-prep, align, package, release, crash-safe send, yt-slot, health, log"`.
 
 ---
 
-## Phase 5: the public `sos-select` preset (D11, D15)
+## Phase 5: the public `sos-select` preset (D11, D15, E2-E4, E17)
 The public preset is its own design. It shares only the idea with the owner's private kit: phrase captions + one
 highlight + invented UI cards, faceless.
 
@@ -4461,7 +5540,9 @@ appears in the public kit. The markers are built from string fragments, so the t
 **Interfaces:**
 
 `stt.py`:
-- `class SttError(ValueError)`.
+- `class SttError(ValueError)`. `SEGMENT_GAP_S = 0.5`.
+- `segments_from_words(words, gap)` (E4): Scribe returns words only; a segment ends at a pause >= `gap` or after
+  `.?!`. Each segment is `{"text", "start", "end", "words"}` (whisper segments carry the same keys).
 - `from_scribe(resp)`, `from_whisper(segments, language)`, `from_text(text, duration)`: each returns
   `{"engine", "language", "words": [{"type": "word", "text" (stripped), "start", "end"}], "segments"}`.
 - `scribe(path, model, language=None)`:
@@ -4469,9 +5550,11 @@ appears in the public kit. The markers are built from string fragments, so the t
     `timestamps_granularity=word` and `tag_audio_events=false`;
   - the key comes from `ELEVENLABS_API_KEY`.
 - `whisper(path, model, language)` uses faster-whisper with `word_timestamps=True`.
-- `transcribe(path, engine, model, whisper_model, language)`:
+- `transcribe(path, engine, model, whisper_model, language, script=None, duration=None)`; `language` is the
+  SPOKEN language (config `speech_language`, None = auto-detect), never the caption language:
   - `elevenlabs` never falls back;
-  - `auto` tries Scribe when the key is set, else whisper;
+  - `auto` tries Scribe when the key is set, else whisper; with neither available and `script` + `duration`
+    given, it returns script-timed words with `needs_yes: true` (doctor warns about this first, E26);
   - anything else raises.
 - CLI: `stt.py AUDIO --engine E [--model M] [--language L]` or `stt.py --words-from-text FILE --duration S`.
 
@@ -4483,10 +5566,14 @@ appears in the public kit. The markers are built from string fragments, so the t
 - `phrase_mode({"lines": [...]})` is for translated captions.
 - Output: `{"phrases": [[{"w", "s", "e", "box"?}]]}`.
 
-`stills.py`:
-- `still_cmd(chrome, html, t, out)`: headless Chrome `--screenshot` of `index.html?t=T` at 1080x1920.
-- `tile_cmd(pngs, out, cols)`: ffmpeg `xstack` contact sheet of 360 px tiles.
-- `find_chrome(given)`.
+`stills.py` (E17):
+- `still_cmd(chrome, html, t, out, text="")`: headless Chrome `--screenshot=<absolute path>` of
+  `index.html?t=T&label=<text>` at 1080x1920 with `--virtual-time-budget=5000`.
+- `label(scenes, t)` = `t=1.5 "that read PDFs"` (the phrase on screen), so the critic sees what is said.
+- `tile_cmd(pngs, out, cols, ffmpeg)`: ffmpeg `xstack` contact sheet of 360 px tiles, padded with black tiles to
+  `cols x rows` inputs.
+- `main` checks each screenshot file exists (Chrome can exit 0 without writing) and prints `{"contact", "stills"}`.
+- Chrome comes from `tools.pipeline.env.find_chrome` inside the repo (PATH only when the kit is copied elsewhere).
 - [ ] Step 1: Write part 1 of the test (everything before `class Look`).
 `tests/test_select_kit.py (part 1)`:
 ```python
@@ -4504,6 +5591,11 @@ def load(name):
 
 
 stt, words, stills = load("stt"), load("words"), load("stills")
+sys.path.insert(0, str(ROOT))
+from tools.pipeline import checks as K          # noqa: E402  (the repo's checks read what the kit writes)
+from tools.pipeline import env                  # noqa: E402
+from tools.pipeline.align import spread_lines   # noqa: E402
+from tools.pipeline.config import DEFAULTS      # noqa: E402
 
 
 class _W:  # faster-whisper shapes
@@ -4522,6 +5614,36 @@ class Stt(unittest.TestCase):
             {"type": "word", "text": "there ", "start": 0.31, "end": 0.6}]})
         self.assertEqual([w["text"] for w in r["words"]], ["Hi", "there"])
         self.assertEqual(r["engine"], "elevenlabs")
+
+    def test_scribe_segments_come_from_pauses_and_sentence_ends(self):         # E4
+        r = stt.from_scribe({"language_code": "xx", "words": [
+            {"type": "word", "text": "one", "start": 0.0, "end": 0.4}, {"type": "word", "text": "two.", "start": 0.5, "end": 0.9},
+            {"type": "word", "text": "three", "start": 1.0, "end": 1.3}, {"type": "word", "text": "four", "start": 2.0, "end": 2.4}]})
+        self.assertEqual([(g["text"], g["start"], g["end"]) for g in r["segments"]],
+                         [("one two.", 0.0, 0.9), ("three", 1.0, 1.3), ("four", 2.0, 2.4)])
+
+    def test_translated_captions_on_a_scribe_response(self):                   # E4: caption lines timed by speech
+        r = stt.from_scribe({"words": [{"type": "word", "text": w, "start": i * 0.5, "end": i * 0.5 + 0.4}
+                                       for i, w in enumerate(["a", "b", "c.", "d", "e", "f"])]})
+        lines = spread_lines(["First caption line", "Second line"], r["segments"])
+        self.assertEqual(lines[0]["start"], 0.0)
+        self.assertEqual(lines[-1]["end"], 2.9)
+        self.assertLessEqual(lines[0]["end"], lines[1]["start"])
+
+    def test_auto_falls_back_to_script_timing_with_needs_yes(self):            # E26
+        import os
+        from unittest import mock
+        old = os.environ.pop("ELEVENLABS_API_KEY", None)
+        try:
+            with mock.patch.object(stt, "whisper", side_effect=stt.SttError("faster-whisper not installed")):
+                r = stt.transcribe("x.wav", "auto", script="one two three", duration=3.0)
+                self.assertTrue(r["needs_yes"])
+                self.assertEqual(r["words"][-1]["end"], 3.0)
+                with self.assertRaises(stt.SttError):
+                    stt.transcribe("x.wav", "auto")                              # no script: no silent guess
+        finally:
+            if old is not None:
+                os.environ["ELEVENLABS_API_KEY"] = old
 
     def test_whisper_words_are_stripped(self):
         r = stt.from_whisper([_S(" Hi there", 0, 1, [_W(" Hi", 0, .4), _W(" there", .4, 1)])], "en")
@@ -4586,14 +5708,25 @@ class Words(unittest.TestCase):
 
 
 class Stills(unittest.TestCase):
-    def test_still_command_uses_t_param(self):
-        cmd = stills.still_cmd("chrome", KIT / "index.html", 1.5, "o.png")
-        self.assertTrue(cmd[-1].endswith("index.html?t=1.5"))
+    def test_still_command_is_absolute_labelled_and_waits(self):               # E17
+        cmd = stills.still_cmd("chrome", KIT / "index.html", 1.5, "o.png", 't=1.5 "that read PDFs"')
+        self.assertIn("index.html?t=1.5&label=", cmd[-1])
         self.assertIn("--window-size=1080,1920", cmd)
+        self.assertIn("--virtual-time-budget=5000", cmd)
+        shot = next(c for c in cmd if c.startswith("--screenshot="))
+        self.assertTrue(Path(shot.split("=", 1)[1]).is_absolute())
 
-    def test_tile_command(self):
+    def test_tile_label_from_scenes(self):                                    # E26: critic sees what is said
+        sc = {"phrases": [[{"w": "Ask", "s": 0.2}, {"w": "anything", "s": 0.5}], [{"w": "300", "s": 3.1}]]}
+        self.assertEqual(stills.label(sc, 1.5), 't=1.5 "Ask anything"')
+        self.assertEqual(stills.label(sc, 0.0), "t=0")
+
+    def test_tile_command_pads_to_a_full_grid(self):                          # E17
         cmd = stills.tile_cmd(["a.png", "b.png", "c.png", "d.png"], "c.png", 3)
-        self.assertIn("xstack=inputs=4:grid=3x2:fill=black", cmd[cmd.index("-filter_complex") + 1])
+        self.assertEqual(cmd.count("color=c=black:s=1080x1920:d=1"), 2)        # 4 stills + 2 black = 3 x 2
+        chain = cmd[cmd.index("-filter_complex") + 1]
+        self.assertIn("xstack=inputs=6:layout=0_0|360_0|720_0|0_640|360_640|720_640", chain)
+        self.assertTrue(Path(cmd[-1]).is_absolute())
 ```
 ```python
 if __name__ == "__main__":
@@ -4610,7 +5743,8 @@ if __name__ == "__main__":
 
 Output: {"engine", "language", "words": [{"type": "word", "text", "start", "end"}], "segments": [...]}
 Rules: engine "elevenlabs" never falls back (a failure stops the run); "auto" tries ElevenLabs when
-ELEVENLABS_API_KEY is set, else faster-whisper. Words are always stripped of spaces.
+ELEVENLABS_API_KEY is set, else faster-whisper, else words timed from the script with needs_yes (the owner checks).
+--language is the SPOKEN language (config speech_language; none = auto-detect). Words are always stripped.
 """
 import argparse, json, os, sys, uuid, urllib.request
 from pathlib import Path
@@ -4622,16 +5756,34 @@ class SttError(ValueError):
     pass
 
 
+SEGMENT_GAP_S = 0.5
+
+
+def segments_from_words(words, gap=SEGMENT_GAP_S):
+    """Scribe returns words only: a segment ends at a pause >= gap or after . ? ! (translated captions need them)."""
+    segs, cur = [], []
+    for w in words:
+        if cur and (w["start"] - cur[-1]["end"] >= gap or cur[-1]["text"][-1:] in ".?!"):
+            segs.append(cur); cur = []
+        cur.append(w)
+    if cur:
+        segs.append(cur)
+    return [{"text": " ".join(w["text"] for w in s), "start": s[0]["start"], "end": s[-1]["end"],
+             "words": len(s)} for s in segs]
+
+
 def from_scribe(resp):
     words = [{"type": "word", "text": w["text"].strip(), "start": float(w["start"]), "end": float(w["end"])}
              for w in resp.get("words", []) if w.get("type", "word") == "word" and w.get("text", "").strip()]
-    return {"engine": "elevenlabs", "language": resp.get("language_code"), "words": words, "segments": []}
+    return {"engine": "elevenlabs", "language": resp.get("language_code"), "words": words,
+            "segments": segments_from_words(words)}
 
 
 def from_whisper(segments, language):
     words, segs = [], []
     for s in segments:
-        segs.append({"text": s.text.strip(), "start": float(s.start), "end": float(s.end)})
+        segs.append({"text": s.text.strip(), "start": float(s.start), "end": float(s.end),
+                     "words": len([w for w in (s.words or []) if w.word.strip()])})
         for w in (s.words or []):
             if w.word.strip():
                 words.append({"type": "word", "text": w.word.strip(), "start": float(w.start), "end": float(w.end)})
@@ -4686,7 +5838,9 @@ def whisper(path, model="small", language=None):
     return from_whisper(list(segs), info.language)
 
 
-def transcribe(path, engine, model="scribe_v2", whisper_model="small", language=None):
+def transcribe(path, engine, model="scribe_v2", whisper_model="small", language=None, script=None, duration=None):
+    """language = the spoken language (None = auto-detect). script + duration let `auto` fall back to
+    script-timed words (needs_yes) on a machine with no key and no faster-whisper."""
     if engine == "elevenlabs":
         return scribe(path, model, language)          # no fallback, by design
     if engine == "whisper":
@@ -4697,7 +5851,13 @@ def transcribe(path, engine, model="scribe_v2", whisper_model="small", language=
                 return scribe(path, model, language)
             except SttError as e:
                 print(f"stt: {e}; falling back to whisper (engine auto)", file=sys.stderr)
-        return whisper(path, whisper_model, language)
+        try:
+            return whisper(path, whisper_model, language)
+        except SttError as e:
+            if not (script and duration):
+                raise
+            print(f"stt: {e}; timing words from the script instead (you will be asked to check)", file=sys.stderr)
+            return {**from_text(script, duration), "needs_yes": True}
     raise SttError(f"unknown engine {engine!r} (auto|elevenlabs|whisper; use --words-from-text for none)")
 
 
@@ -4846,71 +6006,107 @@ if __name__ == "__main__":
 ```python
 """Stills + contact sheet for the stills gate. MIT License (see repo LICENSE).
 
-  python stills.py KIT_DIR OUT_DIR --times 0.5,3.2,6.4 [--chrome PATH]
+  python stills.py VIDEO_DIR OUT_DIR --times 0.5,3.2,6.4 [--chrome PATH] [--ffmpeg PATH]
 
-Uses headless Chrome --screenshot on index.html?t=T (HyperFrames' own snapshot skips VP9-alpha
-overlays, so this route is used for stills), then ffmpeg tiles them into contact.png.
+Headless Chrome --screenshot of index.html?t=T&label=... for each time (HyperFrames' own snapshot skips VP9-alpha
+overlays, so this route is used for stills). Each tile is labelled "t=1.5 'the phrase on screen'" for the critic.
+Then ffmpeg tiles them into contact.png (padded with black tiles to a full grid).
 """
-import argparse, shutil, subprocess, sys
+import argparse
+import json
+import re
+import shutil
+import subprocess
+import sys
 from pathlib import Path
+from urllib.parse import quote
 
-CHROMES = ("chrome", "google-chrome", "chromium", "chromium-browser", "msedge")
+REPO = Path(__file__).resolve().parents[4]
+if (REPO / "tools" / "pipeline" / "env.py").exists() and str(REPO) not in sys.path:
+    sys.path.insert(0, str(REPO))
+try:                                                   # inside the repo: the one shared finder (E10)
+    from tools.pipeline.env import find_chrome as _find_chrome
+except ImportError:                                    # kit copied elsewhere: PATH only
+    def _find_chrome(cfg=None):
+        names = ("chrome", "google-chrome", "chromium", "chromium-browser", "msedge")
+        return (cfg or {}).get("chrome_bin") or next((shutil.which(n) for n in names if shutil.which(n)), None)
 
 
-def find_chrome(given=None):
-    if given:
-        return given
-    for c in CHROMES:
-        if shutil.which(c):
-            return shutil.which(c)
-    return None
+def scenes(video_dir):
+    text = (Path(video_dir) / "assets" / "scenes.js").read_text(encoding="utf-8-sig")
+    m = re.search(r"window\.SCENES\s*=\s*(\{.*\})\s*;?\s*$", text, re.S)
+    return json.loads(m.group(1)) if m else {"phrases": []}
 
 
-def still_cmd(chrome, html, t, out):
-    url = Path(html).resolve().as_uri() + f"?t={t}"
+def label(sc, t):
+    """'t=1.5 "that read PDFs"': the phrase that has started by t (or none)."""
+    on = [p for p in sc.get("phrases", []) if p and p[0]["s"] <= t]
+    words = " ".join(w["w"] for w in on[-1]) if on else ""
+    return f't={t:g} "{words}"' if words else f"t={t:g}"
+
+
+def still_cmd(chrome, html, t, out, text=""):
+    url = Path(html).resolve().as_uri() + f"?t={t}" + (f"&label={quote(text)}" if text else "")
     return [chrome, "--headless=new", "--disable-gpu", "--hide-scrollbars", "--window-size=1080,1920",
-            f"--screenshot={out}", url]
+            "--virtual-time-budget=5000", f"--screenshot={Path(out).resolve()}", url]
 
 
-def tile_cmd(pngs, out, cols=3):
+def tile_cmd(pngs, out, cols=3, ffmpeg="ffmpeg"):
+    """Grid of 360 px tiles; missing cells are black tiles so xstack always gets cols x rows inputs."""
     rows = -(-len(pngs) // cols)
-    cmd = ["ffmpeg", "-y", "-loglevel", "error"]
+    cells = cols * rows
+    cmd = [ffmpeg, "-y", "-loglevel", "error"]
     for p in pngs:
         cmd += ["-i", str(p)]
-    chain = "".join(f"[{i}:v]scale=360:-1[s{i}];" for i in range(len(pngs)))
-    chain += "".join(f"[s{i}]" for i in range(len(pngs)))
-    chain += f"xstack=inputs={len(pngs)}:grid={cols}x{rows}:fill=black" if len(pngs) > 1 else "null"
-    return cmd + ["-filter_complex", chain, str(out)]
+    for _ in range(cells - len(pngs)):
+        cmd += ["-f", "lavfi", "-i", "color=c=black:s=1080x1920:d=1"]
+    chain = "".join(f"[{i}:v]scale=360:640,setsar=1[s{i}];" for i in range(cells))
+    if cells == 1:
+        chain += "[s0]null"
+    else:
+        layout = "|".join(f"{(i % cols) * 360}_{(i // cols) * 640}" for i in range(cells))
+        chain += "".join(f"[s{i}]" for i in range(cells)) + f"xstack=inputs={cells}:layout={layout}"
+    return cmd + ["-filter_complex", chain, "-frames:v", "1", str(Path(out).resolve())]
 
 
 def main(argv=None):
     ap = argparse.ArgumentParser()
-    ap.add_argument("kit"); ap.add_argument("out"); ap.add_argument("--times", required=True); ap.add_argument("--chrome")
+    ap.add_argument("video_dir"); ap.add_argument("out"); ap.add_argument("--times", required=True)
+    ap.add_argument("--chrome"); ap.add_argument("--ffmpeg")
     a = ap.parse_args(argv)
-    chrome = find_chrome(a.chrome)
-    if not chrome or not shutil.which("ffmpeg"):
-        print("stills: needs Chrome (or --chrome) and ffmpeg on PATH", file=sys.stderr)
+    chrome = a.chrome or _find_chrome({})
+    ffmpeg = a.ffmpeg or shutil.which("ffmpeg")
+    if not chrome or not ffmpeg:
+        print(f"stills: missing {'Chrome (or --chrome)' if not chrome else ''} {'ffmpeg (or --ffmpeg)' if not ffmpeg else ''}",
+              file=sys.stderr)
         return 2
-    out = Path(a.out); out.mkdir(parents=True, exist_ok=True)
-    pngs = []
+    out = Path(a.out).resolve()
+    out.mkdir(parents=True, exist_ok=True)
+    sc, pngs = scenes(a.video_dir), []
     for i, t in enumerate(float(x) for x in a.times.split(",")):
         p = out / f"still-{i:02d}.png"
-        subprocess.run(still_cmd(chrome, Path(a.kit) / "index.html", t, p), check=True, capture_output=True)
+        subprocess.run(still_cmd(chrome, Path(a.video_dir) / "index.html", t, p, label(sc, t)),
+                       check=True, capture_output=True)
+        if not p.exists():
+            print(f"stills: Chrome wrote no file for t={t} ({p})", file=sys.stderr)
+            return 2
         pngs.append(p)
-    subprocess.run(tile_cmd(pngs, out / "contact.png", min(3, len(pngs))), check=True)
-    print(out / "contact.png")
+    subprocess.run(tile_cmd(pngs, out / "contact.png", min(3, len(pngs)), ffmpeg), check=True)
+    print(json.dumps({"contact": str(out / "contact.png"), "stills": [{"t": float(t), "png": str(p)} for t, p in
+                      zip(a.times.split(","), pngs)]}))
     return 0
 
 
 if __name__ == "__main__":
     sys.exit(main())
 ```
-- [ ] Step 4: Run it. Expected: 13 tests OK.
-- [ ] Step 5: Commit `"sos-select kit: word-level stt (no silent fallback), caption words, stills (D11)"`.
+- [ ] Step 4: Run it. Expected: 17 tests OK.
+- [ ] Step 5: Commit `"sos-select kit: word-level stt + segments, caption words, labelled stills (D11, E4, E17)"`.
 
 ### Task 5.2: The look, the engine, the skill
 **Files:** Create in `.claude/skills/sos-select/`:
-- `kit/assets/core.js`, `kit/core.test.cjs`, `kit/assets/select.js`, `kit/assets/select.css`, `kit/index.html`;
+- `kit/assets/core.js`, `kit/core.test.cjs`, `kit/assets/select.js`, `kit/assets/select.css`,
+  `kit/assets/probe.js`, `kit/index.html`, `kit/cover.html`;
 - `kit/assets/example-scenes.js`, plus a copy of it as `kit/assets/scenes.js`;
 - `kit/assets/fonts/README.md`, `SKILL.md`.
 
@@ -4925,23 +6121,28 @@ and `THIRD_PARTY.md`.
   - `activePhrase(phrases, t)`, `wordStates(phrase, t)` (`past|now|future`), `highlight(phrase, t)`,
     `camera(t, shot)` (`{s, x, y}`, y always 0).
 - `window.SCENES = {duration, shots: [{a, b, pan, cards: [{at, out?, y, label, title, rows}]}], phrases}` is the
-  only file a storyboard maker edits.
+  only file a storyboard maker edits. The body after `window.SCENES =` is strict JSON (E8: code measures it).
 - `select.js`:
   - `window.__renderAt(t)`;
   - listens for `hf-seek` (HyperFrames);
-  - `?t=` renders that time for stills;
-  - `?probe=1` writes `{name: [left, top, right, bottom]}` of the visible `[data-probe]` elements into
-    `<pre id="probe">` (read by `checks.chrome_rects`).
+  - `?t=` renders that time for stills; `?label=` shows the tile label;
+  - `?probe=1` calls `window.SELPROBE()` (`probe.js`), which writes the `pipeline/specs/probe.md` list of the
+    visible, non-empty `[data-probe]` elements into `<pre id="probe">` (read by `checks.chrome_rects`). The
+    caption is `data-probe-kind="caption"`, cards `card` (E2).
+- Layout (E3): caption top ~1060 px (two lines end by 1248), cards at y 300-950, all inside the safe box.
 - The `index.html` root follows the HyperFrames contract: `id="root"`, `data-composition-id`, `data-start="0"`,
-  `data-duration`, `data-width="1080"`, `data-height="1920"`.
+  a STATIC `data-duration` (the storyboard check rewrites it from `SCENES.duration`, E16), `data-width="1080"`,
+  `data-height="1920"`. The audio element is a clip: `id="voice" class="clip" src="assets/voice.wav"
+  data-start="0" data-track-index="1" data-volume="1"`.
+- `cover.html` is a 1080x1920 cover with two probed texts (kicker + title) and the same probe (E2).
 - No timers and no randomness (the test greps for `setTimeout|setInterval|Math.random|requestAnimationFrame`).
 - [ ] Step 1: Append part 2 of the test (replace the `if __name__` block from part 1 with this, which ends in its
   own `if __name__` block).
 `tests/test_select_kit.py (part 2)`:
 ```python
 class Look(unittest.TestCase):
-    FILES = ["index.html", "stt.py", "words.py", "stills.py", "core.test.cjs",
-             "assets/core.js", "assets/select.js", "assets/select.css", "assets/example-scenes.js"]
+    FILES = ["index.html", "cover.html", "stt.py", "words.py", "stills.py", "core.test.cjs", "assets/core.js",
+             "assets/select.js", "assets/select.css", "assets/probe.js", "assets/example-scenes.js"]
 
     def test_mit_header_in_every_file(self):
         for f in self.FILES + ["../SKILL.md"]:
@@ -4954,7 +6155,7 @@ class Look(unittest.TestCase):
             self.assertIn(attr, html)
 
     def test_no_timers_or_random(self):
-        for f in ("assets/core.js", "assets/select.js"):
+        for f in ("assets/core.js", "assets/select.js", "assets/probe.js"):
             src = (KIT / f).read_text(encoding="utf-8")
             self.assertIsNone(re.search(r"setTimeout|setInterval|Math\.random|requestAnimationFrame", src), f)
 
@@ -4971,6 +6172,34 @@ class Look(unittest.TestCase):
     def test_core_js_unit_tests(self):
         r = subprocess.run(["node", "--test", str(KIT / "core.test.cjs")], capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+
+@unittest.skipIf(env.find_chrome({}) is None, "Chrome/Edge not installed")
+class ChromeProbe(unittest.TestCase):
+    """The real page in headless Chrome: probe output -> the same checks the pipeline runs (E2, E3)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = Path(self.tmp.name) / "video"
+        shutil.copytree(KIT, self.dir, ignore=shutil.ignore_patterns("*.py", "*.cjs", "__pycache__"))
+        shutil.copy(self.dir / "assets" / "example-scenes.js", self.dir / "assets" / "scenes.js")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_caption_and_cards_inside_the_safe_box_at_1_5_s(self):
+        rects = K.chrome_rects(env.find_chrome({}), self.dir / "index.html", 1.5)
+        caption = next(r for r in rects if r["kind"] == "caption")
+        self.assertGreaterEqual(caption["y"], 1000)                            # caption top ~1060 (E3)
+        self.assertLessEqual(caption["y"] + caption["h"], 1248)
+        self.assertTrue(any(r["kind"] == "card" for r in rects))
+        spec = (ROOT / "pipeline" / "specs" / "instagram.md").read_text(encoding="utf-8")
+        res = K.check_storyboard({"1.5": rects}, [0.1, 2.0, 4.0, 6.0, 8.0], 9.0, K.parse_box(spec, "SAFE BOX"), DEFAULTS)
+        self.assertEqual(res["failures"], [])
+
+    def test_cover_probe(self):
+        rects = K.chrome_rects(env.find_chrome({}), self.dir / "cover.html", 0)
+        self.assertEqual(sorted(r["id"] for r in rects), ["kicker", "title"])
 
 
 if __name__ == "__main__":
@@ -5015,7 +6244,7 @@ test("camera never rolls and pans at most 40 px", () => {
 });
 ```
 - [ ] Step 2: Run `python -m unittest tests.test_select_kit -v`. Expected: the Look tests fail with
-  `FileNotFoundError`.
+  `FileNotFoundError` (the Chrome tests skip without Chrome, else fail the same way).
 - [ ] Step 3: Implement the look and engine.
 `.claude/skills/sos-select/kit/assets/core.js`:
 ```javascript
@@ -5101,7 +6330,8 @@ html, body { width: 1080px; height: 1920px; overflow: hidden; background: var(--
 .card .label { font: 500 26px var(--mono); color: var(--accent); letter-spacing: .02em; }
 .card .title { font: 600 56px/1.12 var(--sans); margin-top: 14px; }
 .card .row { display: flex; justify-content: space-between; font: 500 30px var(--mono); color: var(--dim); margin-top: 22px; }
-#caption { position: absolute; left: 90px; right: 90px; top: 1260px; text-align: center;
+/* caption block: top 1060, two lines end by ~1210 (inside the safe box, y <= 1248); cards live at y 300-950 */
+#caption { position: absolute; left: 90px; right: 90px; top: 1060px; text-align: center;
   font: 600 64px/1.15 var(--sans); }
 #caption .w { position: relative; display: inline-block; margin: 0 .14em; transition: none; }
 #caption .w.future { color: var(--dim); }
@@ -5109,11 +6339,18 @@ html, body { width: 1080px; height: 1920px; overflow: hidden; background: var(--
 #caption .hl { position: absolute; top: -6px; bottom: -6px; left: -14px; border-radius: 16px;
   background: var(--accent-fill); box-shadow: inset 0 0 0 3px var(--accent); transform-origin: 0 50%; }
 #probe { display: none; }
+#still-label { position: absolute; left: 24px; top: 24px; padding: 10px 18px; border-radius: 12px;
+  font: 500 30px var(--mono); color: #0f1115; background: #f4f5f7; }  /* stills only (?label=), never rendered */
+.cover-title { position: absolute; left: 90px; right: 90px; top: 700px; text-align: center;
+  font: 600 120px/1.05 var(--sans); }
+.cover-kicker { position: absolute; left: 90px; right: 90px; top: 560px; text-align: center;
+  font: 500 44px var(--mono); color: var(--accent); }
 ```
 `.claude/skills/sos-select/kit/assets/select.js`:
 ```javascript
 /* sos-select public preset - DOM engine. MIT License (see repo LICENSE).
-   Seekable for HyperFrames (hf-seek), ?t=SECONDS for stills, ?probe=1 writes element boxes into <pre id="probe">. */
+   Seekable for HyperFrames (hf-seek), ?t=SECONDS for stills, ?label=TEXT tags a still, ?probe=1 writes the probe
+   list (pipeline/specs/probe.md) into <pre id="probe">. */
 (function () {
   const C = window.SELCORE, L = C.LOOK;
   const S = window.SCENES;                    // {duration, shots:[{a,b,pan,cards:[{at,out,y,label,title,rows}]}], phrases}
@@ -5122,7 +6359,8 @@ html, body { width: 1080px; height: 1920px; overflow: hidden; background: var(--
   const cards = [];
   S.shots.forEach((shot, i) => shot.cards.forEach(c => {
     const el = document.createElement("div");
-    el.className = "card"; el.dataset.probe = "card-" + i + "-" + cards.length; el.style.top = c.y + "px";
+    el.className = "card"; el.dataset.probe = "card-" + i + "-" + cards.length; el.dataset.probeKind = "card";
+    el.style.top = c.y + "px";
     el.innerHTML = `<div class="label">${c.label}</div><div class="title">${c.title}</div>` +
       (c.rows || []).map(r => `<div class="row"><span>${r[0]}</span><span>${r[1]}</span></div>`).join("");
     stage.appendChild(el); cards.push({ el, c, shot });
@@ -5162,56 +6400,89 @@ html, body { width: 1080px; height: 1920px; overflow: hidden; background: var(--
     renderCaption(t);
   }
 
-  function probe() {
-    const pre = document.getElementById("probe"), out = {};
-    document.querySelectorAll("[data-probe], #caption").forEach(el => {
-      const r = el.getBoundingClientRect(), op = parseFloat(getComputedStyle(el).opacity);
-      if (op > 0.01 && r.width > 0) out[el.dataset.probe || el.id] = [r.left, r.top, r.right, r.bottom].map(Math.round);
-    });
-    pre.textContent = JSON.stringify(out);
-  }
-
-  root.dataset.duration = S.duration;
   window.__renderAt = renderAt;
   window.addEventListener("hf-seek", e => { renderAt(e.detail.time); });
   const q = new URLSearchParams(location.search);
   renderAt(q.has("t") ? parseFloat(q.get("t")) : 0);
-  if (q.get("probe") === "1") probe();
+  if (q.has("label")) {
+    const tag = document.createElement("div");
+    tag.id = "still-label"; tag.textContent = q.get("label"); root.appendChild(tag);
+  }
+  if (q.get("probe") === "1") window.SELPROBE();
 })();
+```
+`.claude/skills/sos-select/kit/assets/probe.js`:
+```javascript
+/* sos-select probe (pipeline/specs/probe.md). MIT License (see repo LICENSE).
+   Writes [{id, kind, x, y, w, h, font_px}] of every visible, non-empty [data-probe] element into <pre id="probe">. */
+window.SELPROBE = function () {
+  const out = [];
+  document.querySelectorAll("[data-probe]").forEach(el => {
+    const r = el.getBoundingClientRect(), cs = getComputedStyle(el);
+    const visible = parseFloat(cs.opacity) > 0.01 && cs.display !== "none" && r.width > 0 && r.height > 0;
+    if (!visible || !el.textContent.trim()) return;                 // empty or hidden: nothing to measure
+    let font = 0;
+    el.querySelectorAll("*").forEach(c => { font = Math.max(font, parseFloat(getComputedStyle(c).fontSize) || 0); });
+    out.push({ id: el.dataset.probe, kind: el.dataset.probeKind || "text",
+               x: Math.round(r.left), y: Math.round(r.top), w: Math.round(r.width), h: Math.round(r.height),
+               font_px: Math.round(Math.max(font, parseFloat(cs.fontSize) || 0)) });
+  });
+  document.getElementById("probe").textContent = JSON.stringify(out);
+};
 ```
 `.claude/skills/sos-select/kit/index.html`:
 ```html
 <!DOCTYPE html>
-<!-- sos-select public preset - composition shell. MIT License (see repo LICENSE). -->
+<!-- sos-select public preset - composition shell. MIT License (see repo LICENSE).
+     data-duration is written from SCENES.duration by the pipeline (tools/pipeline/video.set_duration). -->
 <html><head><meta charset="utf-8"><title>sos-select</title>
 <link rel="stylesheet" href="assets/select.css"></head>
 <body>
-<div id="root" data-composition-id="sos-select" data-start="0" data-duration="20" data-width="1080" data-height="1920">
+<div id="root" data-composition-id="sos-select" data-start="0" data-duration="9" data-width="1080" data-height="1920">
   <div id="stage"></div>
-  <div id="caption" data-probe="caption"></div>
-  <audio id="voice" src="assets/voice.wav" data-start="0"></audio>
+  <div id="caption" data-probe="caption" data-probe-kind="caption"></div>
+  <audio id="voice" class="clip" src="assets/voice.wav" data-start="0" data-track-index="1" data-volume="1"></audio>
 </div>
 <pre id="probe"></pre>
 <script src="assets/core.js"></script>
 <script src="assets/scenes.js"></script>
+<script src="assets/probe.js"></script>
 <script src="assets/select.js"></script>
+</body></html>
+```
+`.claude/skills/sos-select/kit/cover.html`:
+```html
+<!DOCTYPE html>
+<!-- sos-select cover (1080x1920; the grid shows the centre 3:4). MIT License (see repo LICENSE).
+     Edit the two texts; ?probe=1 writes the probe list for the cover checks (pipeline/specs/probe.md). -->
+<html><head><meta charset="utf-8"><title>sos-select cover</title>
+<link rel="stylesheet" href="assets/select.css"></head>
+<body>
+<div id="root" data-composition-id="sos-select-cover" data-start="0" data-duration="1" data-width="1080" data-height="1920">
+  <div class="cover-kicker" data-probe="kicker" data-probe-kind="text">3 FREE TOOLS</div>
+  <div class="cover-title" data-probe="title" data-probe-kind="text">Read any PDF in a minute</div>
+</div>
+<pre id="probe"></pre>
+<script src="assets/probe.js"></script>
+<script>if (new URLSearchParams(location.search).get("probe") === "1") window.SELPROBE();</script>
 </body></html>
 ```
 `.claude/skills/sos-select/kit/assets/example-scenes.js`:
 ```javascript
-/* sos-select example scenes (copy to scenes.js and edit). MIT License (see repo LICENSE). */
+/* sos-select example scenes (copy to scenes.js and edit). MIT License (see repo LICENSE).
+   The body after "window.SCENES =" must stay strict JSON: the pipeline reads it to measure the pace. */
 window.SCENES = {
-  duration: 9,
-  shots: [
-    { a: 0, b: 3, pan: -30, cards: [{ at: 0.1, y: 380, label: "01 / READ", title: "Ask a PDF anything", rows: [["pages", "300"], ["cost", "free tier"]] }] },
-    { a: 3, b: 6, pan: 30, cards: [{ at: 0.1, y: 380, label: "02 / SUMMARISE", title: "One-page summary in seconds", rows: [["formats", "pdf, docx"]] }] },
-    { a: 6, b: 9, pan: 0, cards: [{ at: 0.1, y: 380, label: "03 / CITE", title: "Answers point to the page", rows: [["sources", "inline"]] }] },
+  "duration": 9,
+  "shots": [
+    {"a": 0, "b": 3, "pan": -30, "cards": [{"at": 0.1, "y": 380, "label": "01 / READ", "title": "Ask a PDF anything", "rows": [["pages", "300"], ["cost", "free tier"]]}]},
+    {"a": 3, "b": 6, "pan": 30, "cards": [{"at": 0.1, "y": 380, "label": "02 / SUMMARISE", "title": "One-page summary in seconds", "rows": [["formats", "pdf, docx"]]}]},
+    {"a": 6, "b": 9, "pan": 0, "cards": [{"at": 0.1, "y": 380, "label": "03 / CITE", "title": "Answers point to the page", "rows": [["sources", "inline"]]}]}
   ],
-  phrases: [
-    [{ w: "3", s: 0.2, e: 0.4 }, { w: "free", s: 0.4, e: 0.7, box: 2 }, { w: "tools", s: 0.7, e: 1.0 }],
-    [{ w: "that", s: 1.1, e: 1.3 }, { w: "read", s: 1.3, e: 1.6 }, { w: "PDFs", s: 1.6, e: 2.0 }],
-    [{ w: "for", s: 2.0, e: 2.2 }, { w: "you.", s: 2.2, e: 2.6 }],
-  ],
+  "phrases": [
+    [{"w": "3", "s": 0.2, "e": 0.4}, {"w": "free", "s": 0.4, "e": 0.7, "box": 2}, {"w": "tools", "s": 0.7, "e": 1.0}],
+    [{"w": "that", "s": 1.1, "e": 1.3}, {"w": "read", "s": 1.3, "e": 1.6}, {"w": "PDFs", "s": 1.6, "e": 2.0}],
+    [{"w": "for", "s": 2.0, "e": 2.2}, {"w": "you.", "s": 2.2, "e": 2.6}]
+  ]
 };
 ```
   Copy it: `cp .claude/skills/sos-select/kit/assets/example-scenes.js .claude/skills/sos-select/kit/assets/scenes.js`.
@@ -5234,23 +6505,33 @@ description: Build a calm, dark, faceless explainer reel (voice + phrase caption
 `sos-pipeline` if you were sent here by a job.
 
 ## What you get
-`kit/` = `index.html` (1080x1920 composition) + `assets/core.js` (pure timing) + `assets/select.js` (DOM engine,
-seekable) + `assets/select.css` (look) + `assets/scenes.js` (the reel's content) + tools `stt.py`, `words.py`, `stills.py`.
+`kit/` = `index.html` (1080x1920 composition) + `cover.html` (the reel cover) + `assets/core.js` (pure timing) +
+`assets/select.js` (DOM engine, seekable) + `assets/select.css` (look) + `assets/probe.js` (the probe,
+`pipeline/specs/probe.md`) + `assets/scenes.js` (the reel's content) + tools `stt.py`, `words.py`, `stills.py`.
 
 ## Steps (storyboard step)
-1. Copy `kit/` into the job folder: `<job>/video/`.
+1. `python -m tools.pipeline.cli video-prep <job>` copies `kit/` into `<job>/video/` and extracts the voice to
+   `assets/voice.wav` (the audio clip the render plays).
 2. Timed words: the pipeline's `align` step already wrote `<job>/words.json`. Without a voice yet:
    `python kit/stt.py --words-from-text script.txt --duration 30 > words.json`.
 3. Captions: `python kit/words.py words.json --boxes boxes.json --fix fix.json > captions.json`
    (translated captions: `python kit/words.py lines.json --phrases`). Paste `phrases` into `assets/scenes.js`.
-4. Cards: one shot per idea, 2-4 s each, the first change inside 3 s, cards at y 300-1100 (safe box in
-   `pipeline/specs/instagram.md`). Invent the UI; never copy a real product's screen.
-5. Stills: `python kit/stills.py <job>/video <job>/stills --times 0.5,2,4,...` -> `contact.png` for the stills gate.
-6. Checks: `python -m tools.pipeline.cli check <job> storyboard --output <out.json>` (it probes boxes with `?probe=1`).
+   `scenes.js` stays `window.SCENES = {strict JSON};`: the checks read the pace and duration from it; set
+   `duration` to the voice length.
+4. Cards: one shot per idea, 2-4 s each, the first change inside 3 s, cards at y 300-950 (the caption sits at
+   ~1060 and two lines end by 1248, the safe box in `pipeline/specs/instagram.md`). Invent the UI; never copy a
+   real product's screen.
+5. Stills: `python kit/stills.py <job>/video <job>/stills --times 0.5,2,4,...` -> `contact.png` (tiles labelled
+   `t=... "phrase"`, padded to a full grid) for the stills gate.
+6. Checks: `python -m tools.pipeline.cli check <job> storyboard --output <out.json>` (it probes every still time
+   with `?t=..&probe=1` and writes the root `data-duration`).
+7. Cover: edit the two texts of `kit/cover.html` (copied into `<job>/video/`), export the PNG with Chrome
+   `--screenshot`, and check it with `cli check <job> cover`.
 
 ## Steps (render step, code)
-`npx hyperframes lint <job>/video && npx hyperframes render <job>/video --output <job>/video.mp4`, then
-`cli check <job> render`. One automatic re-render on a failed check; then it stops and shows the owner.
+`npx hyperframes lint <job>/video && npx hyperframes render <job>/video --output <job>/final.mp4`, then
+`cli check <job> render`. A failed check names its fix (`remix`, `rewind:storyboard` or `owner`); at most one
+re-render, and only after that fix.
 
 ## Look rules (do not drift)
 - Colours, fonts and motion numbers live only in `select.css` and `core.js` `LOOK`. Change them there.
@@ -5279,106 +6560,149 @@ are new and were not measured from any creator's video. Fonts: Inter and JetBrai
 1.1, not bundled.
 ```
 - [ ] Step 6: Run `node --test .claude/skills/sos-select/kit/core.test.cjs` (5 pass), then
-  `python -m unittest tests.test_select_kit tests.test_plugin -v` (18 OK + plugin OK).
+  `python -m unittest tests.test_select_kit tests.test_plugin -v` (24 OK with Chrome, 22 OK + 2 skipped without;
+  plugin OK). The Chrome test probes `index.html?t=1.5` and checks the caption box and cards with
+  `check_storyboard` (E3).
 - [ ] Step 7: Visual check: open `.claude/skills/sos-select/kit/index.html?t=1.5` in Chrome. Expect a dark dotted
-  background, one card ("01 / READ"), and the caption "3 free tools" with a teal box on "free tools". Then run
-  Task 0.4 Steps 2-3.
+  background, one card ("01 / READ") in the upper half, and the caption phrase on screen at 1.5 s in the example
+  scenes (`phrases` in `example-scenes.js`, the one whose start is <= 1.5) sitting low (top ~1060 px) with a teal
+  box on its key word. Then run Task 0.4 Steps 2-3.
 - [ ] Step 8: Commit `"sos-select: public diverged preset (D15)"`.
 
 ---
 
-## Phase 6: the orchestrator (D1, D3-D5, D10, D17)
+## Phase 6: the orchestrator (D1, D3-D5, D10, D17, E5, E11, E13, E14, E21, E23, E26)
 
 ### Task 6.1: `sos-pipeline` skill + the tick in `sos-inbox`
 **Files:** Create `.claude/skills/sos-pipeline/SKILL.md`. Modify `.claude/skills/sos-inbox/SKILL.md` and
 `.claude-plugin/plugin.json`.
 
 **Interfaces:**
-- The skill only calls the Task 2.4/4.2 CLI commands and spawns the `sos-maker`/`sos-critic` subagents of Task 4.1.
-- Modes: run, resume, tick, setup.
+- The skill only calls the Task 2.4/4.2 CLI commands and starts the `sos-maker`/`sos-critic` subagents of Task
+  4.1, waiting for each one's result notification (they run in the background).
+- Modes: run, resume, tick, setup. The daily workflow is config `daily_workflow` for the account.
 - Gate messages:
-  - each starts with the `where` line;
-  - script: "Film this?"; stills: "Render this?"; release: the `cli release` message.
+  - each starts with the `where` line, which also replaces the one `Pipeline:` line of the owner's content status
+    file at every gate (`status_file` is cut, E24);
+  - script: "Film this?" (with the DM message when there is one, E15); stills: "Render this?"; release: the
+    `cli release` message; a caption change there = `approve release --edits '{"post": ...}'` (E14).
+- Send: `sending` before each call, `verify` items looked up first (E11); manual route asks "Posted?" next tick
+  and records the real media id (E13); YouTube only through the Hub (`youtube.hub`, E5); Claude runs the
+  YouTube `auth` itself and the owner clicks Allow (E23).
 - [ ] Step 1: Write the skill.
 `.claude/skills/sos-pipeline/SKILL.md`:
 ```markdown
 ---
 name: sos-pipeline
-description: Run a Social OS pipeline job (daily reel, faceless reel, from-video, make-video, ideas, script-only, repurpose, demo). Starts jobs, runs each agent as a fresh subagent with a separate critic, stops at the owner's gates, sends only after the release yes, and resumes waiting jobs. Use when the owner says "make a reel", "run the pipeline", "daily reel", "resume", "pipeline setup", or a job id.
+description: Run a Social OS pipeline job (daily reel, faceless reel, from-video, make-video, script-only, demo). Starts jobs, runs each agent as a fresh subagent with a separate critic, stops at the owner's gates, sends only after the release yes, and resumes waiting jobs. Use when the owner says "make a reel", "run the pipeline", "daily reel", "resume", "pipeline setup", or a job id.
 ---
-# sos-pipeline (orchestrator; runs in the MAIN session, because subagents cannot start subagents)
+# sos-pipeline (orchestrator; runs in the MAIN session)
+
+Why the main session: the gates live in chat (the owner's yes is a chat message), so the loop must be where the
+chat is. Subagents CAN start subagents (up to 3 layers by default), but a gate inside a subagent could not wait
+for the owner. Custom subagents run in the background: after you start one, wait for its result notification;
+never guess or invent its output.
 
 **Skills first:** this skill only drives the job. Each agent card (`pipeline/agents/<name>.md`) names the skills its
-subagent loads. Read `RULES.md` and `LESSONS.md` once per session (sos-inbox already does in work sessions).
+subagent loads (a name marked "(if installed)" is optional). Read `RULES.md` and `LESSONS.md` once per session
+(sos-inbox already does in work sessions).
 
 **The one rule:** code decides, you carry. `python -m tools.pipeline.cli next <job>` says what to do; you do exactly
-that, hand the result back with `record`, and ask `next` again. Never skip a gate, never edit `job.json` by hand.
+that, hand the result back with `record`, and ask `next` again. The CLI only tracks job state; you do the work.
+Never skip a gate, never edit `job.json` by hand. (On macOS/Linux type `python3` where this file says `python`.)
 
 ## Modes
 - **run** ("make a reel about X", "daily reel"): `cli new <workflow> --seed ...`, then the loop below.
-  Daily reel seeds: `topic`, `brief` (today's brief item, `briefs/<date>` doc, by id), `account`; preset and camera
-  come from config `defaults`. Before `new`, show `cli validate <workflow> --seed ...` problems, if any, in one line.
+  Daily reel: the workflow is config `daily_workflow` for the account; seeds `topic` + `brief` = today's brief
+  item (its top idea; the owner may swap it at the script gate), `account`; preset and camera come from config
+  `defaults`. Before `new`, show `cli validate <workflow> --seed ...` problems, if any, in one line.
 - **resume** ("resume", "where are we", a job id): `cli list` -> for each job not done: `cli where <job>` (one line
   to the owner), then the loop for the job the owner names (or the only one).
 - **tick** (inside `sos-inbox`, local sessions only, never in the cloud run): `cli list --due` -> for each due job run
-  the loop until it waits again. Results steps wake here 24 h after posting.
-- **setup** ("pipeline setup"): run `cli doctor`, fix what it shows (install lines are printed), then ask these
-  questions one at a time and write the answers into `pipeline.config.json` (git-ignored; keys in `pipeline/CONFIG.md`):
-  1. Timezone (IANA name like `Europe/Berlin`, or `UTC`)?  2. Caption language (`en`, ...)?  3. Do you speak in
-  another language than the captions (`caption_mode` spoken | translated)?  4. Speech-to-text: ElevenLabs key
-  (`stt: elevenlabs`), local whisper (`whisper`), or none?  5. Where do your phone videos land (`inbox_dir`)?
-  6. How do you post: manual (copy + open app), composio, or direct (YouTube only)?  7. Default preset (`cli presets`)?
-  8. Voice file path (optional)?  Then `cli validate daily-reel` and `cli demo` to prove it works.
+  the loop until it waits again. Results steps wake here 24 h after posting. A manual post still `handed_off`
+  without an id -> ask "Posted?" once (see Send).
+- **setup** ("pipeline setup"): run `cli doctor`, fix what it shows (it prints install lines and warns when
+  `stt: auto` has nothing to run), then ask these one at a time and write the answers into `pipeline.config.json`
+  (git-ignored; keys in `pipeline/CONFIG.md`):
+  1. Timezone (IANA name like `Europe/Berlin`, or `UTC`)?  2. Caption language (`en`, ...)?  3. The language you
+  speak (`speech_language`, empty = auto-detect), and is it different from the captions (`caption_mode`
+  translated)?  4. Speech-to-text: ElevenLabs key (`stt: elevenlabs`), local whisper (`whisper`), or none?
+  5. Where do your phone videos land (`inbox_dir`)?  6. How do you post: manual (copy + open app) or composio?
+  YouTube only through the Posting Hub (`youtube_plan`).  7. Default preset (`cli presets`)?  8. Voice file path
+  (optional)?  Then `cli validate daily-reel` and `cli demo` to prove it works.
 
 ## The loop (one job)
 Call `cli next <job>` and act on `status`:
-- `run` -> spawn ONE subagent `sos-maker` (model = `model` from next) with: the card path, `inputs`, `feedback`,
-  `previous`, the job folder, and "return only the Output JSON". Save its JSON to `<job>/out-<agent>-r<round>.json`.
-  Then `cli check <job> <agent> --output <file>` (code checks; never ask a model to measure).
-  - Checks failed -> do NOT call the critic. `cli record <job> <agent> --output <file> --checks <checks file>`.
-  - Checks passed and `critic_model` is set -> spawn ONE subagent `sos-critic` (model = `critic_model`, always a
-    different model or a fresh context from the maker) with: the card's "Critic lines", the output, the checks
-    file, `previous`, and the top-3 past winners from `cli winners --agent <agent> --account <account>`.
+- `run` -> start ONE subagent `sos-maker` (model = `model` from next) with: the card path, `inputs`, `feedback`,
+  `previous`, the job folder, and "return only the Output JSON". Wait for its notification. Save its JSON to
+  `<job>/out-<agent>-r<round>.json`. Storyboard: run `cli video-prep <job>` BEFORE starting its maker.
+  Then `cli check <job> <agent> --output <file>` (code checks; never ask a model to measure). `check` writes
+  `<job>/checks-<agent>-r<round>.json`; `record` reads only that file and refuses a changed output.
+  - Checks failed -> do NOT call the critic. `cli record <job> <agent> --output <file>` (a skipped critic costs
+    only the maker call).
+  - Checks passed and `critic_model` is set -> start ONE subagent `sos-critic` (model = `critic_model`) with: the
+    card's "Critic lines", the output, the checks file, `previous`, `top` = `cli winners --agent <agent> --account
+    <account>` (the single best past winner), and the card's critic inputs (script: the voice file; storyboard:
+    the labelled contact sheet + words.json; cover: the cover PNG + `cover_notes`). Wait for its notification.
     It returns `{"lines": [...PASS/FAIL + one reason], "vs_previous", "vs_top"}`. Then
-    `cli record ... --checks <file> --critic <critic json> --tokens <maker+critic tokens if shown>`.
+    `cli record <job> <agent> --output <file> --critic <critic json> --tokens <maker+critic tokens if shown>`.
+  - `record` answers `retry` only while a new round fits the budget (this round + the first pass of every later
+    LLM step must stay within `max_calls`); otherwise `kept_best`.
   - Model `code` agents (align, render, package, release, send, results, log) are never subagents: run their CLI
-    command (`cli align <job>`, `cli package <job>`, `cli release <job>`, `cli log <job>`) or, for render, the steps in
-    the preset skill, then `cli check <job> render` + `cli record`. Render re-renders once by itself on a failed check.
+    command (`cli align <job>`, `cli package <job>`, `cli release <job>`, `cli log <job>`) or, for render, the steps
+    in its card, then `cli check <job> render` + `cli record`. A failed render check names its `fix`.
     Results: run `sos-results` for the media ids in `job.data.sent` (scorecard vs the account's own median), then
-    `cli record <job> results --output <file>` with the Output shape in `pipeline/agents/results.md`
-    (`verdict.score` = mean of the signal multiples; missing numbers stay null, never 0).
+    `cli record <job> results --output <file>` with the Output shape in `pipeline/agents/results.md`.
   - Model `inline` (learn): do it yourself in this session with the card; record the lessons.
+  - An error from the CLI (a missing tool, a bad file) is NOT a failed round: fix the cause, run the same step again.
 - `waiting` + `for: human` (record / voice) -> tell the owner exactly what to film or say (the script, the camera,
-  where to drop the file). When the file is there (newest file in `inbox_dir`), record `{"media": {"path", "kind"}}`
-  through `cli check` + `cli record` (the media check rejects re-compressed copies: ask for the original file).
+  where to drop the file). When the file is there (newest file in `inbox_dir`), `cli check` + `cli record` with
+  `{"media": {"path", "kind", "ai"}}` (the media check rejects re-compressed copies: ask for the original file).
 - `waiting` + `for: approval` -> send the gate message (below), stop, and wait for the owner's words.
-  - yes -> `cli approve <job> <agent> --by chat --yes-text "<their exact words>"`. Dashboard ids: set the matching
-    dashboard doc `approvedBy: "chat"` too (D2: the dashboard holds the doc, job.data holds its id).
-  - change -> `cli reject <job> <agent> --notes "<their words>"` (`--to <earlier agent>` when they want to go back,
-    e.g. a storyboard fix that needs a new script).
-  - `reason: kept_best` -> say the agent hit its round limit, show the best round, ask: use it, or say what to change.
+  - yes -> `cli approve <job> <agent> --by chat --yes-text "<their exact words>"` (`--edits` may change only that
+    card's writes and `hook_index`). Dashboard docs: set `approvedBy: "chat"` on the matching doc and store its id
+    with `cli set <job> scriptId=<id>` (or `postId`, `briefId`).
+  - change -> `cli reject <job> <agent> --notes "<their words>"` (`--to <earlier agent>` to go back, e.g. a
+    storyboard fix that needs a new script; refused once anything is posted, and on a done job: then
+    `cli new <workflow> --from-job <id>`).
+  - `reason: kept_best` -> say the agent hit its round or call limit, show the best round, ask: use it, or say
+    what to change (a reject raises the budget by that step's cost).
   - `reason: needs_yes` -> the step needs the owner's yes for a fact code could not prove (e.g. align match below
-    the threshold): show the lines that did not match.
+    the threshold, or script-timed words because no STT ran): show what did not match.
 - `waiting` + `for: data` -> fetch that key (e.g. results metrics) and record it.
 - `sleeping` -> say when it wakes (`until`), stop. The tick picks it up.
-- `done` / `failed` / `cancelled` -> one line with the result; `cli where <job> --save` updates STATUS.
+- `done` / `failed` / `cancelled` -> one line with the result.
 
-## Gate messages (one "where we are" line first, then the content, then ONE question)
-- **script**: hook 1-3, the script, goal + keyword, the ask line. "Film this? (yes / what to change)"
+**Where line:** at EVERY gate and at the end, run `cli where <job>` and replace the one `Pipeline:` line in
+the owner's content status file (`private/status/content.md`; no such file -> skip) with it (one line, replaced,
+never appended).
+
+## Gate messages (the where line first, then the content, then ONE question)
+- **script**: hook 1-3, the script, goal + keyword, the ask line, and the DM message when there is one.
+  "Film this? (yes / what to change)"
 - **stills**: the contact sheet PNG path (clickable) + 1 line per shot. "Render this? (yes / what to change)"
 - **release** (D4): exactly `cli release <job>` `message`: clickable MP4 path, cover PNG, caption, DM keyword,
-  where it goes (the YouTube slot from `cli yt-slot --job <job>`), AI label, one question. One yes covers every
-  platform listed.
+  where it goes (the YouTube slot from `youtube_plan`), AI label, "boxes not measured" when the preset has no
+  probe, one question. One yes covers every platform listed. A caption change at this gate = `approve release
+  --edits '{"post": ...}'` (the package checks run again), never a rewind.
 
 ## Send (after the release yes only; D3)
-`cli send-plan <job>` refuses without an approved release. For each item in `todo`:
-- route `manual` -> give the owner the file + caption to post by hand; then `cli sent <job> --target T --status handed_off`.
-- route `composio` -> hand off to `sos-publish` with the post (it sets `posting` first and does the API calls);
-  after it reports, `cli sent <job> --target T --status posted --id <media id>` or `--status failed --error "..."`.
-- route `direct` (YouTube) -> `python -m tools.sos.yt_upload upload <plan> --yes` with the slot from `yt-slot`;
-  if that slot displaced a repost, `yt-slot --write` already moved it in the plan file; run
-  `python -m tools.sos.yt_upload reschedule <id> <time> --yes` for the moved repost. `uploadLimitExceeded` -> keep
-  the slot, retry next session. Expired token -> tell the owner to run `python -m tools.sos.yt_upload auth`.
+`cli send-plan <job>` refuses without an approved release. It returns `todo` and `verify`.
+- `verify` items were left `sending` by a crash: look the post up on the platform first; found -> `cli sent ...
+  --status posted --id <id>`; not found -> send it like a todo item. Never send a verify item blind.
+- Right BEFORE each platform call: `cli sent <job> --target T --status sending`. Then:
+- route `manual` -> give the owner the file + caption to post by hand; `cli sent <job> --target T --status
+  handed_off`. Next tick: "Posted?" -> yes -> find the media id (Composio read, or the owner pastes the link) ->
+  `cli sent <job> --target T --status posted --id <id> --at <time>` -> then the DM automation.
+- route `composio` -> hand off to `sos-publish` with the post (it does the API calls); after it reports,
+  `cli sent <job> --target T --status posted --id <media id>` or `--status failed --error "..."`.
+- `youtube.hub` (config `youtube_plan` set) -> the Posting Hub owns YouTube; the pipeline never uploads.
+  `cli yt-slot --job <job> --write` puts the fresh item first in the plan (a repost at that slot moves to the end),
+  write the hub piece in the dashboard with `source: "pipeline"` (sos-inbox does not re-import it), then
+  `cli sent <job> --target youtube.hub --status handed_off --id <plan file>`. The Hub uploads it with
+  `yt_upload upload <plan> --limit 1 --yes`; after `uploadLimitExceeded` it runs `cli yt-slot --retry <file>`
+  (re-slots from now when the slot is under 1 h away). Expired YouTube token: you run
+  `python -m tools.sos.yt_upload auth` yourself; the owner's only step is to click Allow in the browser window.
 - Comment-to-DM: only when the post has `dm.automation`; create it with the DM tool named in config `dm_route`
   AFTER the post is live (it needs the media id). Follow gate stays on.
 The ledger `job.data.sent` makes this safe to repeat: items already `posted` / `handed_off` are not in `todo`.
@@ -5388,10 +6712,20 @@ The ledger `job.data.sent` makes this safe to repeat: items already `posted` / `
 budget is hit, the agent ends as `kept_best` and the owner decides. Never start extra subagents to "double check".
 
 ## Never
-Post, schedule or DM anything before the release yes; let a maker or critic subagent call a posting tool; grade a
-maker's work in the maker's own context; retype the safe-zone numbers (they live in `pipeline/specs/`).
+Post, schedule or DM anything before the release yes; let a maker or critic subagent call a posting tool (the
+maker's hook blocks it anyway); grade a maker's work in the maker's own context; upload to YouTube from the
+pipeline; retype the safe-zone numbers (they live in `pipeline/specs/`).
 ```
-- [ ] Step 2: In `.claude/skills/sos-inbox/SKILL.md`, insert after step 1c:
+- [ ] Step 2: In `.claude/skills/sos-inbox/SKILL.md`:
+  - insert before step 0 (E21):
+```markdown
+00. **No dashboard?** If this session has no dashboard (no ArtifactData tools, or no dashboard data at all), read `LESSONS.md`, run only step 1d (the pipeline tick) and stop. Everything below needs the dashboard.
+```
+  - append to the end of step 1b3 (E5):
+```markdown
+ Skip pieces with `source: "pipeline"`: the pipeline already put that fresh video in the YouTube plan; never import it a second time.
+```
+  - insert after step 1c:
 ```markdown
 1d. **Pipeline tick (local sessions only; skip in scheduled cloud runs):** `python -m tools.pipeline.cli list --due` -> for each due job run `sos-pipeline` in tick mode until it waits again. Then `python -m tools.pipeline.cli list` and give the owner one `where` line per job that waits for them.
 ```
@@ -5401,9 +6735,9 @@ maker's work in the maker's own context; retype the safe-zone numbers (they live
   - one `sos-maker` and one `sos-critic` call for script;
   - the script gate message ending "Film this? (yes / what to change)";
   - after "yes": beat sheet, package, and the release message with ONE question;
-  - after "yes": a `manual` hand-off and the job `done`.
+  - after "yes": `sent --status sending`, a `manual` hand-off and the job `done`.
   `python -m tools.pipeline.cli health` shows `script` with `runs: 1`.
-- [ ] Step 6: Commit `"sos-pipeline orchestrator + local tick in sos-inbox (D1)"`.
+- [ ] Step 6: Commit `"sos-pipeline orchestrator + local tick, no-dashboard start, Hub skip in sos-inbox (D1, E5, E21)"`.
 
 ---
 
@@ -5421,7 +6755,8 @@ Threads): research, plan, write, make the video, approve, post, measure, learn. 
 
 ## Requirements
 - [Claude Code](https://claude.com/claude-code) (a Claude subscription; no paid API is used).
-- Python 3.11 or newer (standard library only; on Windows also `pip install tzdata` for time zones).
+- Python 3.11 or newer (standard library only; on Windows also `pip install tzdata` for time zones). On macOS and
+  Linux type `python3` wherever this README says `python`.
 - For video only: Node.js 22+, FFmpeg, and Chrome or Edge (HyperFrames renders HTML to MP4).
 - Optional: an ElevenLabs key for word-level captions (else local `faster-whisper`), a Composio account for posting.
 
@@ -5432,6 +6767,11 @@ cd social-os
 python -m tools.pipeline.cli doctor
 ```
 `doctor` lists what is installed and prints the install line for anything missing. Then open Claude Code in this folder.
+
+How it works in one line: you talk to Claude; Claude does the work (writing, video, posting) and the Python CLI
+only tracks job state (which step, what was approved, what was sent), so a job can stop and resume safely.
+Words like stage, skill, agent, workflow, preset and job are explained in the
+[glossary](pipeline/README.md#glossary).
 
 ## Try it with no accounts (2 minutes)
 ```
@@ -5449,6 +6789,7 @@ stills for your OK -> one render). Captions follow your words; the look is the `
 Say: **"pipeline setup"**. Claude checks your tools, asks 8 short questions (time zone, caption language, speech to
 text, where your phone videos land, how you post, preset, voice file) and writes `pipeline.config.json`
 (git-ignored). All keys: [pipeline/CONFIG.md](pipeline/CONFIG.md). Then: **"daily reel"** each day.
+No dashboard is needed: without one, each session start only reads `LESSONS.md` and checks for due jobs.
 
 ## Where things are
 | Path | What |
@@ -5463,10 +6804,13 @@ text, where your phone videos land, how you post, preset, voice file) and writes
 Your accounts, voices, drafts and numbers go in a separate private folder or repo (`private/`, git-ignored); never here.
 
 ## Advanced: install as a Claude Code plugin
-The skills need this repo's files, so use the plugin inside a clone:
+The skills need this repo's files, so use the plugin inside a clone. In Claude Code:
 ```
-/plugin install social-os --marketplace gaznil/social-os
+/plugin marketplace add gaznil/social-os
+/plugin install social-os@social-os
 ```
+The plugin route ships the skills only, not `.claude/agents/` (no `sos-maker` / `sos-critic` subagent types):
+for the full pipeline, open Claude Code inside the clone, where they load as project agents.
 
 ## Contributing and licence
 See [CONTRIBUTING.md](CONTRIBUTING.md). MIT licence ([LICENSE](LICENSE)); vendored skills keep their own MIT
@@ -5477,8 +6821,8 @@ licences ([THIRD_PARTY.md](THIRD_PARTY.md)).
 # Contributing
 
 1. Tests first: `python -m unittest discover -s tests -p "test_*.py" -v` must pass (Python 3.11+, stdlib only).
-   Tests that need FFmpeg, Node or Chrome skip themselves when the tool is missing; CI runs Ubuntu (with FFmpeg)
-   and Windows on Python 3.11 and 3.13.
+   Tests that need FFmpeg, Node or Chrome skip themselves when the tool is missing; CI runs 2 jobs: Ubuntu +
+   Python 3.11 (with FFmpeg) and Windows + Python 3.13.
 2. No personal data: `tests/test_public_leaks.py` fails on account names, handles, drive paths or keys.
    Put examples under neutral ids like `ig-example`.
 3. A new `sos-*` skill must be listed in `.claude-plugin/plugin.json` (`tests/test_plugin.py` checks).
@@ -5495,6 +6839,7 @@ licences ([THIRD_PARTY.md](THIRD_PARTY.md)).
 Agents do one job each; workflows chain them; a job file carries the state, so a run can stop and resume.
 Start a job by talking to Claude ("daily reel", "make a video from ...") or with
 `python -m tools.pipeline.cli new <workflow> --seed key=value`. The `sos-pipeline` skill drives it.
+The Python CLI only tracks job state; Claude does the work.
 
 | Workflow | Steps | You do |
 |---|---|---|
@@ -5503,12 +6848,14 @@ Start a job by talking to Claude ("daily reel", "make a video from ...") or with
 | `faceless-reel` | same, with `voice` instead of `record` | record the voice |
 | `from-video` | hooks, align, storyboard, render, cover, package, release, send, results, learn, log | give the clip |
 | `make-video` | align, storyboard, render | give the voice or clip + script |
-| `ideas` | research, pick | pick one |
 | `script-only` | script | approve |
-| `repurpose` | adapt, release, send, log | one yes |
 
 ## Glossary
+- **stage**: one part of the whole system (research, strategy, create, publish, analytics; `engine/<stage>/`).
+  The pipeline is the create + publish stages run as jobs.
+- **skill**: a folder of instructions Claude loads (`.claude/skills/<name>/SKILL.md`), e.g. `sos-pipeline`.
 - **agent**: one step with a contract in `agents.json` (what it reads and writes, its model, checks, critic, gate).
+- **workflow**: an ordered list of agents (`workflows/<name>.json`), e.g. `daily-reel`.
 - **card**: the agent's instructions, `agents/<name>.md`.
 - **maker / critic**: the subagent that does the work / a separate subagent (a different model) that judges it
   with PASS/FAIL lines. Code checks run first; the critic never measures what code can.
@@ -5516,15 +6863,19 @@ Start a job by talking to Claude ("daily reel", "make a video from ...") or with
   caps it, then the best round is kept (`kept_best`) and you decide.
 - **gate**: a step that stops for your yes (`approve`) or your notes (`reject`, optionally `--to` an earlier step).
 - **job**: `<jobs_dir>/<id>/job.json` with the steps, data, rounds and approvals.
-- **preset**: a video look + its skill (`presets.json`; public: `select`). Private presets can be added through
+- **preset**: a video look + its skill (`presets.json`; public: `select`; `probe: false` = no box checks, pace only). Private presets can be added through
   config `presets_file`.
-- **route**: how a target is posted (`manual`, `composio`, `direct`), per target in config `publish_route`.
+- **route**: how a target is posted (`manual` or `composio`), per target in config `publish_route`. YouTube is
+  never a route: with config `youtube_plan` set, the Posting Hub uploads it (target `youtube.hub`).
 - **release**: the last gate: one message with the video, cover, caption, DM keyword and where it goes; one yes
   posts everywhere listed.
 - **send**: code step after the release yes; writes a ledger (`sent`) so a repeat never posts twice.
 - **word clock**: word-level timings of the voice (`align`), used for captions.
 - **tick**: the check for due jobs at the start of a local session (`cli list --due`).
 ```
+  The README holds the plugin lines (`/plugin marketplace add gaznil/social-os`, then
+  `/plugin install social-os@social-os`), the `python3` note for macOS/Linux, the line "the Python CLI only tracks
+  job state; Claude does the work", and links the glossary (stage, skill, agent, workflow, preset, job) (E26).
 - [ ] Step 2: `python -m unittest tests.test_public_leaks -v`. Expected: OK (the README's repo lines are on the
   allow list).
 - [ ] Step 3: Commit `"Getting started: README, CONTRIBUTING, pipeline glossary"`.
@@ -5536,7 +6887,9 @@ already imported by Task 2.4).
 
 **Interfaces:**
 - `demo [--example DIR]` replays the canned maker/critic outputs through the real commands:
-  `new demo -> check+record script -> approve -> check+record beat-sheet -> package -> release -> approve -> send-plan -> sent`.
+  `new demo -> check+record script -> approve -> check+record beat-sheet -> package -> release -> approve -> send-plan -> sent sending -> sent handed_off`.
+- It runs in a temporary jobs folder with the manual route and no YouTube plan, whatever the config says, and
+  deletes it after (E20). Run twice, it gives the same trail (demo jobs never enter the originality corpus).
 - It prints `{"job", "trail", "release_message", "status"}`.
 - No model and no account are needed, and the real checks run (the example script passes hookscore and the
   detector).
@@ -5658,26 +7011,36 @@ class DemoReplay(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         jobs = Path(self.tmp.name) / "jobs"
         cfg = Path(self.tmp.name) / "cfg.json"
-        cfg.write_text(json.dumps({"jobs_dir": str(jobs), "results_log": str(jobs / "results.jsonl"),
-                                   "status_file": str(jobs / "STATUS.md")}))
+        self.jobs = jobs
+        cfg.write_text(json.dumps({"jobs_dir": str(jobs), "results_log": str(jobs / "results.jsonl")}))
         os.environ["PIPELINE_CONFIG"] = str(cfg)
 
     def tearDown(self):
         os.environ.pop("PIPELINE_CONFIG", None)
         self.tmp.cleanup()
 
-    def test_replay_matches_expected(self):
-        buf = io.StringIO()
-        with redirect_stdout(buf):
-            code = cli.main(["demo"], root=ROOT)
-        out = json.loads(buf.getvalue())
+    def test_replay_matches_expected_twice_in_a_temp_dir(self):        # E20: repeatable, no real jobs
         want = json.loads((EX / "expected.json").read_text(encoding="utf-8"))
-        self.assertEqual(code, 0, out)
-        self.assertEqual(out["trail"], want["trail"])
-        self.assertEqual(out["status"], want["status"])
-        for part in want["message_has"]:
-            self.assertIn(part, out["release_message"])
-        self.assertEqual(out["release_message"].count("?"), 1)
+        for _ in range(2):                    # 2nd run: the 1st demo script must not count as "unoriginal"
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                code = cli.main(["demo"], root=ROOT)
+            out = json.loads(buf.getvalue())
+            self.assertEqual(code, 0, out)
+            self.assertEqual(out["trail"], want["trail"])
+            self.assertEqual(out["status"], want["status"])
+            for part in want["message_has"]:
+                self.assertIn(part, out["release_message"])
+            self.assertEqual(out["release_message"].count("?"), 1)
+        self.assertFalse(self.jobs.exists())                               # nothing written to jobs_dir
+
+    def test_corpus_skips_demo_jobs(self):
+        from datetime import datetime, timezone
+        from tools.pipeline.checks import corpus
+        now = datetime(2026, 12, 21, tzinfo=timezone.utc)
+        jobs = [{"id": "a", "workflow": "demo", "created": "2026-12-20T10:00:00+00:00", "data": {"script": "x"}},
+                {"id": "b", "workflow": "daily-reel", "created": "2026-12-20T10:00:00+00:00", "data": {"script": "y"}}]
+        self.assertEqual(corpus({}, jobs, "c", now), ["y"])
 
     def test_example_script_passes_its_own_checks(self):
         ex = json.loads((EX / "steps.json").read_text(encoding="utf-8"))
@@ -5700,11 +7063,14 @@ if __name__ == "__main__":
     elif args.cmd == "demo":
         ex = load_json(ctx.root / args.example / "steps.json")
         trail = []
+        tmp = tempfile.TemporaryDirectory(prefix="sos-demo-", ignore_cleanup_errors=True)       # the demo never touches real jobs (E20)
+        demo = Ctx(ctx.root, cfg={**ctx.cfg, "jobs_dir": tmp.name, "youtube_plan": None, "targets": ["instagram.reel"],
+                                  "publish_route": "manual", "results_log": str(Path(tmp.name) / "results.jsonl")})
 
         def step(argv):
             buf = io.StringIO()
             with contextlib.redirect_stdout(buf):
-                code = run(build_parser().parse_args(argv), ctx.root)
+                code = run(build_parser().parse_args(argv), ctx.root, ctx=demo)
             res = json.loads(buf.getvalue())
             if code:
                 raise ValueError(f"demo stopped at {argv[0]}: {res.get('error')}")
@@ -5715,7 +7081,7 @@ if __name__ == "__main__":
         for agent in ("script", "beat-sheet"):
             out = json.dumps(ex["outputs"][agent])
             chk = step(["check", jid, agent, "--output", out])
-            argv = ["record", jid, agent, "--output", out, "--checks", chk["path"]]
+            argv = ["record", jid, agent, "--output", out]
             if f"critic:{agent}" in ex["outputs"]:
                 argv += ["--critic", json.dumps(ex["outputs"][f"critic:{agent}"])]
             res = step(argv)
@@ -5729,14 +7095,17 @@ if __name__ == "__main__":
         message = res["message"]
         step(["approve", jid, "release", "--by", "cli", "--yes-text", ex["approvals"]["release"]])
         for t in step(["send-plan", jid])["todo"]:
+            step(["sent", jid, "--target", t["target"], "--status", "sending"])
             res = step(["sent", jid, "--target", t["target"], "--status", "handed_off"])
             trail.append({"step": "send", "target": t["target"], "decision": res["decision"]})
+        tmp.cleanup()
         _out({"job": jid, "trail": trail, "release_message": message, "status": res["next"]["status"]})
         return 0
 ```
-- [ ] Step 4: Run it. Expected: 2 OK. Then run `python -m tools.pipeline.cli demo` by hand and read the release
+- [ ] Step 4: Run it. Expected: 3 OK. Then run `python -m tools.pipeline.cli demo` by hand and read the release
   message.
-- [ ] Step 5: Run the full suite. Expected: about 147 tests, all OK (ffmpeg/node/Chrome tests skip when missing).
+- [ ] Step 5: Run the full suite. Expected: the 187 pipeline tests of this plan plus the repo's existing tests, all
+  OK (ffmpeg/node/Chrome tests skip when missing).
 - [ ] Step 6: Commit `"cli demo: zero-account replay of the demo workflow, tested"`.
 
 ### Task 7.3: Neutral public CLAUDE.md
@@ -5796,7 +7165,7 @@ the first reel): `private/pipeline/plan-private.md`.
 
 ---
 
-## Later (deferred, with triggers)
+## Later (deferred, with triggers; short specs, nothing of this is built now)
 - **A/B trial reels** (trigger: the test account reaches 200 followers; IG trial reels need a public professional
   account with 200+). Build it as an `ab-test` workflow with these known fixes (D13):
   - pair each hook with its own caption (versions differ in hook + caption + cover text together);
@@ -5811,26 +7180,46 @@ the first reel): `private/pipeline/plan-private.md`.
   - container status is polled once per minute for at most 5 minutes.
 - **Improve-system workflow** (trigger: 3 real reels logged in `results_log`). `audit -> propose -> build ->
   verify -> log`, fed by `cli health` (low scores, high overrule rate, kept_best, tokens per job). It works only on
-  a branch and opens a PR for the owner; it never merges.
+  a branch and opens a PR for the owner; it never merges. It brings back two cut fields (E24): `must_be_true`
+  (a card lists data facts that must hold after its round, e.g. `verify` needs the tests green) and `rewind_to`
+  (a failed fact sends the job back to a named earlier step, with a test that a rewind never crosses `send`).
+- **Ideas workflow** (trigger: the owner asks for ideas outside the morning brief). `research -> pick`:
+  - `research` (sonnet maker, opus critic) writes `brief` = 5 ideas with source links, using `sos-research`;
+  - `pick` (gate) = the owner picks one -> `topic` + `angle`, then `new daily-reel --from-job`;
+  - `outliers(videos, min_multiple=3.0, min_history=5)`: views / the median of the same channel's other videos,
+    `None` dropped, a channel used only with 5+ real values; `cli outliers FILE`;
+  - first pass 4 calls; the daily reel keeps seeding from the brief (E24).
+- **Repurpose workflow** (trigger: the Posting Hub cannot make a platform's own version). `adapt -> release ->
+  send -> log`: `adapt` (sonnet, no critic) writes one version per platform with `check_adapt` (preflight per
+  platform, and the "Comment X" ask rewritten off Instagram, because comment-to-DM only runs there). Today the
+  Hub owns this (sos-inbox 1b2/1b3), so it is not built (E24).
 - **Facecam public preset** (trigger: a public user asks, or the owner shares a facecam layout that can be made
   generic). The same engine with a camera layer; `cameras: ["faceless", "facecam"]`.
+- **Take cutting** (trigger: the owner asks to keep the best parts of several takes). v1 records one clean
+  continuous take (E18).
 
 ---
 
 ## Self-review checklist (the plan author ran this; builders run it again after each phase)
-- [ ] Every D1-D17 item maps to a task:
+- [ ] Every D1-D17 and E1-E26 item maps to a task:
   - D1: 6.1. D2: 2.2, 6.1. D3: 3.3, 4.1, 4.2, 6.1. D4: 3.3, 4.1, 6.1. D5: 2.2, 3.1, 3.5, 4.1.
-  - D6: 2.1, 4.1. D7: 4.1. D8: 3.5, 4.1. D9: 4.1. D10: 3.4, 4.2, 6.1. D11: 3.2, 4.2, 5.1.
+  - D6: 2.1, 4.1. D7: 4.1. D8: 4.1. D9: 4.1. D10: 3.4, 4.2, 6.1. D11: 3.2, 4.2, 5.1.
   - D12: 1.5, 2.1-2.4. D13: Later. D14: 1.1-1.5, 7.1-7.3. D15: 5.2. D16: Phase 0. D17: 3.3, 3.5, 4.1, 6.1, 0.6.
+  - E1: 2.2. E2: 3.1, 5.2, 2.3. E3: 5.2. E4: 3.2, 4.2, 5.1. E5: 1.3, 3.3, 3.4, 4.2, 6.1. E6: 2.2, 4.1.
+  - E7: 2.4, 4.2. E8: 3.1, 5.2. E9: 0.6, 4.1. E10: 1.4, 3.1, 4.2. E11: 2.2, 3.3, 4.2, 6.1. E12: 2.2, 2.4.
+  - E13: 2.2, 2.4, 6.1. E14: 2.4, 6.1. E15: 3.1, 4.1. E16: 3.1, 4.1, 4.2, 5.2. E17: 5.1. E18: 4.1, Later.
+  - E19: 1.3, plan-private. E20: 3.1, 7.2. E21: 6.1. E22: 1.1. E23: 1.5, 6.1. E24: 1.2, 4.1, Later.
+  - E25: 3.1. E26: 1.3, 1.4, 1.5, 2.4, 3.1, 3.3, 3.4, 3.5, 4.1, 4.2, 5.1, 7.1, plan-private.
 - [ ] Names match across tasks:
   - the CLI commands in 6.1 exist in 2.4 / 4.2 / 7.2;
   - the agent names in workflows exist in `agents.json`;
   - config keys used in code exist in `DEFAULTS` and in `CONFIG.md` (test);
-  - the kit paths used by `checks.py` and the `align` command match Phase 5.
+  - the kit paths used by `checks.py`, `video-prep` and the `align` command match Phase 5;
+  - the probe schema is the same in `probe.md`, `probe.js` and `checks.parse_probe` (test).
 - [ ] No placeholders: every code step is a complete file or a complete insertion; every test is real and was run
-  green by the plan author (147 tests, 1 skipped without ffmpeg).
+  green by the plan author (187 tests; 1 skipped without ffmpeg, 2 more skip without Chrome).
 - [ ] Public-safe: this file passes `tests/test_public_leaks.py` (no account names, ids, private preset names,
-  drive or user paths, keys).
-- [ ] The budget holds: daily-reel's first pass is 6 subagent calls, capped at 8 in code.
-- [ ] Nothing posts before the release yes: `send-plan` refuses, makers have no posting tools, and the ledger
-  makes repeats safe.
+  region or language words of the owner's audience, drive or user paths, keys).
+- [ ] The budget holds: daily-reel's first pass is 6 subagent calls, capped at 8 in code, later steps reserved.
+- [ ] Nothing posts before the release yes: `send-plan` refuses, makers have no posting tools and a guard hook,
+  and the ledger (`sending` + `verify`) makes repeats and crashes safe.
