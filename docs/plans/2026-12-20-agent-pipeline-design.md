@@ -156,3 +156,17 @@ private review file) changed the design as follows. Plan: `docs/plans/2026-12-20
 - E26: minors: subagents can nest (the orchestrator stays in the main session because gates live in chat), sharper
   critic inputs, README plugin lines and glossary, `stt: auto` fallback with a yes, "(if installed)" skill marks,
   the brief's top idea as the default pick.
+
+## v5 (21 Dec, after review round 3)
+Round 3 re-extracted the v4 plan and found 1 blocker, 4 majors and 3 minors. The owner's decisions F1-F8 (full
+text in his private review file) changed the design as follows. Plan: `docs/plans/2026-12-20-agent-pipeline.md` (v5).
+- F1: a preset must be `pipeline_ready` (its kit follows the kit contract in `pipeline/README.md`) or `new` refuses
+  it; `video-prep` uses the preset's own `kit`; the public `select` runs until a private kit is ported.
+- F2: the demo runs on pure defaults and a `demo` post is always one manual reel: no Hub item, no DM.
+- F3: the Hub piece waits for the IG media id and is named `ig-<id>`; `sos-inbox` skips ids the pipeline posted;
+  the posts doc is `approved` only on the composio route, else `handed_off`.
+- F4: the maker guard also blocks `yt-slot`, YouTube plan files and `results.jsonl`.
+- F5: the default daily workflow is `faceless-reel`; a filmed workflow needs a preset with `facecam`.
+- F6: "boxes not measured" comes from the preset's `probe`, not from job data.
+- F7: adding a job's fresh video to the YouTube plan twice changes nothing.
+- F8: a displaced repost already on YouTube gets a reschedule command, run as part of the send.

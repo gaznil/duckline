@@ -1,20 +1,22 @@
 # Agent pipeline: status
 
-**Where we are (20 Dec 2026):** plan v4 is written, after review round 2. The owner's decisions E1-E26 are in
-`private/pipeline/2026-12-20-review-r2.md` (round 1: D1-D17 in `...-review-r1.md`). Nothing is built yet.
-- Design: `docs/plans/2026-12-20-agent-pipeline-design.md` (v3 and v4 sections at the end).
-- Plan (the queue, v4): `docs/plans/2026-12-20-agent-pipeline.md`.
+**Where we are (21 Dec 2026):** plan v5 is written, after review round 3. The owner's decisions F1-F8 are in
+`private/pipeline/2026-12-21-review-r3.md` (earlier rounds: D1-D17 in `...-review-r1.md`, E1-E26 in
+`...-review-r2.md`). Nothing is built yet.
+- Design: `docs/plans/2026-12-20-agent-pipeline-design.md` (v3, v4 and v5 sections at the end).
+- Plan (the queue, v5): `docs/plans/2026-12-20-agent-pipeline.md`.
   - Phases: 0 fact checks, 1 foundation, 2 runner, 3 checks/tools, 4 agents, 5 `sos-select`, 6 orchestrator,
     7 getting started, 8 owner setup. Cut pieces (ideas, repurpose, must_be_true) are short specs in "Later".
-  - All code in the plan was run green by the plan author: 188 tests, 1 skipped without ffmpeg. A clean copy
-    (repo HEAD + every plan code block) runs 249 tests; the 7 not passing are fixed by plan prose steps
-    (Task 1.1 leak scrub, Task 1.5 deepdive skip, plugin.json entries).
+  - All code in the plan was run green by the plan author: 199 tests, 1 skipped without ffmpeg. A clean copy
+    (repo HEAD + every plan code block) runs 260 tests; only the 3 known ones fail, and plan steps fix them
+    (Task 1.1 leak scrub, plugin.json entries, Task 1.5 deepdive skip).
   - First-pass subagent calls: daily-reel 6, faceless-reel 6, from-video 5, make-video 2, script-only 2, demo 3.
-- Owner-only tasks: `private/pipeline/plan-private.md`.
+- Owner-only tasks: `private/pipeline/plan-private.md` (includes porting his own video kit before his looks are
+  used; the first real reel is a `faceless-reel` on the public preset or the ported kit).
 - Source: a reference reel showing a 7-agent workflow. Transcript and frames were made with
   `python -m tools.sos.deepdive` (needs real ffmpeg on PATH; see Gotchas).
 
-**Next:** review round 3 (check of plan v4). Then build from Phase 0. Task 0.1 creates an unpublished IG container
+**Next:** a final check of F1-F8 in plan v5. Then build from Phase 0. Task 0.1 creates an unpublished IG container
 and needs the owner's yes first. Task 1.1 Step 4 moves owner status files out of the public repo and also needs
 his yes.
 
@@ -24,7 +26,8 @@ his yes.
 - First real test runs on a NEW Instagram account (the owner picks the niche and handle).
 - v3 shape (D1-D17):
   - runs locally only;
-  - three gates (script, stills, release); v4 adds E1-E26 (Posting Hub owns YouTube, crash-safe send, guard hook);
+  - three gates (script, stills, release); v4 adds E1-E26 (Posting Hub owns YouTube, crash-safe send, guard hook); v5 adds F1-F8 (pipeline-ready presets,
+    safe demo, no double post);
   - code checks before any critic; at most 8 subagent calls per daily reel;
   - send only after the release yes, with a ledger;
   - the public `sos-select` preset diverges from the owner's private kit.

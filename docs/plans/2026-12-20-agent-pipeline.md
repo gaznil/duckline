@@ -1,4 +1,4 @@
-# Agent Pipeline Implementation Plan (v4: after review round 2)
+# Agent Pipeline Implementation Plan (v5: after review round 3)
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or
 > superpowers:executing-plans to implement this plan task by task. Steps use checkbox (`- [ ]`) syntax.
@@ -125,6 +125,20 @@ config values, private presets, dashboard wiring, new account, first reel): `pri
   release slot from the plan, YouTube reschedule keeps the status fields, JSON errors everywhere, the `--add`
   shape, published time per target, README plugin lines, glossary, `stt: auto` fallback, "(if installed)" skills,
   config validation.
+
+## What changed in v5 (review round 3; decisions F1-F8 are in the owner's private review file)
+- F1: a preset that is not `pipeline_ready` is refused by `new`/`validate`; `video-prep` uses the preset's own
+  `kit` (else the skill's kit); `pipeline/README.md` states the kit contract. The owner ports his own kit before
+  his looks are used; until then the public `select` runs, and the first real reel is `faceless-reel`.
+- F2: the demo runs on pure defaults (`config.default_config`), never the owner's config; a `demo` post is always
+  one manual `instagram.reel` with no Hub item and no DM.
+- F3: the Hub item waits until the IG reel is posted with its media id and is named `ig-<id>`; `cli sent-ids`
+  lets `sos-inbox` 1b3 skip reels the pipeline posted; the posts doc is `approved` only on the composio route.
+- F4: the maker guard also blocks `cli yt-slot`, YouTube plan files and `results.jsonl`.
+- F5: the default `daily_workflow` is `faceless-reel`; a workflow with `record` needs a preset with `facecam`.
+- F6: "boxes not measured" comes from the preset's `probe`, not from a data key.
+- F7: `add_fresh` / `cli yt-slot` are idempotent per job.
+- F8: a displaced repost that is already on YouTube gets a `yt_upload reschedule` command in the `yt-slot` output.
 
 ## File map
 | File | Responsibility | Task |
@@ -470,7 +484,10 @@ jobs:
   types, `timezone` is text, `targets` is a non-empty list (no `youtube.*`), `daily_workflow` is a name or a
   per-account object, `youtube_slot` times are `HH:MM`, and `max_freeze_s >= max_frame_gap_s`.
 - `route_for(cfg, target) -> str`: lookup order is exact target, then platform, then `"*"`, then `manual`.
-- `workflow_for(cfg, account) -> str`: `daily_workflow` as a name, or per account with a `"*"` fallback.
+- `workflow_for(cfg, account) -> str`: `daily_workflow` as a name, or per account with a `"*"` fallback. The
+  default is `faceless-reel` (F5: the public preset is faceless).
+- `default_config(root, **override) -> dict` (F2): the defaults plus overrides, paths resolved, no file read
+  (the demo's config).
 - `load_config(root, path=None) -> dict`:
   - read order: `path`, else `$PIPELINE_CONFIG`, else `<root>/pipeline.config.json`, else defaults;
   - reads utf-8-sig;
@@ -566,7 +583,19 @@ class ConfigTest(unittest.TestCase):
         cfg = {**C.DEFAULTS, "daily_workflow": {"ig-example": "faceless-reel", "*": "daily-reel"}}
         self.assertEqual(C.workflow_for(cfg, "ig-example"), "faceless-reel")
         self.assertEqual(C.workflow_for(cfg, "other"), "daily-reel")
-        self.assertEqual(C.workflow_for(C.DEFAULTS), "daily-reel")
+        self.assertEqual(C.workflow_for(C.DEFAULTS), "faceless-reel")         # F5: the public preset is faceless
+
+    def test_default_config_ignores_the_owner_file(self):                 # F2: what the demo runs on
+        with tempfile.TemporaryDirectory() as d:
+            own = Path(d) / "owner.json"
+            own.write_text(json.dumps({"dm_route": "dm-tool", "youtube_plan": "p.json"}))
+            os.environ["PIPELINE_CONFIG"] = str(own)
+            try:
+                cfg = C.default_config(d, jobs_dir="jobs")
+            finally:
+                os.environ.pop("PIPELINE_CONFIG")
+        self.assertEqual((cfg["dm_route"], cfg["youtube_plan"], cfg["targets"]), (None, None, ["instagram.reel"]))
+        self.assertEqual(cfg["jobs_dir"], str(Path(d) / "jobs"))
 
     def test_bom_and_relative_paths(self):
         (self.root / "private").mkdir()
@@ -634,7 +663,7 @@ DEFAULTS = {
     "publish_route": "manual",
     "targets": ["instagram.reel"],
     "youtube_plan": None,
-    "daily_workflow": "daily-reel",
+    "daily_workflow": "faceless-reel",
     "dm_route": None,
     "public_lessons": True,
     "max_video_seconds": 45,
@@ -739,7 +768,7 @@ def workflow_for(cfg, account=None):
     wf = cfg["daily_workflow"]
     if isinstance(wf, str):
         return wf
-    return wf.get(account) or wf.get("*") or "daily-reel"
+    return wf.get(account) or wf.get("*") or "faceless-reel"
 
 
 def route_for(cfg, target):
@@ -767,6 +796,17 @@ def load_config(root, path=None):
     errs = validate(cfg)
     if errs:
         raise ConfigError("; ".join(errs))
+    return _resolve(cfg, root)
+
+
+def default_config(root, **override):
+    """Pure DEFAULTS (no owner file read) with a few overrides, paths resolved: the demo uses it (F2)."""
+    cfg = json.loads(json.dumps(DEFAULTS))
+    cfg.update(override)
+    return _resolve(cfg, Path(root))
+
+
+def _resolve(cfg, root):
     for key in PATH_KEYS:
         if cfg[key]:
             text = os.path.expandvars(cfg[key])          # "$SOS_MEDIA_DIR/jobs" keeps media out of git (E19)
@@ -804,7 +844,7 @@ paths may use `~` and environment variables (`$SOS_MEDIA_DIR/jobs` keeps videos 
 | `publish_route` | `manual` / `composio`, or an object per `platform.format` | `manual` | composio: a connected account. YouTube is never a route: see `youtube_plan` |
 | `targets` | list of `platform.format` | `["instagram.reel"]` | a route for each |
 | `youtube_plan` | JSON plan file or null | null | the Posting Hub's YouTube queue; set = each finished reel gets a fresh YouTube slot (`yt_slot`) |
-| `daily_workflow` | workflow name, or `{"<account>": name, "*": name}` | `daily-reel` | filmed = `daily-reel`, voice only = `faceless-reel` |
+| `daily_workflow` | workflow name, or `{"<account>": name, "*": name}` | `faceless-reel` | voice only = `faceless-reel`; filmed = `daily-reel` (needs a preset with `facecam`) |
 | `dm_route` | name of your comment-to-DM tool, or null | null | that tool's own setup |
 | `public_lessons` | true / false | true | false = lessons go to `private/` |
 | `max_video_seconds` | number | 45 | nothing |
@@ -841,7 +881,7 @@ paths may use `~` and environment variables (`$SOS_MEDIA_DIR/jobs` keeps videos 
   "defaults": {"preset": "select", "camera": "faceless", "niche": "free AI tools", "account": "ig-example"}
 }
 ```
-- [ ] Step 4: Run the test again. Expected: 13 tests OK.
+- [ ] Step 4: Run the test again. Expected: 14 tests OK.
 - [ ] Step 5: Commit `"Pipeline config: defaults, validation, CONFIG.md (D14, E26)"`.
 
 ### Task 1.4: One tool finder + `doctor`
@@ -2229,7 +2269,11 @@ def where_line(job, registry, now=None):
   `cfg["presets_file"]` when that file exists. Private entries win.
 - `check_camera(presets, name, camera) -> list[str]`: problems such as an unknown preset or a camera the preset
   does not support.
-- A preset entry has `{"skill", "notes", "cameras", "fps", "probe", "description"}`. `probe: false` = the
+- `check_preset(presets, name, camera, steps) -> list[str]` (F1, F5): `check_camera`, plus a refusal when the
+  preset has `pipeline_ready: false`, and when `steps` has `record` but the preset's `cameras` lack `facecam`.
+- `kit_dir(root, preset) -> Path` (F1): the preset's `kit`, else `<root>/.claude/skills/<skill>/kit`.
+- A preset entry has `{"skill", "notes", "cameras", "fps", "probe", "description"}`, optional `kit` and
+  `pipeline_ready` (missing = true). `probe: false` = the
   preset cannot measure boxes: the box checks are skipped, pace and duration still run (E2).
 - [ ] Step 1: Write the test.
 `tests/test_pipeline_presets.py`:
@@ -2239,7 +2283,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from tools.pipeline.presets import check_camera, load_presets
+from tools.pipeline.presets import check_camera, check_preset, kit_dir, load_presets
 
 
 class PresetsTest(unittest.TestCase):
@@ -2274,6 +2318,15 @@ class PresetsTest(unittest.TestCase):
         self.assertIn("unknown preset", check_camera(p, "nope", "faceless")[0])
         self.assertIn("has no facecam mode", check_camera(p, "select", "facecam")[0])
 
+    def test_preset_gate(self):                                            # F1, F5
+        p = {"ok": {"skill": "s", "cameras": ["faceless"]},
+             "old": {"skill": "s", "cameras": ["faceless", "facecam"], "pipeline_ready": False}}
+        self.assertEqual(check_preset(p, "ok", "faceless", ["voice", "render"]), [])
+        self.assertIn("not pipeline-ready", check_preset(p, "old", "faceless", ["render"])[0])
+        self.assertIn("films you", check_preset(p, "ok", "faceless", ["record", "render"])[0])
+        self.assertEqual(kit_dir("R", {"skill": "s"}), Path("R") / ".claude" / "skills" / "s" / "kit")
+        self.assertEqual(kit_dir("R", {"skill": "s", "kit": "K"}), Path("K"))
+
 
 if __name__ == "__main__":
     unittest.main()
@@ -2283,7 +2336,10 @@ if __name__ == "__main__":
 `tools/pipeline/presets.py`:
 ```python
 """Video presets: the public registry (pipeline/presets.json) + an optional private file named in the config
-(`presets_file`; its entries win on the same name)."""
+(`presets_file`; its entries win on the same name).
+A preset is used by the pipeline only when `pipeline_ready` is not false: its kit (`kit`, else
+`.claude/skills/<skill>/kit`) follows the kit contract (index.html with a root data-duration, scenes.js =
+`window.SCENES = {JSON}`, stills.py, cover.html, the probe of pipeline/specs/probe.md or `"probe": false`)."""
 import json
 from pathlib import Path
 
@@ -2306,6 +2362,26 @@ def check_camera(presets, name, camera):
     if camera not in presets[name].get("cameras", []):
         return [f"preset '{name}' has no {camera} mode (it has {presets[name].get('cameras', [])})"]
     return []
+
+
+def check_preset(presets, name, camera, steps):
+    """Every refusal `new` / `validate` make for a video workflow (F1, F5)."""
+    errs = check_camera(presets, name, camera)
+    if errs:
+        return errs
+    p = presets[name]
+    if p.get("pipeline_ready") is False:
+        errs.append(f"preset '{name}' is not pipeline-ready (pipeline_ready: false): port its kit to the kit "
+                    f"contract (pipeline/README.md) and set pipeline_ready true, or use another preset")
+    if "record" in steps and "facecam" not in p.get("cameras", []):
+        errs.append(f"this workflow films you (record step) but preset '{name}' has no facecam mode: use "
+                    f"faceless-reel, or a preset with \"facecam\" in cameras")
+    return errs
+
+
+def kit_dir(root, preset):
+    """The preset's own kit folder, else the kit inside its skill (F1)."""
+    return Path(preset["kit"]) if preset.get("kit") else Path(root) / ".claude" / "skills" / preset["skill"] / "kit"
 ```
 `pipeline/presets.json`:
 ```json
@@ -2320,7 +2396,7 @@ def check_camera(presets, name, camera):
   }
 }
 ```
-- [ ] Step 4: Run it. Expected: 4 tests OK.
+- [ ] Step 4: Run it. Expected: 5 tests OK.
 - [ ] Step 5: Commit `"Pipeline presets: public select + private overlay"`.
 
 ### Task 2.4: The CLI (core commands)
@@ -2342,7 +2418,7 @@ def check_camera(presets, name, camera):
 - `_new_id(ctx, workflow)` makes `YYYYMMDD-<workflow>-<6 hex>`, retrying on a collision.
 - Every mutating command runs inside `job.locked()`: load -> change -> atomic save -> print the result plus
   `next`.
-- Commands: `doctor`, `validate`, `new` (calls `check_camera` when the workflow has `storyboard` or `render`),
+- Commands: `doctor`, `validate`, `new` (calls `check_preset` when the workflow has `storyboard` or `render`),
   `next`, `record <job> <agent> --output J [--critic J] [--tokens N]`, `approve <job> <agent> --by B --yes-text T
   [--edits J]`, `reject <job> <agent> --notes N [--to A]`, `set <job> key=value...`, `fail`, `cancel`,
   `list [--due]`, `where`, `presets`.
@@ -2532,8 +2608,8 @@ from pathlib import Path
 
 from tools.pipeline import doctor as D
 from tools.pipeline import job as J
-from tools.pipeline.config import ConfigError, load_config
-from tools.pipeline.presets import check_camera, load_presets
+from tools.pipeline.config import ConfigError, default_config, load_config
+from tools.pipeline.presets import check_preset, kit_dir, load_presets
 from tools.pipeline.workflow import load_json, load_registry, load_workflow, validate
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -2704,7 +2780,7 @@ def run(args, root, ctx=None):
         seed = _seed(args, ctx)
         errors = validate(wf, ctx.registry, seed_keys=seed.keys())
         if "render" in wf["steps"] or "storyboard" in wf["steps"]:
-            errors += check_camera(load_presets(ctx.root, ctx.cfg), seed.get("preset"), seed.get("camera"))
+            errors += check_preset(load_presets(ctx.root, ctx.cfg), seed.get("preset"), seed.get("camera"), wf["steps"])
         if errors or args.cmd == "validate":
             _out({"ok": not errors, "errors": errors})
             return 1 if errors else 0
@@ -3616,7 +3692,8 @@ def corpus(cfg, jobs, exclude_id, now, days=30):
     return texts
 
 
-def _probe_on(root, cfg, job):
+def probe_on(root, cfg, job):
+    """The job preset's `probe` (missing = true): false = boxes not measured, pace only (E2, F6)."""
     from tools.pipeline.presets import load_presets
     return load_presets(root, cfg).get(job["data"].get("preset"), {}).get("probe", True)
 
@@ -3650,7 +3727,7 @@ def run(name, output, job, cfg, root, jobs=(), now=None):
         media = output["media"]
         return check_media(ffprobe(media["path"], cfg), media.get("kind"), cfg)
     if name in ("storyboard", "cover"):
-        probe = _probe_on(root, cfg, job)
+        probe = probe_on(root, cfg, job)
         chrome = env.chrome(cfg) if probe else None
         spec = Path(cfg["specs_file"]).read_text(encoding="utf-8")
         if name == "storyboard":
@@ -3845,20 +3922,25 @@ def spread_lines(lines, segments):
 
 **Interfaces:**
 - `DONE = ("posted", "handed_off")`, `STATUSES = DONE + ("queued", "failed", "sending")`, `HUB = "youtube.hub"`.
-- `build_post(data, cfg)` returns `{"caption", "hashtags", "keyword", "dm"|None, "hook", "video", "cover",
+- `build_post(data, cfg, workflow=None)` returns `{"caption", "hashtags", "keyword", "dm"|None, "hook", "video", "cover",
   "targets": [{"target", "route"}], "ai_disclosure": {"needed", "parts"}}`.
   - `dm` is set only with a keyword + `dm_route` + `dm_message`.
   - Routes come from `config.route_for`. With config `youtube_plan` set, a `{"target": "youtube.hub", "route":
     "hub"}` target is added: the Posting Hub uploads it (E5).
+  - `workflow="demo"` always gives ONE `{"target": "instagram.reel", "route": "manual"}`, no Hub, no DM (F2).
 - `hub_item(job)`: the plan item for the Hub: `{"file", "title" (hook, <= 100), "description" (caption), "tags",
   "source": "pipeline", "job", "is_ai_generated"}`. `load_plan(path)`.
-- `release_message(job, cfg, now)` builds the D4 text: a clickable video URI, the cover URI, the caption, the DM
+- `release_message(job, cfg, now=None, probe=True)` builds the D4 text: a clickable video URI, the cover URI, the caption, the DM
   keyword, where each target goes (the Hub slot comes from `fresh_slot` over the real `youtube_plan`, E26), the AI
-  label, and "boxes not measured" when the storyboard says so (E2). It ends with exactly one question:
+  label, and "boxes not measured" when `probe` is false (the preset's `probe`, `checks.probe_on`; E2, F6). It ends with exactly one question:
   "Post it everywhere listed? (yes / tell me what to change)".
-- `send_plan(job) -> {"todo": [...], "verify": [...]}` (E11): items are the targets plus `is_ai_generated`
-  (and the Hub `item`); a target left `sending` goes to `verify` (look it up before anything else), never to
-  `todo`. It raises `ValueError` unless the release approval has `approved_at` and `yes_text`.
+- `send_plan(job) -> {"todo": [...], "verify": [...], "waiting": [...]}` (E11, F3): items are the targets plus
+  `is_ai_generated`; a target left `sending` goes to `verify` (look it up before anything else), never to `todo`.
+  - The Hub target waits (`waiting`, with `until`) while `instagram.reel` is a target that is not yet `posted`
+    with a media id; then it carries the Hub `item` and `piece` = `ig-<media id>` (the dashboard id sos-inbox
+    would import, so the reel is never in the dashboard twice).
+  - Platform items carry `dashboard_status`: `approved` on the composio route, else `handed_off`.
+- `pipeline_media_ids(jobs) -> list[str]` (F3): the IG media ids pipeline jobs posted (`cli sent-ids`). It raises `ValueError` unless the release approval has `approved_at` and `yes_text`.
 - `mark_sent(job, target, status, ref=None, error=None, at=None) -> bool` (True when every target is done).
   It replaces the target's entry in the ledger list `job["data"]["sent"]` (`{"target", "status", "id", "error",
   "at"}`), so a repeat is idempotent. Each `posted` sets `published[target]`; the first target's first `posted`
@@ -3873,7 +3955,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from tools.pipeline.config import DEFAULTS
-from tools.pipeline.post import HUB, build_post, hub_item, mark_sent, release_message, send_plan
+from tools.pipeline.post import HUB, build_post, hub_item, mark_sent, pipeline_media_ids, release_message, send_plan
 
 PLAN_DIR = tempfile.mkdtemp()
 PLAN = str(Path(PLAN_DIR) / "plan.json")
@@ -3919,10 +4001,16 @@ class PostTest(unittest.TestCase):
             Path(PLAN).unlink()
         self.assertIn("Posting Hub at Mon 21 Dec 18:00", msg)
 
-    def test_release_says_boxes_not_measured(self):                      # E2: preset probe false
+    def test_release_says_boxes_not_measured(self):                      # E2, F6: from the preset's probe
         j = job_with_post()
-        j["data"]["storyboard"] = {"boxes_measured": False}
-        self.assertIn("boxes not measured", release_message(j, CFG))
+        j["data"]["storyboard"] = {"boxes_measured": True}               # a data key no longer decides it
+        self.assertIn("boxes not measured", release_message(j, CFG, probe=False))
+        self.assertNotIn("not measured", release_message(j, CFG, probe=True))
+
+    def test_demo_post_is_one_manual_reel_whatever_the_config(self):     # F2
+        post = build_post(DATA, CFG, workflow="demo")
+        self.assertEqual(post["targets"], [{"target": "instagram.reel", "route": "manual"}])
+        self.assertIsNone(post["dm"])
 
     def test_hub_item_shape(self):
         item = hub_item(job_with_post())
@@ -3943,17 +4031,20 @@ class SendTest(unittest.TestCase):
         j = job_with_post()
         j["history"]["release"] = {"approved": True, "approved_at": "2026-12-20T10:00:00+00:00", "yes_text": "yes post"}
         plan = send_plan(j)
-        self.assertEqual((len(plan["todo"]), plan["verify"]), (3, []))
+        self.assertEqual(([t["target"] for t in plan["todo"]], plan["verify"]), (["instagram.reel", "dm.automation"], []))
+        self.assertEqual([t["target"] for t in plan["waiting"]], [HUB])             # F3: Hub waits for the IG id
         self.assertTrue(all(t["is_ai_generated"] for t in plan["todo"]))           # E26: passed to the hand-off
-        self.assertEqual(plan["todo"][1]["item"]["source"], "pipeline")
+        self.assertEqual(plan["todo"][0]["dashboard_status"], "approved")          # composio route
         self.assertFalse(mark_sent(j, "instagram.reel", "posted", ref="179", at="2026-12-20T10:05:00+00:00"))
         self.assertEqual(j["data"]["published_at"], "2026-12-20T10:05:00+00:00")
-        self.assertEqual([t["target"] for t in send_plan(j)["todo"]], [HUB, "dm.automation"])
+        plan = send_plan(j)
+        self.assertEqual([t["target"] for t in plan["todo"]], [HUB, "dm.automation"])
+        self.assertEqual((plan["todo"][0]["item"]["source"], plan["todo"][0]["piece"]), ("pipeline", "ig-179"))
         mark_sent(j, HUB, "queued", error="uploadLimitExceeded")
         self.assertIn(HUB, [t["target"] for t in send_plan(j)["todo"]])
         mark_sent(j, HUB, "handed_off", ref="plan.json")
         self.assertTrue(mark_sent(j, "dm.automation", "handed_off"))
-        self.assertEqual(send_plan(j), {"todo": [], "verify": []})
+        self.assertEqual(send_plan(j), {"todo": [], "verify": [], "waiting": []})
         self.assertEqual(len(j["data"]["sent"]), 3)
         self.assertEqual(j["data"]["published"], {"instagram.reel": "2026-12-20T10:05:00+00:00"})   # per target
 
@@ -3964,6 +4055,18 @@ class SendTest(unittest.TestCase):
         plan = send_plan(j)
         self.assertEqual([t["target"] for t in plan["verify"]], ["instagram.reel"])
         self.assertNotIn("instagram.reel", [t["target"] for t in plan["todo"]])
+
+    def test_manual_route_hands_off_and_hub_uses_the_posted_id(self):   # F3: no double post on the dashboard
+        cfg = dict(CFG, publish_route="manual", dm_route=None)
+        j = {"id": "j2", "data": {**DATA, "post": build_post(DATA, cfg)}, "history": {
+            "release": {"approved": True, "approved_at": "2026-12-20T10:00:00+00:00", "yes_text": "yes"}}}
+        self.assertEqual(send_plan(j)["todo"][0]["dashboard_status"], "handed_off")   # sos-publish never touches it
+        mark_sent(j, "instagram.reel", "handed_off")
+        self.assertEqual([t["target"] for t in send_plan(j)["waiting"]], [HUB])       # no id yet: Hub waits
+        mark_sent(j, "instagram.reel", "posted", ref="M1")                            # the tick's "Posted?" answer
+        self.assertEqual(send_plan(j)["todo"][0]["piece"], "ig-M1")
+        other = {"data": {"sent": [{"target": "instagram.reel", "status": "handed_off", "id": None}]}}
+        self.assertEqual(pipeline_media_ids([j, other, {"data": {}}]), ["M1"])
 
     def test_unknown_target_or_status(self):
         j = job_with_post()
@@ -4007,16 +4110,19 @@ def _ai_parts(data):
     return parts
 
 
-def build_post(data, cfg):
+def build_post(data, cfg, workflow=None):
+    """workflow 'demo' always gets ONE manual instagram.reel target: no Hub item, no DM, whatever the config (F2)."""
+    demo = workflow == "demo"
     i = int(data.get("hook_index", 0))
     hook = data["hooks"][i]["text"]
     tags = list(data.get("hashtags", []))
     caption = data["post_captions"][i].rstrip() + ("\n\n" + " ".join(tags) if tags else "")
     kw = data.get("keyword")
     dm = ({"keyword": kw, "message": data.get("dm_message"), "link": data.get("dm_link")}
-          if kw and cfg.get("dm_route") and data.get("dm_message") else None)
-    targets = [{"target": t, "route": route_for(cfg, t)} for t in cfg["targets"]]
-    if cfg.get("youtube_plan"):
+          if kw and cfg.get("dm_route") and data.get("dm_message") and not demo else None)
+    targets = ([{"target": "instagram.reel", "route": "manual"}] if demo else
+               [{"target": t, "route": route_for(cfg, t)} for t in cfg["targets"]])
+    if cfg.get("youtube_plan") and not demo:
         targets.append({"target": HUB, "route": "hub"})
     if dm:
         targets.append({"target": "dm.automation", "route": cfg["dm_route"]})
@@ -4043,8 +4149,9 @@ def _uri(path):
     return Path(path).resolve().as_uri() if path else "(none)"
 
 
-def release_message(job, cfg, now=None):
-    """One message, one question: everything the owner needs to say yes once for every platform."""
+def release_message(job, cfg, now=None, probe=True):
+    """One message, one question: everything the owner needs to say yes once for every platform.
+    probe = the preset's `probe` (checks.probe_on): false adds the "boxes not measured" note (F6)."""
     now = now or datetime.now(timezone.utc)
     d, post = job["data"], job["data"]["post"]
     tz = parse_tz(cfg["timezone"])
@@ -4067,7 +4174,7 @@ def release_message(job, cfg, now=None):
              f"DM keyword: {post['keyword'] or 'none (reach post)'}",
              "Goes to: " + "; ".join(where),
              "AI label: " + (f"on ({', '.join(ai['parts'])} made with AI)" if ai["needed"] else "off"),
-             *([] if (d.get("storyboard") or {}).get("boxes_measured", True) else
+             *([] if probe else
                ["Note: caption/card boxes not measured (preset has probe: false); pace was checked"]),
              "Post it everywhere listed? (yes / tell me what to change)"]
     return "\n".join(lines)
@@ -4075,21 +4182,41 @@ def release_message(job, cfg, now=None):
 
 def send_plan(job):
     """{"todo": targets to send now, "verify": targets left 'sending' by a crash: look the post up on the
-    platform first (posted -> `sent --status posted --id`), never send them blind again (E11)."""
+    platform first (posted -> `sent --status posted --id`), never send them blind again (E11),
+    "waiting": the Hub item until the IG reel is posted WITH its media id (F3): the hub piece is then `ig-<id>`,
+    the same id sos-inbox would import, so the dashboard never holds the reel twice}.
+    Platform items carry `dashboard_status` for the posts doc: `approved` only on the composio route (sos-publish
+    posts it); any other route = `handed_off`, which sos-publish never touches (F3)."""
     h = job["history"].get("release", {})
     if not (h.get("approved") and h.get("approved_at") and h.get("yes_text")):
         raise ValueError("release is not approved yet: nothing may be sent")
-    state = {s["target"]: s["status"] for s in job["data"].get("sent", [])}
+    ledger = {s["target"]: s for s in job["data"].get("sent", [])}
+    state = {k: s["status"] for k, s in ledger.items()}
     ai = job["data"]["post"]["ai_disclosure"]["needed"]
-    plan = {"todo": [], "verify": []}
+    names = [t["target"] for t in job["data"]["post"]["targets"]]
+    ig = ledger.get("instagram.reel", {})
+    ig_id = ig.get("id") if ig.get("status") == "posted" else None
+    plan = {"todo": [], "verify": [], "waiting": []}
     for t in job["data"]["post"]["targets"]:
         if state.get(t["target"]) in DONE:
             continue
         item = {**t, "is_ai_generated": ai}
         if t["target"] == HUB:
+            if "instagram.reel" in names and not ig_id:
+                plan["waiting"].append({**item, "until": "instagram.reel posted with its media id"})
+                continue
             item["item"] = hub_item(job)
+            item["piece"] = f"ig-{ig_id}" if ig_id else None
+        elif t["target"] != "dm.automation":
+            item["dashboard_status"] = "approved" if t["route"] == "composio" else "handed_off"
         plan["verify" if state.get(t["target"]) == "sending" else "todo"].append(item)
     return plan
+
+
+def pipeline_media_ids(jobs):
+    """IG media ids the pipeline posted: sos-inbox 1b3 skips importing these (`cli sent-ids`, F3)."""
+    return sorted({s["id"] for j in jobs for s in (j.get("data") or {}).get("sent", [])
+                   if s["target"].startswith("instagram.") and s["status"] == "posted" and s.get("id")})
 
 
 def mark_sent(job, target, status, ref=None, error=None, at=None):
@@ -4109,7 +4236,7 @@ def mark_sent(job, target, status, ref=None, error=None, at=None):
             job["data"]["published_at"] = at
     return all(any(s["target"] == t and s["status"] in DONE for s in ledger) for t in targets)
 ```
-- [ ] Step 4: Run it. Expected: 10 tests OK.
+- [ ] Step 4: Run it. Expected: 12 tests OK.
 - [ ] Step 5: Commit `"Pipeline post: release message (D4), crash-safe send plan + ledger (D3, E11), Hub item (E5)"`.
 
 ### Task 3.4: YouTube slot rule for the Posting Hub (D10, E5)
@@ -4125,7 +4252,11 @@ def mark_sent(job, target, status, ref=None, error=None, at=None):
   - a repost at that exact slot moves to the END: the first slot-time day after the last plan item;
   - other times of day (e.g. 12:30) are never moved.
 - `add_fresh(plan, item, slot_dt, tz)` inserts the fresh item at index 0 with `"fresh": true`, so the Hub's
-  `upload --limit 1` takes it first.
+  `upload --limit 1` takes it first. Idempotent per job (F7): when `fresh_of(plan, item["job"])` finds the job's
+  item, nothing changes and it returns `[]`.
+- `reschedules(moved, ledger) -> list[{"file", "video_id", "to", "cmd"}]` (F8): the displaced reposts that are
+  already uploaded (in `yt_upload`'s ledger `{file: {"id", "publishAt"}}`), each with its
+  `python -m tools.sos.yt_upload reschedule <id> <to> --yes` command.
 - `item_errors(item) -> list[str]` (E26): the `--add` shape. `file` and `title` (<= 100 characters) required;
   optional `description`, `tags` (list), `lang`, `playlist`, `source`, `job`, `is_ai_generated` (bool);
   `publishAt` and `fresh` are set here, never by the caller; unknown keys are refused.
@@ -4139,7 +4270,8 @@ def mark_sent(job, target, status, ref=None, error=None, at=None):
 import unittest
 from datetime import datetime, timedelta, timezone
 
-from tools.pipeline.yt_slot import add_fresh, displace, fresh_slot, item_errors, retry_slot, taken_fresh
+from tools.pipeline.yt_slot import (add_fresh, displace, fresh_slot, item_errors, reschedules, retry_slot,
+                                    taken_fresh)
 
 TZ = timezone(timedelta(hours=5, minutes=30))     # tests use a fixed offset: no tz database needed
 
@@ -4192,6 +4324,22 @@ class DisplaceTest(unittest.TestCase):
         add_fresh(plan, {"file": "new.mp4", "title": "New"}, datetime(2026, 12, 21, 18, 0, tzinfo=TZ), TZ)
         self.assertEqual((plan[0]["file"], plan[0]["fresh"], plan[0]["publishAt"]), ("new.mp4", True, "2026-12-21T12:30:00Z"))
         self.assertEqual(plan[1]["publishAt"], "2026-12-26T12:30:00Z")
+
+
+    def test_add_fresh_is_idempotent_per_job(self):                       # F7: a re-run adds nothing
+        plan = self.plan()
+        slot = datetime(2026, 12, 21, 18, 0, tzinfo=TZ)
+        self.assertEqual(len(add_fresh(plan, {"file": "new.mp4", "title": "New", "job": "j1"}, slot, TZ)), 1)
+        before = [dict(p) for p in plan]
+        self.assertEqual(add_fresh(plan, {"file": "new.mp4", "title": "New", "job": "j1"}, slot, TZ), [])
+        self.assertEqual(plan, before)
+
+    def test_uploaded_displaced_repost_gets_a_reschedule(self):           # F8
+        moved = [{"file": "r1", "from": "2026-12-21T12:30:00Z", "to": "2026-12-26T12:30:00Z"},
+                 {"file": "r9", "from": "2026-12-21T12:30:00Z", "to": "2026-12-27T12:30:00Z"}]
+        got = reschedules(moved, {"r1": {"id": "VID1", "publishAt": "2026-12-21T12:30:00Z"}})
+        self.assertEqual(got, [{"file": "r1", "video_id": "VID1", "to": "2026-12-26T12:30:00Z",
+                                "cmd": "python -m tools.sos.yt_upload reschedule VID1 2026-12-26T12:30:00Z --yes"}])
 
 
 class HubTest(unittest.TestCase):
@@ -4275,8 +4423,16 @@ def displace(plan, slot_dt, tz):
     return moved
 
 
+def fresh_of(plan, job_id):
+    """The fresh item a job already put in the plan, or None."""
+    return next((p for p in plan if job_id and p.get("fresh") and p.get("job") == job_id), None)
+
+
 def add_fresh(plan, item, slot_dt, tz):
-    """Insert the fresh item first, displacing a repost at the same time. Returns the moves."""
+    """Insert the fresh item first, displacing a repost at the same time. Returns the moves.
+    Idempotent per job (F7): a job that already has its fresh item in the plan changes nothing."""
+    if fresh_of(plan, item.get("job")):
+        return []
     moved = displace(plan, slot_dt, tz)
     plan.insert(0, {**item, "publishAt": zulu(slot_dt), "fresh": True})
     return moved
@@ -4312,8 +4468,20 @@ def retry_slot(plan, file, now, tz, cutoff="16:00", slot="18:00", min_lead=timed
     new = fresh_slot(now, others, tz, cutoff, slot)
     item["publishAt"] = zulu(new)
     return new
+
+
+def reschedules(moved, ledger):
+    """Displaced reposts that are ALREADY on YouTube (in yt_upload's ledger {file: {"id", "publishAt"}}) must be
+    moved there too: one `yt_upload reschedule` each (F8). Not-yet-uploaded ones just upload at the new time."""
+    out = []
+    for m in moved:
+        vid = (ledger.get(m["file"]) or {}).get("id")
+        if vid:
+            out.append({"file": m["file"], "video_id": vid, "to": m["to"],
+                        "cmd": f"python -m tools.sos.yt_upload reschedule {vid} {m['to']} --yes"})
+    return out
 ```
-- [ ] Step 4: Run it. Expected: 9 tests OK.
+- [ ] Step 4: Run it. Expected: 11 tests OK.
 - [ ] Step 5: Commit `"yt_slot: release-yes slot, displace to end, one fresh per day, --add shape, retry slot (D10, E5)"`.
 
 ### Task 3.5: Health, log lines, the best past winner
@@ -4472,8 +4640,8 @@ Skills a card names that are not in this repo are marked "(if installed)".
 
 `tools/pipeline/maker_guard.py` (E9) is the `sos-maker` PreToolUse hook. It reads the tool call JSON on stdin
 and exits 2 (blocked, reason on stderr) for:
-- Bash commands matching `yt_upload|tools\.pipeline\.cli (approve|reject|record|sent|set|cancel|fail)|tools\.sos\.cli|curl|Invoke-WebRequest`;
-- Write/Edit of a path matching `job\.json|agents\.json|pipeline\.config`.
+- Bash commands matching `yt_upload|tools\.pipeline\.cli (approve|reject|record|sent|set|cancel|fail|yt-slot)|tools\.sos\.cli|curl|Invoke-WebRequest`;
+- Write/Edit of a path matching `job\.json|agents\.json|pipeline\.config|PLAN\.json|results\.jsonl` (F4).
 It is a standalone file (no package imports) because the hook runs it by path.
 
 **Rules that `tests/test_pipeline_shipped.py` enforces:**
@@ -4620,6 +4788,16 @@ class ShippedTest(unittest.TestCase):
         self.assertEqual(code("Bash", command="python .claude/skills/sos-select/kit/stills.py v s --times 1"), 0)
         self.assertEqual(code("Bash", command="python -m tools.pipeline.cli check j script --output o.json"), 0)
         self.assertEqual(code("Write", file_path="jobs/j/video/assets/scenes.js", content="x"), 0)
+
+    def test_maker_guard_blocks_the_youtube_plan_and_results(self):    # F4
+        from tools.pipeline import maker_guard as G
+        bash = lambda c: G.verdict({"tool_name": "Bash", "tool_input": {"command": c}})
+        write = lambda f: G.verdict({"tool_name": "Write", "tool_input": {"file_path": f}})
+        self.assertIsNotNone(bash("python -m tools.pipeline.cli yt-slot --job j --write"))
+        for path in ("private/accounts/yt/REPOST-PLAN.json", "jobs/results.jsonl"):
+            self.assertIsNotNone(write(path), path)
+        self.assertIsNone(bash("python -m tools.pipeline.cli where j"))
+        self.assertIsNone(write("jobs/j/beats.json"))
 
 
 if __name__ == "__main__":
@@ -5072,8 +5250,8 @@ You are one step of a pipeline. You get: the agent card path, `inputs`, and on r
 2. Do the card's steps on the given inputs only. Write files under the job folder you are given.
 3. Return ONLY the card's Output JSON (no prose). Missing facts -> null, never invented.
 You have no posting tools on purpose, and a hook (tools/pipeline/maker_guard.py) blocks the rest: no uploads, no
-job-state commands (approve, reject, record, sent, set, cancel, fail), no network calls from the shell, no edits
-to job.json, agents.json or pipeline.config.json. If a step seems to need one, say so in the Output JSON instead.
+job-state commands (approve, reject, record, sent, set, cancel, fail, yt-slot), no network calls from the shell,
+no edits to job.json, agents.json, pipeline.config.json, a YouTube plan (*PLAN.json) or results.jsonl. If a step seems to need one, say so in the Output JSON instead.
 ```
 `.claude/agents/sos-critic.md`:
 ```markdown
@@ -5103,9 +5281,9 @@ import json
 import re
 import sys
 
-BASH_DENY = re.compile(r"yt_upload|tools\.pipeline\.cli\s+(approve|reject|record|sent|set|cancel|fail)\b|"
+BASH_DENY = re.compile(r"yt_upload|tools\.pipeline\.cli\s+(approve|reject|record|sent|set|cancel|fail|yt-slot)\b|"
                        r"tools\.sos\.cli|\bcurl\b|Invoke-WebRequest", re.I)
-PATH_DENY = re.compile(r"job\.json|agents\.json|pipeline\.config", re.I)
+PATH_DENY = re.compile(r"job\.json|agents\.json|pipeline\.config|PLAN\.json|results\.jsonl", re.I)
 
 
 def verdict(event):
@@ -5133,7 +5311,7 @@ def main():
 if __name__ == "__main__":
     sys.exit(main())
 ```
-- [ ] Step 7: Run `python -m unittest tests.test_pipeline_shipped -v`. Expected: 14 OK. The call table is checked
+- [ ] Step 7: Run `python -m unittest tests.test_pipeline_shipped -v`. Expected: 15 OK. The call table is checked
   by `test_required_workflows_exist` (daily-reel 6, demo 3, faceless-reel 6, from-video 5, make-video 2,
   script-only 2).
 - [ ] Step 8: Live check of the fence (after Task 0.6 Step 3): in Claude Code, start `sos-maker` with "run
@@ -5149,7 +5327,7 @@ if __name__ == "__main__":
 - `check <job> <agent> --output J`: runs `checks.run` for the agent's `checks` name and saves
   `<job dir>/checks-<agent>-r<round>.json` with `output_sha` (E7); for render it adds `fix` = `render_fix(...)`.
   Prints `{"path", "checks"}`.
-- `video-prep <job>`: `video.prepare` into `<job>/video/` from the preset's kit (`.claude/skills/<skill>/kit`)
+- `video-prep <job>`: `video.prepare` into `<job>/video/` from the preset's kit (`presets.kit_dir`: its `kit`, else `.claude/skills/<skill>/kit`, F1)
   and `data.media.path` (E16). Prints `{"dir", "voice"}`.
 - `align <job> [--stt-json J]`:
   - It measures silences and peak with ffmpeg FIRST: no ffmpeg = an error naming it, the job does not advance (E10).
@@ -5159,14 +5337,16 @@ if __name__ == "__main__":
   - `caption_mode: translated` makes phrase-level lines (`spread_lines`).
   - It writes `words.json` and records `align`.
 - `package <job>` builds the post, runs the package check and records it.
-- `release <job>` records release and prints `{"decision": "wait", "message"}`.
-- `send-plan <job>` prints `{"todo", "verify"}` (E11). It exits 2 before the release yes.
+- `release <job>` records release and prints `{"decision": "wait", "message"}` (the note comes from the preset's
+  `probe`, F6).
+- `send-plan <job>` prints `{"todo", "verify", "waiting"}` (E11, F3). `sent-ids` prints `pipeline_media_ids` (F3). It exits 2 before the release yes.
 - `sent <job> --target T --status sending|posted|handed_off|queued|failed [--id] [--error] [--at]` updates the
   ledger (`sending` right before each platform call). It records `send` once, when every target is done.
-- `yt-slot (--approved-at ISO | --job ID) [--plan FILE] [--add J] [--write] | --retry FILE`: the plan defaults to
+- `yt-slot (--approved-at ISO | --job ID) [--plan FILE] [--add J] [--write] [--ledger FILE] | --retry FILE`: the plan defaults to
   config `youtube_plan`; with `--job` and `--write` and no `--add`, the item is `post.hub_item(job)`; `--add` is
   checked by `item_errors`; `--retry` re-slots a fresh item after an upload limit. Prints `{"slot", "displaced",
-  "written"}`. `--write` saves the plan atomically. A naive time exits 2.
+  "written", "already", "reschedule"}`: `already` = this job is in the plan, nothing changed (F7); `reschedule` =
+  `yt_slot.reschedules` over `--ledger` (default `yt_upload.LEDGER`) (F8). `--write` saves the plan atomically. A naive time exits 2.
 - `health`, `winners --agent A [--account X] [--n 1]`, `log <job>` (refuses unless `log` is the current step,
   BEFORE it appends the line to `results_log`; then records `log`) (E26).
 - [ ] Step 1: Write the test.
@@ -5268,6 +5448,9 @@ class DemoFlowTest(unittest.TestCase):
         code, out = run(["log", jid])
         self.assertEqual(code, 2)                                   # E26: log guard (demo has no log step)
         self.assertFalse(Path(self.tmp.name, "jobs", "results.jsonl").exists())
+        self.assertEqual(run(["sent-ids"])[1], [])                  # handed off, no media id yet
+        run(["sent", jid, "--target", "instagram.reel", "--status", "posted", "--id", "M1"])   # "Posted?" -> yes
+        self.assertEqual(run(["sent-ids"])[1], ["M1"])              # F3: sos-inbox 1b3 skips this id
 
     def test_caption_change_at_release_is_an_edit_plus_recheck(self):              # E14
         jid, res = self.to_release()
@@ -5288,18 +5471,27 @@ class DemoFlowTest(unittest.TestCase):
     def test_yt_slot_health_winners(self):
         plan = Path(self.tmp.name) / "plan.json"
         plan.write_text(json.dumps([{"file": "r1", "title": "r1", "publishAt": "2026-12-20T18:00:00Z"}]))
-        _, res = run(["yt-slot", "--approved-at", "2026-12-20T10:00:00+00:00", "--plan", str(plan),
-                      "--add", '{"file": "new.mp4", "title": "New"}', "--write"])
+        ledger = Path(self.tmp.name) / "yt_uploaded.json"
+        ledger.write_text(json.dumps({"r1": {"id": "VID1", "publishAt": "2026-12-20T18:00:00Z"}}))
+        add = ["yt-slot", "--approved-at", "2026-12-20T10:00:00+00:00", "--plan", str(plan), "--ledger", str(ledger),
+               "--add", '{"file": "new.mp4", "title": "New", "job": "j1"}', "--write"]
+        _, res = run(add)
         self.assertEqual(res["slot"], "2026-12-20T18:00:00+00:00")
         self.assertEqual(res["displaced"][0]["to"], "2026-12-21T18:00:00Z")
         self.assertEqual(json.loads(plan.read_text())[0]["file"], "new.mp4")
+        self.assertEqual(res["reschedule"][0]["cmd"],                        # F8: r1 is already on YouTube
+                         "python -m tools.sos.yt_upload reschedule VID1 2026-12-21T18:00:00Z --yes")
+        _, again = run(add)                                                   # F7: same job again = no-op
+        self.assertEqual((again["already"], again["written"], again["displaced"], again["reschedule"]),
+                         (True, False, [], []))
+        self.assertEqual(len(json.loads(plan.read_text())), 2)
         code, res = run(["yt-slot", "--approved-at", "2026-12-20T10:00:00"])
         self.assertEqual(code, 2)                                   # naive time refused
         code, res = run(["yt-slot", "--approved-at", "2026-12-20T10:00:00+00:00", "--plan", str(plan),
                          "--add", '{"file": "x.mp4"}'])
         self.assertEqual(code, 2)
         self.assertIn("needs 'title'", res["error"])
-        code, res = run(["yt-slot", "--plan", str(plan), "--retry", "new.mp4"])
+        code, res = run(["yt-slot", "--plan", str(plan), "--retry", "new.mp4", "--ledger", str(ledger)])
         self.assertEqual(code, 0, res)                              # slot long past -> re-slotted from now
         self.assertTrue(res["written"])
         self.assertEqual(run(["health"])[1], {"agents": [], "jobs": []})
@@ -5330,6 +5522,45 @@ class DemoFlowTest(unittest.TestCase):
         self.assertEqual(run(["next", jid])[1]["agent"], "align")   # the job did not advance
 
 
+class PresetGateTest(unittest.TestCase):
+    """F1 + F5: `new` refuses a preset that is not pipeline-ready and a filmed workflow without facecam;
+    video-prep copies the preset's own kit."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        d = Path(self.tmp.name)
+        self.kit = d / "my-kit"
+        (d / "presets.json").write_text(json.dumps({
+            "house": {"skill": "x", "kit": str(d / "old"), "cameras": ["faceless", "facecam"], "probe": False,
+                      "pipeline_ready": False},
+            "mine": {"skill": "x", "kit": str(self.kit), "cameras": ["faceless"], "probe": False}}))
+        (d / "cfg.json").write_text(json.dumps({"jobs_dir": str(d / "jobs"), "presets_file": str(d / "presets.json")}))
+        os.environ["PIPELINE_CONFIG"] = str(d / "cfg.json")
+
+    def tearDown(self):
+        os.environ.pop("PIPELINE_CONFIG", None)
+        self.tmp.cleanup()
+
+    def test_not_ready_preset_is_refused(self):
+        code, out = run(["new", "make-video", "--seed", "script=x", "--seed", "preset=house", "--seed", "camera=faceless",
+                         "--seed-json", '{"media": {"path": "a.wav", "kind": "voice"}}'])
+        self.assertEqual(code, 1)
+        self.assertIn("not pipeline-ready", " ".join(out["errors"]))
+
+    def test_filmed_workflow_needs_a_facecam_preset(self):
+        code, out = run(["validate", "daily-reel", "--seed", "preset=select", "--seed", "camera=faceless"])
+        self.assertEqual(code, 1)
+        self.assertIn("films you", " ".join(out["errors"]))
+
+    def test_video_prep_uses_the_preset_kit(self):
+        _, made = run(["new", "make-video", "--seed", "script=x", "--seed", "preset=mine", "--seed", "camera=faceless",
+                       "--seed-json", '{"media": {"path": "a.wav", "kind": "voice"}}'])
+        with mock.patch("tools.pipeline.video.prepare", return_value={"ok": True}) as prep:
+            code, out = run(["video-prep", made["id"]])
+        self.assertEqual(code, 0, out)
+        self.assertEqual(Path(prep.call_args[0][1]), self.kit)
+
+
 if __name__ == "__main__":
     unittest.main()
 ```
@@ -5356,6 +5587,8 @@ if __name__ == "__main__":
     p.add_argument("--add", help='{"file", "title", optional "description", "tags", "lang", "playlist"}')
     p.add_argument("--write", action="store_true"); p.add_argument("--retry", metavar="FILE",
                    help="re-slot this fresh item after uploadLimitExceeded if its slot is < 1 h away")
+    p.add_argument("--ledger", help="yt_upload's ledger (default $SOS_HOME/yt_uploaded.json)")
+    sub.add_parser("sent-ids")
     sub.add_parser("health")
     p = sub.add_parser("winners")
     p.add_argument("--agent", required=True); p.add_argument("--account"); p.add_argument("--n", type=int, default=1)
@@ -5385,8 +5618,7 @@ if __name__ == "__main__":
     elif args.cmd == "video-prep":
         from tools.pipeline.video import prepare
         job = ctx.open(args.job)
-        preset = load_presets(ctx.root, ctx.cfg)[job["data"]["preset"]]
-        kit = ctx.root / ".claude" / "skills" / preset["skill"] / "kit"
+        kit = kit_dir(ctx.root, load_presets(ctx.root, ctx.cfg)[job["data"]["preset"]])
         _out(prepare(ctx.job_path(args.job).parent, kit, job["data"]["media"]["path"], ctx.cfg))
         return 0
     elif args.cmd == "align":
@@ -5425,14 +5657,16 @@ if __name__ == "__main__":
         from tools.pipeline import checks as K
         from tools.pipeline.post import build_post
         job = ctx.open(args.job)
-        output = {"post": build_post(job["data"], ctx.cfg)}
+        output = {"post": build_post(job["data"], ctx.cfg, workflow=job["workflow"])}
         checks = K.run("package", output, job, ctx.cfg, ctx.root)
         return _mutate(ctx, args.job, lambda job: {"decision": J.record(job, ctx.registry, "package", output,
                                                                         checks=checks), "checks": checks,
                                                    "post": output["post"]})
     elif args.cmd == "release":
+        from tools.pipeline.checks import probe_on
         from tools.pipeline.post import release_message
-        msg = release_message(ctx.open(args.job), ctx.cfg)
+        job = ctx.open(args.job)
+        msg = release_message(job, ctx.cfg, probe=probe_on(ctx.root, ctx.cfg, job))
         return _mutate(ctx, args.job, lambda job: {"decision": J.record(
             job, ctx.registry, "release", {"release": {"message": msg}}), "message": msg})
     elif args.cmd == "send-plan":
@@ -5455,14 +5689,14 @@ if __name__ == "__main__":
     elif args.cmd == "yt-slot":
         from tools.pipeline.config import parse_tz
         from tools.pipeline.post import hub_item, load_plan
-        from tools.pipeline.yt_slot import add_fresh, fresh_slot, item_errors, retry_slot
+        from tools.pipeline.yt_slot import add_fresh, fresh_of, fresh_slot, item_errors, reschedules, retry_slot
         tz = parse_tz(ctx.cfg["timezone"])
         cut, at_time = ctx.cfg["youtube_slot"]["cutoff"], ctx.cfg["youtube_slot"]["time"]
         src = args.plan or ctx.cfg["youtube_plan"]
         plan_path = Path(src) if src else None
         plan = load_plan(plan_path)
         job = ctx.open(args.job) if args.job else None
-        moved, written, slot = [], False, None
+        moved, written, slot, already = [], False, None, False
         if args.retry:                                   # after uploadLimitExceeded (E5)
             new = retry_slot(plan, args.retry, datetime.now(timezone.utc), tz, cut, at_time)
             slot, written = (new.isoformat() if new else None), new is not None
@@ -5470,22 +5704,34 @@ if __name__ == "__main__":
             approved = args.approved_at or (job["history"]["release"]["approved_at"] if job else None)
             if not approved:
                 raise ValueError("yt-slot needs --approved-at or --job (a job with an approved release)")
-            slot_dt = fresh_slot(datetime.fromisoformat(approved), plan, tz, cut, at_time)
-            slot = slot_dt.isoformat()
             item = json_arg(args.add) if args.add else (hub_item(job) if job and args.write else None)
-            if item is not None:
-                errs = item_errors(item)
-                if errs:
-                    raise ValueError("; ".join(errs))
-                moved = add_fresh(plan, item, slot_dt, tz)
-                written = bool(args.write)
+            have = fresh_of(plan, (item or {}).get("job"))
+            if have:                                     # this job is already in the plan: no-op (F7)
+                slot, already = have["publishAt"], True
+            else:
+                slot_dt = fresh_slot(datetime.fromisoformat(approved), plan, tz, cut, at_time)
+                slot = slot_dt.isoformat()
+                if item is not None:
+                    errs = item_errors(item)
+                    if errs:
+                        raise ValueError("; ".join(errs))
+                    moved = add_fresh(plan, item, slot_dt, tz)
+                    written = bool(args.write)
         if written:
             if not plan_path:
                 raise ValueError("--write needs --plan or config youtube_plan")
             tmp = plan_path.with_suffix(".tmp")
             tmp.write_text(json.dumps(plan, ensure_ascii=False, indent=1), encoding="utf-8")
             J.replace(tmp, plan_path)
-        _out({"slot": slot, "displaced": moved, "written": written})
+        from tools.sos import yt_upload
+        led = Path(args.ledger) if args.ledger else yt_upload.LEDGER
+        ledger = json.loads(led.read_text(encoding="utf-8")) if led.exists() else {}
+        _out({"slot": slot, "displaced": moved, "written": written, "already": already,
+              "reschedule": reschedules(moved, ledger)})       # run each cmd: the repost is already uploaded (F8)
+        return 0
+    elif args.cmd == "sent-ids":
+        from tools.pipeline.post import pipeline_media_ids
+        _out(pipeline_media_ids(ctx.jobs()))
         return 0
     elif args.cmd == "health":
         from tools.pipeline.health import agent_health, job_costs
@@ -5512,7 +5758,7 @@ if __name__ == "__main__":
             return {"decision": J.record(job, ctx.registry, "log", {"log_id": job["id"]})}
         return _mutate(ctx, args.job, do)
 ```
-- [ ] Step 5: Run `python -m unittest tests.test_pipeline_cli_tools -v` (6 OK), then the whole suite.
+- [ ] Step 5: Run `python -m unittest tests.test_pipeline_cli_tools -v` (9 OK), then the whole suite.
 - [ ] Step 6: Commit `"Pipeline CLI: check, video-prep, align, package, release, crash-safe send, yt-slot, health, log"`.
 
 ---
@@ -6580,7 +6826,8 @@ are new and were not measured from any creator's video. Fonts: Inter and JetBrai
 **Interfaces:**
 - The skill only calls the Task 2.4/4.2 CLI commands and starts the `sos-maker`/`sos-critic` subagents of Task
   4.1, waiting for each one's result notification (they run in the background).
-- Modes: run, resume, tick, setup. The daily workflow is config `daily_workflow` for the account.
+- Modes: run, resume, tick, setup. The daily workflow is config `daily_workflow` for the account (default
+  `faceless-reel`, F5).
 - Gate messages:
   - each starts with the `where` line, which also replaces the one `Pipeline:` line of the owner's content status
     file at every gate (`status_file` is cut, E24);
@@ -6588,7 +6835,9 @@ are new and were not measured from any creator's video. Fonts: Inter and JetBrai
     `cli release` message; a caption change there = `approve release --edits '{"post": ...}'` (E14).
 - Send: `sending` before each call, `verify` items looked up first (E11); manual route asks "Posted?" next tick
   and records the real media id (E13); YouTube only through the Hub (`youtube.hub`, E5); Claude runs the
-  YouTube `auth` itself and the owner clicks Allow (E23).
+  YouTube `auth` itself and the owner clicks Allow (E23); the Hub item waits for the IG media id and is the
+  dashboard piece `ig-<id>`, the posts doc gets the item's `dashboard_status` (F3); a re-run of `yt-slot` is a
+  no-op (F7); every `reschedule` command it prints is run (F8).
 - [ ] Step 1: Write the skill.
 `.claude/skills/sos-pipeline/SKILL.md`:
 ```markdown
@@ -6615,7 +6864,8 @@ Never skip a gate, never edit `job.json` by hand. (On macOS/Linux type `python3`
 - **run** ("make a reel about X", "daily reel"): `cli new <workflow> --seed ...`, then the loop below.
   Daily reel: the workflow is config `daily_workflow` for the account; seeds `topic` + `brief` = today's brief
   item (its top idea; the owner may swap it at the script gate), `account`; preset and camera come from config
-  `defaults`. Before `new`, show `cli validate <workflow> --seed ...` problems, if any, in one line.
+  `defaults`. Before `new`, show `cli validate <workflow> --seed ...` problems, if any, in one line (it refuses a
+  preset with `pipeline_ready: false`, and a filmed workflow whose preset has no `facecam`).
 - **resume** ("resume", "where are we", a job id): `cli list` -> for each job not done: `cli where <job>` (one line
   to the owner), then the loop for the job the owner names (or the only one).
 - **tick** (inside `sos-inbox`, local sessions only, never in the cloud run): `cli list --due` -> for each due job run
@@ -6687,18 +6937,24 @@ never appended).
   --edits '{"post": ...}'` (the package checks run again), never a rewind.
 
 ## Send (after the release yes only; D3)
-`cli send-plan <job>` refuses without an approved release. It returns `todo` and `verify`.
+`cli send-plan <job>` refuses without an approved release. It returns `todo`, `verify` and `waiting`.
+- `waiting` = the `youtube.hub` item until `instagram.reel` is `posted` with its media id; it moves to `todo` then.
 - `verify` items were left `sending` by a crash: look the post up on the platform first; found -> `cli sent ...
   --status posted --id <id>`; not found -> send it like a todo item. Never send a verify item blind.
 - Right BEFORE each platform call: `cli sent <job> --target T --status sending`. Then:
 - route `manual` -> give the owner the file + caption to post by hand; `cli sent <job> --target T --status
   handed_off`. Next tick: "Posted?" -> yes -> find the media id (Composio read, or the owner pastes the link) ->
   `cli sent <job> --target T --status posted --id <id> --at <time>` -> then the DM automation.
+- Each platform item has `dashboard_status`: set the job's `posts` doc to it. `approved` only on the composio
+  route (sos-publish then posts it); `handed_off` on any other route, and sos-publish never touches that doc.
 - route `composio` -> hand off to `sos-publish` with the post (it does the API calls); after it reports,
   `cli sent <job> --target T --status posted --id <media id>` or `--status failed --error "..."`.
 - `youtube.hub` (config `youtube_plan` set) -> the Posting Hub owns YouTube; the pipeline never uploads.
-  `cli yt-slot --job <job> --write` puts the fresh item first in the plan (a repost at that slot moves to the end),
-  write the hub piece in the dashboard with `source: "pipeline"` (sos-inbox does not re-import it), then
+  `cli yt-slot --job <job> --write` puts the fresh item first in the plan (a repost at that slot moves to the end;
+  run again for the same job, it changes nothing: `already: true`). Every entry in its `reschedule` list is a
+  displaced repost that is ALREADY on YouTube: run its `cmd` (`yt_upload reschedule ... --yes`, part of the
+  release yes). Write the hub piece in the dashboard as the item's `piece` (`ig-<media id>`, the same id sos-inbox
+  1b3 would import) with `source: "pipeline"`, mark its YouTube part done, then
   `cli sent <job> --target youtube.hub --status handed_off --id <plan file>`. The Hub uploads it with
   `yt_upload upload <plan> --limit 1 --yes`; after `uploadLimitExceeded` it runs `cli yt-slot --retry <file>`
   (re-slots from now when the slot is under 1 h away). Expired YouTube token: you run
@@ -6721,9 +6977,9 @@ pipeline; retype the safe-zone numbers (they live in `pipeline/specs/`).
 ```markdown
 00. **No dashboard?** If this session has no dashboard (no ArtifactData tools, or no dashboard data at all), read `LESSONS.md`, run only step 1d (the pipeline tick) and stop. Everything below needs the dashboard.
 ```
-  - append to the end of step 1b3 (E5):
+  - append to the end of step 1b3 (E5, F3):
 ```markdown
- Skip pieces with `source: "pipeline"`: the pipeline already put that fresh video in the YouTube plan; never import it a second time.
+ Skip pieces with `source: "pipeline"`, and skip any IG media id that `python -m tools.pipeline.cli sent-ids` lists: the pipeline already made that reel's hub piece (`ig-<id>`) and put the fresh video in the YouTube plan; never import it a second time.
 ```
   - insert after step 1c:
 ```markdown
@@ -6731,12 +6987,13 @@ pipeline; retype the safe-zone numbers (they live in `pipeline/specs/`).
 ```
 - [ ] Step 3: Add `"./.claude/skills/sos-pipeline"` to `plugin.json` `skills` (once).
 - [ ] Step 4: `python -m unittest tests.test_plugin -v`. Expected: OK.
-- [ ] Step 5: Dry run in Claude Code, no posting: say "run the pipeline demo about free PDF readers". Expect:
+- [ ] Step 5: Dry run in Claude Code, no posting, on pure defaults (F2): write a temp file holding `{}`, set
+  `PIPELINE_CONFIG` to it for this session, then say "run the pipeline demo about free PDF readers". Expect:
   - one `sos-maker` and one `sos-critic` call for script;
   - the script gate message ending "Film this? (yes / what to change)";
   - after "yes": beat sheet, package, and the release message with ONE question;
   - after "yes": `sent --status sending`, a `manual` hand-off and the job `done`.
-  `python -m tools.pipeline.cli health` shows `script` with `runs: 1`.
+  `python -m tools.pipeline.cli health` shows `script` with `runs: 1`. Unset `PIPELINE_CONFIG` after.
 - [ ] Step 6: Commit `"sos-pipeline orchestrator + local tick, no-dashboard start, Hub skip in sos-inbox (D1, E5, E21)"`.
 
 ---
@@ -6863,8 +7120,11 @@ The Python CLI only tracks job state; Claude does the work.
   caps it, then the best round is kept (`kept_best`) and you decide.
 - **gate**: a step that stops for your yes (`approve`) or your notes (`reject`, optionally `--to` an earlier step).
 - **job**: `<jobs_dir>/<id>/job.json` with the steps, data, rounds and approvals.
-- **preset**: a video look + its skill (`presets.json`; public: `select`; `probe: false` = no box checks, pace only). Private presets can be added through
-  config `presets_file`.
+- **preset**: a video look + its skill (`presets.json`; public: `select`, faceless). Private presets can be added
+  through config `presets_file`. `probe: false` = no box checks, pace only. `pipeline_ready: false` = `new`
+  refuses it until its kit follows the kit contract below. A workflow with `record` (you on camera, e.g.
+  `daily-reel`) needs a preset with `facecam` in `cameras`; the public one is faceless, so start with
+  `faceless-reel` (the default `daily_workflow`).
 - **route**: how a target is posted (`manual` or `composio`), per target in config `publish_route`. YouTube is
   never a route: with config `youtube_plan` set, the Posting Hub uploads it (target `youtube.hub`).
 - **release**: the last gate: one message with the video, cover, caption, DM keyword and where it goes; one yes
@@ -6872,6 +7132,16 @@ The Python CLI only tracks job state; Claude does the work.
 - **send**: code step after the release yes; writes a ledger (`sent`) so a repeat never posts twice.
 - **word clock**: word-level timings of the voice (`align`), used for captions.
 - **tick**: the check for due jobs at the start of a local session (`cli list --due`).
+
+## Kit contract (what a preset's kit must hold to be `pipeline_ready`)
+The kit is the preset's `kit` folder, else `.claude/skills/<skill>/kit` (`cli video-prep` copies it into the job).
+- `index.html`: the video page; its root element carries a static `data-duration` (the storyboard check writes it).
+- `assets/scenes.js` (written per job; ship an `assets/example-scenes.js`): `window.SCENES = { ...JSON... };` and
+  nothing else (the checks read it as JSON).
+- `stills.py`: the contact sheet for the stills gate.
+- `cover.html`: the cover page.
+- The probe of `pipeline/specs/probe.md` in both pages (`?probe=1`), or `"probe": false` in the preset.
+The public `sos-select` kit is the reference: copy its layout.
 ```
   The README holds the plugin lines (`/plugin marketplace add gaznil/social-os`, then
   `/plugin install social-os@social-os`), the `python3` note for macOS/Linux, the line "the Python CLI only tracks
@@ -6888,8 +7158,8 @@ already imported by Task 2.4).
 **Interfaces:**
 - `demo [--example DIR]` replays the canned maker/critic outputs through the real commands:
   `new demo -> check+record script -> approve -> check+record beat-sheet -> package -> release -> approve -> send-plan -> sent sending -> sent handed_off`.
-- It runs in a temporary jobs folder with the manual route and no YouTube plan, whatever the config says, and
-  deletes it after (E20). Run twice, it gives the same trail (demo jobs never enter the originality corpus).
+- It runs in a temporary jobs folder on pure defaults (`config.default_config`, F2: never the owner's DM route,
+  Hub plan, presets or lessons setting), so one manual `instagram.reel`, and deletes the folder after (E20). Run twice, it gives the same trail (demo jobs never enter the originality corpus).
 - It prints `{"job", "trail", "release_message", "status"}`.
 - No model and no account are needed, and the real checks run (the example script passes hookscore and the
   detector).
@@ -7034,6 +7304,25 @@ class DemoReplay(unittest.TestCase):
             self.assertEqual(out["release_message"].count("?"), 1)
         self.assertFalse(self.jobs.exists())                               # nothing written to jobs_dir
 
+    def test_owner_style_config_never_reaches_the_demo(self):          # F2: pure defaults, one manual reel
+        plan = Path(self.tmp.name) / "plan.json"
+        plan.write_text("[]")
+        Path(os.environ["PIPELINE_CONFIG"]).write_text(json.dumps({
+            "jobs_dir": str(self.jobs), "results_log": str(self.jobs / "results.jsonl"), "dm_route": "dm-tool",
+            "youtube_plan": str(plan), "targets": ["instagram.reel"], "publish_route": {"instagram.reel": "composio"},
+            "presets_file": str(Path(self.tmp.name) / "none.json"), "public_lessons": False,
+            "daily_workflow": {"a": "daily-reel"}}))
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            code = cli.main(["demo"], root=ROOT)
+        out = json.loads(buf.getvalue())
+        self.assertEqual(code, 0, out)
+        self.assertIn("Goes to: instagram.reel now (manual)", out["release_message"])
+        self.assertNotIn("YouTube", out["release_message"])
+        self.assertNotIn("comment-to-DM", out["release_message"])
+        self.assertEqual(plan.read_text(), "[]")
+        self.assertFalse(self.jobs.exists())
+
     def test_corpus_skips_demo_jobs(self):
         from datetime import datetime, timezone
         from tools.pipeline.checks import corpus
@@ -7064,8 +7353,9 @@ if __name__ == "__main__":
         ex = load_json(ctx.root / args.example / "steps.json")
         trail = []
         tmp = tempfile.TemporaryDirectory(prefix="sos-demo-", ignore_cleanup_errors=True)       # the demo never touches real jobs (E20)
-        demo = Ctx(ctx.root, cfg={**ctx.cfg, "jobs_dir": tmp.name, "youtube_plan": None, "targets": ["instagram.reel"],
-                                  "publish_route": "manual", "results_log": str(Path(tmp.name) / "results.jsonl")})
+        # pure defaults, never the owner's config (no DM route, no Hub plan, no presets file, no lessons) (F2)
+        demo = Ctx(ctx.root, cfg=default_config(ctx.root, jobs_dir=tmp.name,
+                                                results_log=str(Path(tmp.name) / "results.jsonl")))
 
         def step(argv):
             buf = io.StringIO()
@@ -7102,9 +7392,9 @@ if __name__ == "__main__":
         _out({"job": jid, "trail": trail, "release_message": message, "status": res["next"]["status"]})
         return 0
 ```
-- [ ] Step 4: Run it. Expected: 3 OK. Then run `python -m tools.pipeline.cli demo` by hand and read the release
+- [ ] Step 4: Run it. Expected: 4 OK (one runs with an owner-style config). Then run `python -m tools.pipeline.cli demo` by hand and read the release
   message.
-- [ ] Step 5: Run the full suite. Expected: the 187 pipeline tests of this plan plus the repo's existing tests, all
+- [ ] Step 5: Run the full suite. Expected: the 199 pipeline tests of this plan plus the repo's existing tests, all
   OK (ffmpeg/node/Chrome tests skip when missing).
 - [ ] Step 6: Commit `"cli demo: zero-account replay of the demo workflow, tested"`.
 
@@ -7201,7 +7491,7 @@ the first reel): `private/pipeline/plan-private.md`.
 ---
 
 ## Self-review checklist (the plan author ran this; builders run it again after each phase)
-- [ ] Every D1-D17 and E1-E26 item maps to a task:
+- [ ] Every D1-D17, E1-E26 and F1-F8 item maps to a task:
   - D1: 6.1. D2: 2.2, 6.1. D3: 3.3, 4.1, 4.2, 6.1. D4: 3.3, 4.1, 6.1. D5: 2.2, 3.1, 3.5, 4.1.
   - D6: 2.1, 4.1. D7: 4.1. D8: 4.1. D9: 4.1. D10: 3.4, 4.2, 6.1. D11: 3.2, 4.2, 5.1.
   - D12: 1.5, 2.1-2.4. D13: Later. D14: 1.1-1.5, 7.1-7.3. D15: 5.2. D16: Phase 0. D17: 3.3, 3.5, 4.1, 6.1, 0.6.
@@ -7210,6 +7500,8 @@ the first reel): `private/pipeline/plan-private.md`.
   - E13: 2.2, 2.4, 6.1. E14: 2.4, 6.1. E15: 3.1, 4.1. E16: 3.1, 4.1, 4.2, 5.2. E17: 5.1. E18: 4.1, Later.
   - E19: 1.3, plan-private. E20: 3.1, 7.2. E21: 6.1. E22: 1.1. E23: 1.5, 6.1. E24: 1.2, 4.1, Later.
   - E25: 3.1. E26: 1.3, 1.4, 1.5, 2.4, 3.1, 3.3, 3.4, 3.5, 4.1, 4.2, 5.1, 7.1, plan-private.
+  - F1: 2.3, 2.4, 4.2, 7.1 (kit contract), plan-private. F2: 1.3, 3.3, 6.1, 7.2. F3: 3.3, 4.2, 6.1. F4: 4.1.
+  - F5: 1.3, 2.3. F6: 3.3, 4.2. F7: 3.4, 4.2. F8: 3.4, 4.2, 6.1.
 - [ ] Names match across tasks:
   - the CLI commands in 6.1 exist in 2.4 / 4.2 / 7.2;
   - the agent names in workflows exist in `agents.json`;
@@ -7217,7 +7509,7 @@ the first reel): `private/pipeline/plan-private.md`.
   - the kit paths used by `checks.py`, `video-prep` and the `align` command match Phase 5;
   - the probe schema is the same in `probe.md`, `probe.js` and `checks.parse_probe` (test).
 - [ ] No placeholders: every code step is a complete file or a complete insertion; every test is real and was run
-  green by the plan author (187 tests; 1 skipped without ffmpeg, 2 more skip without Chrome).
+  green by the plan author (199 tests; 1 skipped without ffmpeg, 2 more skip without Chrome).
 - [ ] Public-safe: this file passes `tests/test_public_leaks.py` (no account names, ids, private preset names,
   region or language words of the owner's audience, drive or user paths, keys).
 - [ ] The budget holds: daily-reel's first pass is 6 subagent calls, capped at 8 in code, later steps reserved.
