@@ -170,3 +170,12 @@ text in his private review file) changed the design as follows. Plan: `docs/plan
 - F6: "boxes not measured" comes from the preset's `probe`, not from job data.
 - F7: adding a job's fresh video to the YouTube plan twice changes nothing.
 - F8: a displaced repost already on YouTube gets a reschedule command, run as part of the send.
+
+## v6 (21 Dec, after the final check of v5)
+The final check passed F1-F8 and found 2 majors and 2 minors. The owner's decisions G1-G4 (full text in his private
+review file). Plan: `docs/plans/2026-12-20-agent-pipeline.md` (v6).
+- G1: the YouTube slot counts from the later of the release yes and now, so a late manual post never gets a past slot.
+- G2: a cloud-safe double-post guard: the posts doc carries `source: "pipeline"` and a caption hash, and
+  `sos-inbox` skips a new IG reel that matches it, even in the cloud run with no job files.
+- G3: the demo's package check skips the DM-spec rule.
+- G4: the YouTube plan file name must end in `PLAN.json`, the ending the maker guard protects.
