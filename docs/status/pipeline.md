@@ -20,11 +20,13 @@ G1-G4 are in `private/pipeline/2026-12-21-review-r3.md` (earlier rounds: D1-D17 
 subagent-driven. Test reels come after the build. Work happens in the worktree `.worktrees/agent-pipeline` (branch
 `agent-pipeline`); progress ledger there: `.superpowers/sdd/2026-12-20-agent-pipeline/progress.md` + `git log`. Topic research for the test account is in the private repo (`research/2026-12-24-*`).
 
-**Progress (24 Dec):** Phases 1-3 are complete and reviewed on branch `agent-pipeline` (not merged, not pushed): foundation, jobs,
-edit styles (each account has its own, switchable per reel, the agent asks when in doubt), measured checks, word timing for
-every script, the double-post guard and health numbers. Phase 4: agents, cards, workflows and the maker guard are built (Task
-4.1 in its fix round); next is Task 4.2 (the commands). Settings to make before the merge and before the next dashboard
-publish: `private/pipeline/facts.md`.
+**Progress (24 Dec, evening):** Phases 1-4 are complete and reviewed on branch `agent-pipeline` (not merged, not pushed):
+foundation, jobs, edit styles (each account has its own, switchable per reel, the agent asks when in doubt), measured checks,
+word timing, agents and cards, all commands, and the double-post guard (late results, crashes, and other copies of the same reel).
+Phase 5 (`sos-select`): built, first render works (9 s, 1080x1920, 16 s to render), in its second fix round. Phase 6
+(`sos-pipeline` skill) is being built; then Phase 7 (README, demo) and the final whole-branch review. Settings to make before
+the merge and before the next dashboard publish: `private/pipeline/facts.md`. A live run of the maker/critic subagents needs a
+fresh session after the merge.
 
 **Still needs the owner:** a free Composio project API key for PC uploads (fact 0.1), before the first real post.
 
@@ -54,7 +56,7 @@ publish: `private/pipeline/facts.md`.
 - **0.3 DM automation:** created after publish (needs the post id): yes. The tool also has a `NEXT_POST` target, but
   the post id is safer, so the plan's "after publish" stays.
 - **0.4 HyperFrames:** 0.10.68, Apache-2.0, Node 24. Doctor is green with the real FFmpeg 9.1 folder on PATH (with the
-  shell shims it fails). Kit render + stills test (steps 2-3) runs after Task 5.2.
+  shell shims it fails). Kit lint, render and stills test: OK (24 Dec, on the branch).
 - **0.6 AI label:** Instagram `is_ai_generated` works on containers. YouTube `status.containsSyntheticMedia` is
   writable on `videos.insert` and `videos.update` (not returned by `videos.list`), so Task 1.5 keeps that line.
 - **0.6 Subagent fences:** `disallowedTools` accepts `mcp__*`; subagent `hooks:` with PreToolUse + exit code 2 block a
