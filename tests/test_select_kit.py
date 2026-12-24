@@ -1,4 +1,5 @@
 import importlib.util, json, re, shutil, subprocess, sys, tempfile, unittest
+from html import unescape
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -697,6 +698,235 @@ class StillsConfig(_StillsDir):                                               # 
         with self.config("{nope"), mock.patch("shutil.which", lambda name: f"/p/{name}"):
             self.assertEqual(ns["tool_paths"](None, None), ("/p/chrome", "/p/ffmpeg"))
             self.assertEqual(ns["tool_paths"]("c", None), ("c", "/p/ffmpeg"))
+
+
+# ---------- Task 5.2: the look and the engine ----------
+class Look(unittest.TestCase):
+    FILES = ["index.html", "cover.html", "stt.py", "words.py", "stills.py", "core.test.cjs", "assets/core.js",
+             "assets/select.js", "assets/select.css", "assets/probe.js", "assets/example-scenes.js"]
+
+    def test_mit_header_in_every_file(self):
+        for f in self.FILES + ["../SKILL.md"]:
+            self.assertIn("MIT", (KIT / f).read_text(encoding="utf-8")[:400], f)
+
+    def test_root_follows_hyperframes_contract(self):
+        html = (KIT / "index.html").read_text(encoding="utf-8")
+        for attr in ('id="root"', "data-composition-id=", 'data-start="0"', "data-duration=",
+                     'data-width="1080"', 'data-height="1920"'):
+            self.assertIn(attr, html)
+
+    def test_hyperframes_lint_needs(self):                                      # note 5: lint 0.10.68 errors otherwise
+        root = re.search(r'<div id="root"[^>]*>', (KIT / "index.html").read_text(encoding="utf-8")).group(0)
+        self.assertIn("data-no-timeline", root)                  # the engine draws from hf-seek, no GSAP timeline
+        cover = (KIT / "cover.html").read_text(encoding="utf-8")
+        self.assertNotIn("data-composition-id", cover)           # a second composition root in the video folder
+
+    def test_no_timers_or_random(self):
+        for f in ("assets/core.js", "assets/select.js", "assets/probe.js"):
+            src = (KIT / f).read_text(encoding="utf-8")
+            self.assertIsNone(re.search(r"setTimeout|setInterval|Math\.random|requestAnimationFrame", src), f)
+
+    def test_diverged_from_private_kit(self):
+        # private kit markers, built from parts so this file does not hold them whole
+        banned = ["#0a0" + "90e", "#3d7" + "cf0", "#10" + "295a", "#f2c" + "14e", "#e54" + "84d",
+                  "Fig" + "tree", "Gei" + "stMono", "Noto" + "ML", "re" + "f4", "back" + ".out", "sf" + "x/"]
+        for f in self.FILES + ["../SKILL.md", "assets/fonts/README.md"]:
+            src = (KIT / f).read_text(encoding="utf-8")
+            for b in banned:
+                self.assertNotIn(b.lower(), src.lower(), f"{f}: {b}")
+
+    def test_scenes_js_is_the_example(self):                                    # note 8
+        self.assertEqual((KIT / "assets" / "scenes.js").read_bytes(),
+                         (KIT / "assets" / "example-scenes.js").read_bytes())
+        sc = K.parse_scenes((KIT / "assets" / "scenes.js").read_text(encoding="utf-8"))
+        self.assertEqual(sc, stills.scenes(KIT))
+
+    def test_caption_hide_rule_is_the_same_in_stills(self):                     # note 12
+        core = (KIT / "assets" / "core.js").read_text(encoding="utf-8")
+        self.assertEqual(float(re.search(r"holdAfterS:\s*([0-9.]+)", core).group(1)), stills.HOLD_AFTER_S)
+        self.assertEqual(float(re.search(r"hideGapS:\s*([0-9.]+)", core).group(1)), stills.HIDE_GAP_S)
+
+    def test_page_does_not_size_from_the_viewport(self):                        # note 12
+        for f in ("assets/select.js", "assets/select.css", "index.html", "cover.html"):
+            src = (KIT / f).read_text(encoding="utf-8")
+            self.assertIsNone(re.search(r"\d(vw|vh)\b|innerWidth|innerHeight|position:\s*fixed", src), f)
+
+    @unittest.skipIf(shutil.which("node") is None, "node not installed")
+    def test_core_js_unit_tests(self):
+        r = subprocess.run(["node", "--test", str(KIT / "core.test.cjs")], capture_output=True, text=True,
+                           encoding="utf-8", errors="replace")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+
+class LongTranslatedLines(unittest.TestCase):                                   # note 4
+    LINE = "Three free tools that read any long document for you and point to the exact page it used"
+
+    def test_a_long_line_becomes_chunks_of_two_caption_lines_at_most(self):
+        ph = words.phrase_mode({"lines": [{"text": self.LINE, "start": 2.0, "end": 8.0}]})
+        texts = [p[0]["w"] for p in ph]
+        self.assertGreater(len(texts), 1)
+        self.assertEqual(" ".join(texts), self.LINE)                            # split at word boundaries only
+        self.assertTrue(all(words.visible_len(t) <= words.PHRASE_CHARS for t in texts), texts)
+        self.assertEqual((ph[0][0]["s"], ph[-1][0]["e"]), (2.0, 8.0))
+        for a, b in zip(ph, ph[1:]):
+            self.assertEqual(a[0]["e"], b[0]["s"])
+        per_char = [(p[0]["e"] - p[0]["s"]) / words.visible_len(p[0]["w"]) for p in ph]
+        self.assertLess(max(per_char) - min(per_char), 0.01)                    # time shared by visible length
+        self.assertGreater(min(words.visible_len(t) for t in texts), 15)        # no orphan word at the end
+
+    def test_short_line_and_single_long_word_stay_whole(self):
+        long = "a" * 90
+        ph = words.phrase_mode({"lines": [{"text": long, "start": 0, "end": 1}]})
+        self.assertEqual(ph, [[{"w": long, "s": 0.0, "e": 1.0}]])
+
+
+@unittest.skipIf(env.find_chrome({}) is None, "Chrome/Edge not installed")
+class ChromeProbe(unittest.TestCase):
+    """The real page in headless Chrome: probe output -> the same checks the pipeline runs (E2, E3)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(self.tmp.cleanup)
+        self.dir = Path(self.tmp.name) / "video"
+        shutil.copytree(KIT, self.dir, ignore=shutil.ignore_patterns("*.py", "*.cjs", "__pycache__"))
+        shutil.copy(self.dir / "assets" / "example-scenes.js", self.dir / "assets" / "scenes.js")
+        self.chrome = env.find_chrome({})
+        spec = (ROOT / "pipeline" / "specs" / "instagram.md").read_text(encoding="utf-8")
+        self.safe, self.crop = K.parse_box(spec, "SAFE BOX"), K.parse_box(spec, "3:4")
+
+    def scenes(self, shots, phrases, duration=9):
+        sc = {"duration": duration, "shots": shots, "phrases": phrases}
+        (self.dir / "assets" / "scenes.js").write_text(
+            "window.SCENES = " + json.dumps(sc, ensure_ascii=False) + ";", encoding="utf-8")
+
+    def rects(self, t):
+        return K.chrome_rects(self.chrome, self.dir / "index.html", t)
+
+    def safe_failures(self, rects, t):
+        return K.check_storyboard({str(t): rects}, [0.1, 2.0, 4.0, 6.0, 8.0], 9.0, self.safe, DEFAULTS)["failures"]
+
+    def ask(self, query, expr, before=""):
+        """Load index.html?query in Chrome, run `before`, return the JSON value of the JS expression."""
+        script = ('<pre id="out"></pre><script>%s;document.fonts.ready.then(function () {'
+                  'document.getElementById("out").textContent = JSON.stringify(%s); });</script></body>')
+        page = self.dir / "ask.html"
+        html = (self.dir / "index.html").read_text(encoding="utf-8")
+        page.write_text(html.replace("</body>", script % (before, expr)), encoding="utf-8")
+        done = subprocess.run([self.chrome, "--headless=new", "--disable-gpu", "--hide-scrollbars",
+                               "--window-size=1080,1920", "--virtual-time-budget=5000", "--dump-dom",
+                               page.as_uri() + query], capture_output=True, text=True, encoding="utf-8",
+                              errors="replace", timeout=120)
+        return json.loads(unescape(re.search(r'<pre id="out">(.*?)</pre>', done.stdout, re.S).group(1)))
+
+    def test_caption_and_cards_inside_the_safe_box_at_1_5_s(self):
+        rects = self.rects(1.5)
+        caption = next(r for r in rects if r["kind"] == "caption")
+        self.assertGreaterEqual(caption["y"], 1000)                            # caption top ~1060 (E3)
+        self.assertLessEqual(caption["y"] + caption["h"], 1248)
+        self.assertTrue(any(r["kind"] == "card" for r in rects))
+        self.assertEqual(self.safe_failures(rects, 1.5), [])
+
+    def test_cover_probe(self):
+        rects = K.chrome_rects(self.chrome, self.dir / "cover.html", 0)
+        self.assertEqual(sorted(r["id"] for r in rects), ["kicker", "title"])
+        self.assertEqual(K.check_cover(rects, self.crop, DEFAULTS)["failures"], [])
+        kicker, title = (next(r for r in rects if r["id"] == i) for i in ("kicker", "title"))
+        self.assertLessEqual(kicker["y"] + kicker["h"], title["y"])
+
+    def test_text_from_scenes_is_never_read_as_html(self):                      # note 1
+        ws = ["Q&A", "<3", "a < b", "<b>x</b>"]
+        card = {"at": 0, "y": 400, "label": "<i>&amp;", "title": "a < b", "rows": [["Q&A", "<3"]]}
+        self.scenes([{"a": 0, "b": 9, "pan": 0, "cards": [card]}],
+                    [[{"w": w, "s": 0.1 + i * .1, "e": 0.2 + i * .1} for i, w in enumerate(ws)]])
+        got = self.ask("?t=1", '[[...document.querySelectorAll("#caption .w")].map(e => e.textContent),'
+                               '[...document.querySelectorAll(".card div, .card span")]'
+                               '.filter(e => !e.children.length).map(e => e.textContent)]')
+        self.assertEqual(got, [ws, ["<i>&amp;", "a < b", "Q&A", "<3"]])
+
+    def test_a_script_with_combining_marks(self):                               # note 2
+        ws = [KUTTI, VIDEO, KUTTI]
+        self.scenes([{"a": 0, "b": 9, "pan": 0, "cards": []}],
+                    [[{"w": w, "s": 0.1 + i * .3, "e": 0.3 + i * .3, **({"box": 1} if i == 1 else {})}
+                      for i, w in enumerate(ws)]])
+        rects = self.rects(1.0)
+        self.assertEqual([r["id"] for r in rects], ["caption"])
+        self.assertLessEqual(rects[0]["y"] + rects[0]["h"], 1248)
+        self.assertEqual(self.safe_failures(rects, 1.0), [])
+        self.assertEqual(self.ask("?t=1", 'document.getElementById("caption").textContent'), "".join(ws))
+
+    def test_safe_box_at_the_worst_moment_of_the_camera(self):                  # note 3
+        def card(y, rows):
+            return {"at": 0, "y": y, "label": "01 / EDGE", "title": "A card at the edge", "rows": rows}
+        self.scenes([{"a": 0, "b": 3, "pan": -40, "cards": [card(300, [["pages", "300"]])]},
+                     {"a": 3, "b": 6, "pan": 40, "cards": [card(300, [["pages", "300"]])]},
+                     {"a": 6, "b": 9, "pan": 40, "cards": [card(590, [["a", "1"], ["b", "2"]])]}], [])
+        for t in (2.999, 5.999, 8.999):
+            rects = self.rects(t)
+            self.assertEqual([r["kind"] for r in rects], ["card"], t)
+            self.assertEqual(self.safe_failures(rects, t), [], (t, rects))
+        low = self.rects(8.999)[0]
+        self.assertGreater(low["y"] + low["h"], 900)                            # really near the card floor
+        self.assertLess(low["y"] + low["h"], 1000)
+
+    def test_longest_captions_stay_inside_the_safe_box(self):                   # note 4
+        lines = [LongTranslatedLines.LINE, "WWWW MMMM " * 9, "W" * 90, " ".join([KUTTI] * 24),
+                 "supercalifragilistic" * 4]
+        for line in lines:
+            ph = words.phrase_mode({"lines": [{"text": line, "start": 0, "end": 8}]})
+            longest = max(ph, key=lambda p: words.visible_len(p[0]["w"]))
+            self.scenes([{"a": 0, "b": 9, "pan": 0, "cards": []}], [longest])
+            t = round(longest[0]["s"] + 0.5, 3)
+            box = self.ask(f"?t={t}", '(function (c) { var r = c.getBoundingClientRect(); return [r.top, r.bottom,'
+                                      ' c.scrollWidth, c.clientWidth]; })(document.getElementById("caption"))')
+            self.assertLessEqual(box[1], 1248, line[:30])
+            self.assertLessEqual(box[2], box[3], line[:30])                     # nothing runs off sideways
+            self.assertGreaterEqual(box[0], 1059, line[:30])
+
+    def highlight_boxes(self, ws, box, start=0):
+        """[highlight rect, rects of every word] once the wipe is over."""
+        self.scenes([{"a": 0, "b": 9, "pan": 0, "cards": []}],
+                    [[{"w": w, "s": 0.1 + i * .01, "e": 0.2 + i * .01, **({"box": box} if i == start else {})}
+                      for i, w in enumerate(ws)]])
+        return self.ask("?t=0.8", '(function () { function r(e) { var b = e.getBoundingClientRect();'
+                                ' return [b.left, b.right, b.top]; }'
+                                ' return [[...document.querySelectorAll(".hl")].map(r),'
+                                ' [...document.querySelectorAll("#caption .w")].map(r)]; })()')
+
+    def assertHugs(self, hl, spans):
+        self.assertAlmostEqual(hl[0], min(s[0] for s in spans) - 14, delta=2)
+        self.assertAlmostEqual(hl[1], max(s[1] for s in spans) + 14, delta=2)
+
+    def test_highlight_sits_on_its_words(self):                                 # notes 6, 7
+        for box in (1, 2):
+            hls, spans = self.highlight_boxes(["3", "free", "tools"], box, start=1)
+            self.assertEqual(len(hls), 1)
+            self.assertHugs(hls[0], spans[1:1 + box])
+
+    def test_highlight_over_a_line_wrap_boxes_the_first_line_only(self):        # note 6
+        hls, spans = self.highlight_boxes(["wonderful", "incredible", "marvellous", "astonishing"], 4)
+        first = [s for s in spans if abs(s[2] - spans[0][2]) < 20]
+        self.assertTrue(0 < len(first) < 4, spans)
+        self.assertHugs(hls[0], first)
+
+    def test_seeking_backwards_gives_the_same_frame_as_a_direct_load(self):     # note 5
+        state = ('[document.getElementById("stage").outerHTML,'
+                 ' document.getElementById("caption").outerHTML.replace(\' style=""\', ""),'
+                 ' document.getElementById("probe").textContent]')
+
+        def seek(*times):
+            return "".join('window.dispatchEvent(new CustomEvent("hf-seek", {detail: {time: %s}}));' % t
+                           for t in times)
+        for times in ((4, 1.5, 4), (4, 1.0, 4, 1.5)):       # end on an empty caption, and on a boxed one
+            direct = self.ask(f"?t={times[-1]}&probe=1", state)
+            self.assertEqual(self.ask("?t=0&probe=1", state, before=seek(*times)), direct, times)
+        self.assertIn('class="hl"', self.ask("?t=1", state)[1])
+
+    def test_still_url_time_zero_and_label(self):                               # note 12
+        got = self.ask("?t=0.0&label=t%3D0%20%22a%20%3Cb%3E%22",
+                       '[document.getElementById("still-label").textContent,'
+                       ' document.getElementById("caption").textContent]')
+        self.assertEqual(got, ['t=0 "a <b>"', ""])
+
 
 if __name__ == "__main__":
     unittest.main()

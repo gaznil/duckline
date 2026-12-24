@@ -1,0 +1,19 @@
+<!DOCTYPE html>
+<!-- sos-select cover (1080x1920; the grid shows the centre 3:4). MIT License (see repo LICENSE).
+     Edit the two texts; ?probe=1 writes the probe list for the cover checks (pipeline/specs/probe.md). -->
+<html><head><meta charset="utf-8"><title>sos-select cover</title>
+<link rel="stylesheet" href="assets/select.css"></head>
+<body>
+<div id="root">
+  <div class="cover-kicker" data-probe="kicker" data-probe-kind="text">3 FREE TOOLS</div>
+  <div class="cover-title" data-probe="title" data-probe-kind="text">Read any PDF in a minute</div>
+</div>
+<pre id="probe"></pre>
+<script src="assets/probe.js"></script>
+<script>
+if (new URLSearchParams(location.search).get("probe") === "1") {
+  window.SELPROBE();
+  document.fonts.ready.then(window.SELPROBE);
+}
+</script>
+</body></html>

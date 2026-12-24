@@ -12,3 +12,9 @@ Copied unchanged into `.claude/skills/` (LinkedIn's shared `references/` and `li
 | Trends | github.com/mvanhorn/last30days-skill (MIT, v3.31.0) | 7efc0ef764765ed9ceff5ce1204462b35b89d680 | `last30days` (demo `assets/` left out) |
 
 To update a pack: clone the new version, compare its skills with these, copy over, update the commit here.
+
+## Origin of `sos-select`
+`.claude/skills/sos-select` is original work in this repo (MIT, see LICENSE). The idea (phrase captions, one
+highlight, invented UI cards) follows the owner's private preset. The colours, fonts, timings and motion numbers
+are new and were not measured from any creator's video. Fonts: Inter and JetBrains Mono, SIL Open Font License
+1.1, not bundled.

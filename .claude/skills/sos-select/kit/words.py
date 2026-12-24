@@ -8,12 +8,13 @@ fix.json  : {"replace": {"chat gpt": "ChatGPT"}, "drop": ["um"], "glue": [["Note
 boxes.json: ["ChatGPT", "free tools"]  what gets the highlight box (max one box per phrase)
 Output    : {"phrases": [[{"w", "s", "e", "box"?}, ...], ...]}   "box" = how many words the box covers, from here
 A words.json of translated captions ("mode": "phrase") is read as lines without --phrases; --fix and --boxes do not
-work on whole lines. Bad input is one `words: ...` line on stderr and exit 2.
+work on whole lines, and a line longer than two caption lines is split at word boundaries. Bad input is one `words: ...` line on stderr and exit 2.
 """
 import argparse, json, sys, unicodedata
 from pathlib import Path
 
 MAX_CHARS, MAX_WORDS, GAP_S = 22, 4, 0.35
+PHRASE_CHARS = 44            # a whole translated line: about two caption lines in the engine
 JOINERS = "\u200c\u200d"
 MID_SENTENCE = ",;:-\u2013\u2014\u060c\u3001\uff0c"           # a sentence end replaces these
 SENTENCE_END = ".?!।॥…؟。"      # the same rule in stt.py and words.py (each file stands alone)
@@ -161,10 +162,44 @@ def mark_boxes(phr, boxes):
     return phr
 
 
+def split_line(text, limit=PHRASE_CHARS):
+    """The line cut at word boundaries into pieces of at most `limit` visible characters, about equally long (no
+    single word left over). A word longer than that stays whole: the engine wraps and shrinks it."""
+    tokens = text.split()
+
+    def pack(size):
+        out = []
+        for t in tokens:
+            if out and visible_len(out[-1] + " " + t) <= size:
+                out[-1] += " " + t
+            else:
+                out.append(t)
+        return out
+
+    count = len(pack(limit))
+    while limit > 1 and len(pack(limit - 1)) == count:
+        limit -= 1
+    return pack(limit)
+
+
 def phrase_mode(data):
-    """Translated captions: one caption per line, shown whole (no per-word timing exists)."""
-    return [[{"w": ln["text"].strip(), "s": float(ln["start"]), "e": float(ln["end"])}]
-            for ln in data["lines"] if ln["text"].strip()]
+    """Translated captions: whole lines shown as they are (no per-word timing exists). A line too long for two
+    caption lines is split, and its time is shared by visible length."""
+    out = []
+    for ln in data["lines"]:
+        text = ln["text"].strip()
+        if not text:
+            continue
+        start, end = float(ln["start"]), float(ln["end"])
+        parts = split_line(text) if visible_len(text) > PHRASE_CHARS else [text]
+        sizes = [max(visible_len(x), 1) for x in parts]
+        done = 0
+        for part, size in zip(parts, sizes):
+            a = start + (end - start) * done / sum(sizes)
+            done += size
+            b = end if done == sum(sizes) else start + (end - start) * done / sum(sizes)
+            out.append([{"w": part, "s": round(a, 3), "e": round(b, 3)}])
+    return out
 
 
 def read_json(path, use):
