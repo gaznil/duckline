@@ -427,7 +427,9 @@ def _refuse_sent(job, target):
 def reject(job, registry, agent, notes, to=None, count=True):
     """Plain reject: the current agent runs again with the notes. With to=<agent>: rewind to that earlier agent;
     it and every later agent lose their rounds (kept under 'rejected') and their writes.
-    count=False: the rewind is not the owner finding fault, so `rejects` and `overruled` stay as they were."""
+    count=False: the rewind is not the owner finding fault, so `rejects` and `overruled` stay as they were, and
+    the dropped rounds are marked "switched" (no chance to overrule the critic).
+    A dropped `result` is kept in `past_runs` / `past_kept`: the work was done, the health numbers count it."""
     _refuse(job)
     cur = current_agent(job)
     target = to or agent
@@ -445,10 +447,15 @@ def reject(job, registry, agent, notes, to=None, count=True):
         if not h:
             continue
         last = h["rounds"][h["best"]] if h.get("rounds") and "best" in h else None
+        if not count:
+            for r in h.get("rounds", []):
+                r["switched"] = True
         kept = {"rejected": h.get("rejected", []) + h.get("rounds", []),
                 "rejects": h.get("rejects", 0) + (1 if count and name == target else 0),
                 "overruled": h.get("overruled", 0) + (1 if count and name == target and last and last["passed"]
                                                       and last.get("critic") is not None else 0)}
+        kept["past_runs"] = h.get("past_runs", 0) + ("result" in h)
+        kept["past_kept"] = h.get("past_kept", 0) + (h.get("result") == "kept_best")
         job["history"][name] = {"rounds": [], **kept}
         _drop_writes(job, registry, name)
     job["history"].setdefault(target, {"rounds": []})["feedback"] = notes

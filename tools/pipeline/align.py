@@ -119,10 +119,44 @@ def _time_at(chars, total_chars, total_words, segments, start_of_line):
     return round(segments[-1]["end"], 3)
 
 
+def _lengthen(out, segments):
+    """Give every line a length when one got none (a tiny share of the text next to a pause). The work is done in
+    speech time (the pauses cut out, whole ms), so no line can start or end in a pause; neighbours make room."""
+    spans, total = [], 0                                    # (start in speech time, segment start, length)
+    for seg in segments:
+        a, b = round(seg["start"] * 1000), round(seg["end"] * 1000)
+        if b > a:
+            spans.append((total, a, b - a))
+            total += b - a
+    if total < len(out):
+        raise ValueError(f"the speech is too short to time {len(out)} caption lines")
+    least = min(MIN_WORD_MS, total // len(out))
+
+    def to_speech(t):
+        ms = round(t * 1000)
+        for off, a, length in spans:
+            if ms <= a + length:
+                return off + max(ms - a, 0)
+        return total
+
+    times, prev = [], 0
+    for ln in out:
+        s = max(to_speech(ln["start"]), prev)
+        prev = max(to_speech(ln["end"]), s + least)
+        times.append([s, prev])
+    limit = total
+    for t in reversed(times):                               # what ran past the end moves back
+        t[1] = min(t[1], limit)
+        limit = t[0] = min(t[0], t[1] - least)
+    for ln, (s, e) in zip(out, times):                      # a shared edge: starts go right, ends stay left
+        ln["start"] = next((a + s - off) / 1000 for off, a, length in spans if s < off + length)
+        ln["end"] = next((a + e - off) / 1000 for off, a, length in spans if e <= off + length)
+
+
 def spread_lines(lines, segments):
     """translated mode (E4): caption lines (caption language) over the speech segments [{"start","end","words"}].
     Each line gets a share of the SPOKEN words equal to its share of the caption text, so lines follow the speech:
-    a line may span a pause but never starts or ends inside one."""
+    a line may span a pause but never starts or ends inside one, and always ends after it starts."""
     if not lines:
         return []
     segments = [s for s in segments if _seg_words(s) > 0]
@@ -136,4 +170,6 @@ def spread_lines(lines, segments):
         chars += max(len(ln), 1)
         out.append({"text": ln, "start": start,
                     "end": _time_at(chars, total_chars, total_words, segments, False)})
+    if any(ln["end"] <= ln["start"] for ln in out):
+        _lengthen(out, segments)
     return out

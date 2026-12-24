@@ -134,6 +134,25 @@ class ReviewFixes(unittest.TestCase):
             lines = ["x" * rng.randint(1, 40) for _ in range(rng.randint(1, 12))]
             not_in_a_pause(self, spread_lines(lines, segs), segs)
 
+    def test_a_tiny_line_still_ends_after_it_starts(self):                  # fix 13
+        segs = [{"start": 0, "end": 1, "words": 1}, {"start": 5, "end": 35, "words": 1}]
+        got = spread_lines(["a" * 4999, "b", "c" * 5000], segs)
+        positive_and_in_order(self, {"words": got})
+        not_in_a_pause(self, got, segs)
+
+    def test_random_tiny_lines_stay_positive_in_order_and_out_of_pauses(self):   # fix 13
+        rng = random.Random(2)
+        for _ in range(500):
+            segs, t = [], 0.0
+            for _ in range(rng.randint(1, 5)):
+                start = round(t + rng.uniform(0.2, 3), 3)
+                t = round(start + rng.choice((rng.uniform(0.05, 0.5), rng.uniform(20, 100))), 3)
+                segs.append({"start": start, "end": t, "words": rng.randint(1, 8)})
+            lines = ["x" * rng.choice((1, rng.randint(1, 40), 5000)) for _ in range(rng.randint(1, 12))]
+            got = spread_lines(lines, segs)
+            positive_and_in_order(self, {"words": got})
+            not_in_a_pause(self, got, segs)
+
     def test_punctuation_only_segment_counts_no_words(self):
         segs = [{"start": 0.0, "end": 1.0, "text": "..."}, {"start": 2.0, "end": 3.0, "text": "two words"}]
         self.assertEqual(spread_lines(["a"], segs), [{"text": "a", "start": 2.0, "end": 3.0}])

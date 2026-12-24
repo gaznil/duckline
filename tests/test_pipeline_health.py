@@ -52,6 +52,16 @@ class HealthTest(unittest.TestCase):
         for order in (lines, lines[::-1]):
             self.assertEqual([g["job"] for g in top_winners(order, "script", n=3)], ["new", "mid", "old"])
 
+    def test_times_are_compared_as_times_and_a_job_is_listed_once(self):   # fix 12
+        def line(job, at, score, out):
+            return {"job": job, "loggedAt": at, "verdict": {"score": score}, "outputs": {"script": out}}
+        lines = [line("a", "2026-12-21T12:00:00+05:00", 2.0, "a"),          # 07:00 UTC, though later as text
+                 line("b", "2026-12-21T08:00:00+00:00", 2.0, "b")]
+        self.assertEqual([g["job"] for g in top_winners(lines, "script", n=2)], ["b", "a"])
+        lines.append(line("a", "2026-12-22T08:00:00+00:00", 1.0, "a2"))     # relogged: only the newest counts
+        self.assertEqual([(g["job"], g["output"]) for g in top_winners(lines, "script", n=5)],
+                         [("b", "b"), ("a", "a2")])
+
 
 if __name__ == "__main__":
     unittest.main()

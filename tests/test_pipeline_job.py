@@ -11,6 +11,7 @@ from pathlib import Path
 from unittest import mock
 
 from tools.pipeline import job as J
+from tools.pipeline.health import agent_health
 
 REG = {
     "script": {"reads": ["topic"], "writes": ["script"], "model": "sonnet", "critic_model": "opus",
@@ -768,6 +769,25 @@ class SwitchStyle(unittest.TestCase):
         h = j["history"]["storyboard"]
         self.assertEqual((h["rejects"], h["overruled"]), (1, 1))
         self.assertEqual((h["rounds"], len(h["rejected"]), j["rewinds"]), ([], 2, 2))
+
+    def test_health_keeps_runs_that_a_reject_dropped(self):                    # fix 10
+        j = self.job(upto="storyboard")
+        for _ in range(3):
+            J.record(j, STYLE_REG, "storyboard", {"storyboard": "sb"}, critic=crit(False))
+        self.assertEqual(j["history"]["storyboard"]["result"], "kept_best")
+        J.reject(j, STYLE_REG, "storyboard", "no")
+        J.record(j, STYLE_REG, "storyboard", {"storyboard": "sb2"}, critic=crit(True))
+        row = next(r for r in agent_health([j]) if r["agent"] == "storyboard")
+        self.assertEqual((row["runs"], row["keptBest"]), (2, 1))
+
+    def test_rounds_dropped_by_a_switch_are_runs_but_not_overrule_chances(self):   # fixes 10, 11
+        j = self.job(upto="release")
+        J.switch_preset(j, STYLE_REG, "bold")
+        J.record(j, STYLE_REG, "storyboard", {"storyboard": "sb2"}, critic=crit(True))
+        J.reject(j, STYLE_REG, "storyboard", "other shots")
+        row = next(r for r in agent_health([j]) if r["agent"] == "storyboard")
+        self.assertEqual((row["runs"], row["rejects"], row["overruleRate"]), (2, 1, 1.0))
+        self.assertIn("critic-passed rounds", agent_health.__doc__)
 
     def test_the_new_style_survives_save_and_load(self):
         j = self.job(upto="render")
