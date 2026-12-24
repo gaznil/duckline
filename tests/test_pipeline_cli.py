@@ -77,7 +77,7 @@ class CliTest(unittest.TestCase):
         post = {"caption": "c", "keyword": None, "dm": None, "targets": [{"target": "instagram.reel",
                 "route": "manual"}], "ai_disclosure": {"needed": False, "parts": []}}
         msg = release_message({"id": made["id"], "data": {**data, "post": post}, "history": {}}, DEFAULTS)
-        self.assertIn("Already posted in an earlier job: instagram.reel (2026-12-20)", msg)
+        self.assertIn("Already posted in another job: instagram.reel (2026-12-20)", msg)
 
         path = self.root / "jobs" / made["id"] / "job.json"                  # the next copy keeps both
         job = json.loads(path.read_text(encoding="utf-8"))

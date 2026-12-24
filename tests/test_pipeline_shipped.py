@@ -403,6 +403,7 @@ class CardReviewTest(unittest.TestCase):
             "cover": ("shows it to the owner before going on",),
             "send": ("--status sending --verified-absent", "`failed` only when the platform answered with an error",
                      "stays `sending`", "media id", "--status skipped", "did not name",
+                     "tell_owner", "ask the owner first", "the time in the upload ledger wins",
                      "`failed` and `queued` need --attempt while the target is `sending`"),
         }.items():
             for word in words:

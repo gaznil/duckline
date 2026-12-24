@@ -286,6 +286,19 @@ def _advance(job):
     return job["status"]
 
 
+def _skip_unmeasured(job, registry):
+    """After `send`: a reel the owner declined to post again has no post of this job's own to measure, so the steps
+    that would wait for one (results, then learn) are marked not needed. -> the job's status."""
+    targets = (job["data"].get("post") or {}).get("targets") or []
+    if targets and any(s.get("target") == targets[0]["target"] and s.get("status") == "skipped"
+                       for s in job["data"].get("sent") or []):
+        while (agent := current_agent(job)) and (registry[agent].get("wait_from") == "published_at"
+                                                  or agent == "learn"):
+            job.setdefault("not_needed", {})[agent] = "posted by another copy"
+            _advance(job)
+    return job["status"]
+
+
 def _drop_writes(job, registry, agent):
     for key in registry[agent].get("writes", []):
         if key not in job.get("seed", []):
@@ -386,7 +399,10 @@ def record(job, registry, agent, output, checks=None, critic=None, tokens=None, 
     if card.get("gate") or out.get("needs_yes"):
         _wait(job, h, "gate" if card.get("gate") else "needs_yes")
         return "wait"
-    return "done" if _advance(job) == "done" else "pass"
+    status = _advance(job)
+    if agent == "send":
+        status = _skip_unmeasured(job, registry)
+    return "done" if status == "done" else "pass"
 
 
 def later_calls(job, registry):
@@ -536,4 +552,6 @@ def where_line(job, registry, now=None):
         what = f"{act['agent']} sleeps until {act['until']}"
     else:
         what = act["status"]
+    if job.get("not_needed"):
+        what += f"; {', '.join(job['not_needed'])} not needed: {next(iter(job['not_needed'].values()))}"
     return f"{job['id']} ({job['workflow']}): {pos}, {what}"

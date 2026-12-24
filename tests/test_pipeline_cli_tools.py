@@ -470,7 +470,7 @@ class SendingTest(Base):
         self.released("a1")
         self.sent("a1", "handed_off")
         self.unreleased("c1", "a1")
-        self.assertIn("in an earlier job: instagram.reel", run(["release", "c1"])[1]["message"])
+        self.assertIn("in another job: instagram.reel", run(["release", "c1"])[1]["message"])
         self.say_yes("c1")
         self.assertNotIn("ask", run(["send-plan", "c1"])[1])
         self.assertEqual(self.sent("c1", "sending")[0], 0)
@@ -491,7 +491,7 @@ class SendingTest(Base):
         self.sent("c1", "handed_off")
         self.unreleased("a1")
         _, res = run(["release", "a1"])
-        self.assertIn("Already handed off in an earlier job: instagram.reel", res["message"])
+        self.assertIn("Already handed off in another job: instagram.reel", res["message"])
         self.say_yes("a1")
         self.assertEqual(self.sent("a1", "sending")[0], 0)
 
@@ -507,13 +507,15 @@ class SendingTest(Base):
 
     def test_a_missing_or_broken_family_member_is_a_warning(self):
         self.copy_of("gone")
-        self.broken("bad")
+        self.broken("bad")                                                       # outside this family: no warning
         _, plan = run(["send-plan", "c1"])
         self.assertEqual([t["target"] for t in plan["todo"]], ["instagram.reel"])
         self.assertNotIn("ask", plan)
         warnings = " | ".join(plan.get("warnings", []))
-        self.assertIn("gone", warnings)
-        self.assertIn("bad", warnings)
+        self.assertIn("gone is missing", warnings)
+        self.assertNotIn("bad", warnings)
+        self.copy_of("bad", jid="d1")
+        self.assertIn("bad cannot be read", " | ".join(run(["send-plan", "d1"])[1].get("warnings", [])))
 
     def test_a_reel_with_no_copies_never_sees_a_question(self):
         self.released("a1")
@@ -547,6 +549,70 @@ class SendingTest(Base):
         code, res = self.sent("c1", "skipped", target="dm.automation")
         self.assertEqual((code, res["done"]), (0, True), res)
 
+    def skipped_reel(self, *targets):
+        """c1, a copy of a1, whose reel the owner declined to post again."""
+        targets = targets or ("instagram.reel",)
+        self.released("a1", *targets)
+        self.sent("a1", "handed_off")
+        self.hand_job("c1", steps=("release", "send", "results", "learn", "log"), step=1,
+                      data={"post": post(*targets), "from_job": "a1"}, history={"release": dict(YES)})
+        return self.sent("c1", "skipped")
+
+    def test_a_skipped_reel_does_not_wait_for_results(self):
+        code, res = self.skipped_reel()
+        self.assertEqual((code, res["done"], res["next"]["agent"]), (0, True, "log"), res)
+        self.assertEqual(self.job("c1")["not_needed"],
+                         {"results": "posted by another copy", "learn": "posted by another copy"})
+        words = "results, learn not needed: posted by another copy"
+        self.assertIn(words, run(["where", "c1"])[1]["line"])
+        code, out = run(["log", "c1"])
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.job("c1")["status"], "done")
+        self.assertIn(words, run(["where", "c1"])[1]["line"])
+
+    def test_dropping_youtube_or_the_dm_is_told_to_the_owner(self):
+        code, res = self.skipped_reel("instagram.reel", "youtube.hub", "dm.automation")
+        self.assertNotIn("tell_owner", res)
+        for target, words in (("youtube.hub", "YouTube will not get this reel from this job"),
+                              ("dm.automation", "The comment DM will not be set up from this job")):
+            code, res = self.sent("c1", "skipped", target=target)
+            self.assertEqual((code, res.get("tell_owner")), (0, words), res)
+
+    def test_a_skip_can_be_undone_with_the_owners_words(self):
+        self.skipped_reel()
+        code, out = self.sent("c1", "sending")
+        self.assertEqual(code, 2)
+        self.assertIn("--again-yes-text", out["error"])
+        self.assertEqual(self.sent("c1", "handed_off", "--again-yes-text", "post it")[0], 2)
+        code, res = self.sent("c1", "sending", "--again-yes-text", "post it after all")
+        self.assertEqual(code, 0, res)
+        self.assertEqual(self.sent("c1", "handed_off")[0], 0)
+
+    def test_a_hand_corrupted_entry_stops_nothing(self):
+        self.released("z1", already_sent=["oops", {"job": "q"}])                 # another reel
+        self.released("a1")
+        _, plan = run(["send-plan", "a1"])
+        self.assertEqual(([t["target"] for t in plan.get("todo", [])], "warnings" in plan), (["instagram.reel"], False))
+        self.assertEqual(self.sent("a1", "sending")[0], 0)
+        code, plan = run(["send-plan", "z1"])
+        self.assertEqual(code, 0, plan)
+        self.assertIn("z1", " | ".join(plan.get("warnings", [])))
+        self.assertEqual(self.sent("z1", "sending")[0], 0)
+        self.unreleased("y1", "z1")
+        self.assertEqual(run(["release", "y1"])[0], 0)
+
+    def test_skipped_needs_a_release_and_keeps_the_queued_time(self):
+        self.released("a1")
+        self.sent("a1", "handed_off")
+        self.unreleased("c1", "a1")
+        code, out = self.sent("c1", "skipped")
+        self.assertEqual(code, 2)
+        self.assertIn("release is not approved", out["error"])
+        self.released("d1", from_job="a1")
+        self.sent("d1", "queued", "--at", "2026-12-21T08:00:00+00:00")
+        self.assertEqual(self.sent("d1", "skipped")[0], 0)
+        self.assertEqual(self.job("d1")["data"]["sent"][0]["at"], "2026-12-21T08:00:00+00:00")
+
     def test_a_missing_source_job_blocks_nothing(self):
         self.copy_of("gone")
         self.assertEqual(self.sent("c1", "sending")[0], 0)
@@ -559,7 +625,7 @@ class SendingTest(Base):
         self.assertEqual(self.sent("c1", "sending")[0], 2)
         self.assertEqual(run(["reject", "c1", "send", "--to", "release", "--notes", "ask again"])[0], 0)
         _, res = run(["release", "c1"])
-        self.assertIn("Already handed off in an earlier job", res["message"])
+        self.assertIn("Already handed off in another job", res["message"])
         run(["approve", "c1", "release", "--by", "chat", "--yes-text", "yes again"])
         self.assertEqual(self.sent("c1", "sending")[0], 0)
 
@@ -601,7 +667,7 @@ class SendingTest(Base):
         self.sent(first, "sending")
         self.sent(first, "posted", "--id", "M1")
         _, res = run(["release", "c1"])
-        self.assertIn("Already posted in an earlier job: instagram.reel", res["message"])
+        self.assertIn("Already posted in another job: instagram.reel", res["message"])
         run(["approve", "c1", "release", "--by", "chat", "--yes-text", "yes"])
         _, plan = run(["send-plan", "c1"])
         self.assertEqual([(e["job"], e["status"]) for e in plan["already_sent"]], [("a1", "posted")])

@@ -246,7 +246,7 @@ def _seed(args, ctx, steps):
         source = ctx.open(args.from_job)
         keep, copied = _carried(source["data"], named, steps, ctx.registry)
         named = {**keep, **named, "from_job": args.from_job}
-        sent = list(source["data"].get("already_sent") or []) + P.own_sends(source)   # posting again is a choice
+        sent = P.carried(source["data"])[0] + P.own_sends(source)   # posting again is a choice
         if sent:
             named["already_sent"] = sent
     return {**defaults, **copied, **named}, named
@@ -405,14 +405,14 @@ def _file_bases(ctx, jid):
 
 
 def _family(ctx, job, warnings=None):
-    """What the other copies of this reel (sources and copies alike) may have sent, as of now. A member that is
-    missing or unreadable is skipped and named in `warnings`."""
-    unreadable = []
-    sends, missing = P.family_sends(job, ctx.jobs(unreadable))
+    """What the other copies of this reel (sources and copies alike) may have sent, as of now. A family member that
+    is missing, unreadable or damaged is named in `warnings`; other jobs that cannot be read are `list`'s business."""
+    sends, missing, damaged = P.family_sends(job, ctx.jobs([]))
     if warnings is not None:
-        warnings += [f"job {w} (not readable: if it is a copy of this reel, its sends are not checked)"
-                     for w in unreadable]
-        warnings += [f"job {jid} is missing: only what was copied from it is checked" for jid in missing]
+        for jid in missing:
+            state = "cannot be read" if (Path(ctx.cfg["jobs_dir"]) / str(jid) / "job.json").exists() else "is missing"
+            warnings.append(f"job {jid} {state}: only what was copied from it is checked")
+        warnings += [f"job {jid} has damaged `already_sent` entries: they are not checked" for jid in damaged]
     return sends
 
 
@@ -533,6 +533,8 @@ def _sent(args, ctx):
                            again_yes_text=args.again_yes_text)
         entry = next(s for s in job["data"]["sent"] if s["target"] == args.target)
         out = {"done": done, "attempt": entry["attempt"]}
+        if args.status == "skipped" and args.target in P.SKIP_TELL:
+            out["tell_owner"] = P.SKIP_TELL[args.target]
         # recorded once; what happened on a stopped job is still saved in the ledger
         if done and job["status"] not in J.TERMINAL and J.current_agent(job) == "send":
             out["decision"] = J.record(job, ctx.registry, "send", {

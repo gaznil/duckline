@@ -14,8 +14,11 @@ Send each target once, after the release yes, and write the ledger after every i
    `ask`: another copy of this reel (its source, or a copy of it) sent or is sending that target, and it was after
    this job's yes or the release message did not name it. Ask them: "Another copy of this reel went to <target>; the
    release message did not name that send. Post it there again?" Yes -> `sent <job> --target <t> --status sending
-   --again-yes-text "<their exact words>"`, then send. No -> `sent <job> --target <t> --status skipped` (if the reel
-   itself is skipped, skip its DM and Hub item too). Every other target is still sent as usual.
+   --again-yes-text "<their exact words>"`, then send. No -> `sent <job> --target <t> --status skipped`. Every
+   other target is still sent as usual. If the reel itself is skipped, its DM and Hub item cannot go out: skip each
+   one with its own `sent ... --status skipped` and pass its `tell_owner` line to the owner; for the Hub item, ask the
+   owner first when no copy sent it (it is not in `already_sent`). The job then ends without results or lessons.
+   A skip is undone with `sent <job> --target <t> --status sending --again-yes-text "<their exact words>"`.
    `warnings` names family jobs that could not be read: tell the owner.
 2. Right BEFORE each platform call: `cli sent <job> --target <t> --status sending`. Then per target by its route:
    - `manual`: write `<job>/post.md` (copy-ready caption + numbered phone steps), status `handed_off`. The next tick
@@ -26,7 +29,8 @@ Send each target once, after the release yes, and write the ledger after every i
      then write the hub piece in the dashboard (`source: "pipeline"`), status `handed_off` + the plan file as id.
      It only edits the plan. `reschedule` in its result lists commands for reposts that are already on YouTube and had
      to move: run each one, or the old and the new video go out at the same time (they are listed again on every
-     `yt-slot` until done). `moved_by_hand` lists videos the owner moved on YouTube: the plan takes that time. After
+     `yt-slot` until done). `moved_by_hand` lists videos whose time differed: the time in the upload ledger wins; to move an
+     uploaded video use `yt_upload reschedule`. After
      an upload limit:
      `cli yt-slot --retry <file> --write`, same rule.
    - `dm.automation`: the config `dm_route` tool, follow gate ON. It is in `waiting` until the reel is posted with its

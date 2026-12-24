@@ -311,7 +311,7 @@ class GuardTest(unittest.TestCase):
         msg = release_message(j, CFG, now=now)
         self.assertIn("DM message: Here is the list", msg)
         self.assertNotIn("DM link", msg)
-        self.assertNotIn("earlier job", msg)
+        self.assertNotIn("another job", msg)
         linked = {**j, "data": {**j["data"], "post": build_post({**DATA, "dm_link": "https://example.com/l"}, CFG)}}
         linked["data"]["already_sent"] = [
             {"target": "instagram.reel", "status": "posted", "id": "M1", "at": "2026-12-20T09:00:00+00:00", "job": "a"},
@@ -321,9 +321,9 @@ class GuardTest(unittest.TestCase):
         msg = release_message(linked, CFG, now=now)
         self.assertIn("DM link: https://example.com/l", msg)
         lines = msg.split("\n")
-        self.assertIn("Already posted in an earlier job: instagram.reel (2026-12-20)", lines)
-        self.assertIn(f"Already handed off in an earlier job: {HUB} (2026-12-19)", lines)
-        self.assertEqual(sum("earlier job" in ln for ln in lines), 2)      # one line per target
+        self.assertIn("Already posted in another job: instagram.reel (2026-12-20)", lines)
+        self.assertIn(f"Already handed off in another job: {HUB} (2026-12-19)", lines)
+        self.assertEqual(sum("another job" in ln for ln in lines), 2)      # one line per target
         self.assertEqual(msg.count("?"), 1)
         self.assertTrue(lines[-1].endswith("(yes / tell me what to change)"))
 
