@@ -443,7 +443,7 @@ class ReviewOne(unittest.TestCase):
         code, made = run(["new", "mini", "--from-job", jid], self.root)
         self.assertEqual(code, 0, made)
         data = json.loads(self.job_file(made["id"]).read_text(encoding="utf-8"))["data"]
-        self.assertEqual(sorted(data), ["angle", "camera", "hook_index", "preset", "topic"])    # no step writes hooks
+        self.assertEqual(sorted(data), ["angle", "camera", "from_job", "hook_index", "preset", "topic"])  # no step writes hooks
         self.assertEqual(run(["set", made["id"], "scriptId=new"], self.root)[0], 0)
 
     def test_copied_job_folder_is_refused_and_listed_as_broken(self):          # 4

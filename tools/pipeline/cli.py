@@ -15,8 +15,18 @@ reject <job> <agent> --notes s [--to <earlier agent>]
 set <job> key=value...                  dashboard ids (scriptId, postId, briefId); step-owned keys refused
 style <job> <preset> [--camera faceless|facecam]   switch the edit style of this one reel
 fail <job> --reason s    cancel <job>    list [--due]    where <job>    presets (with "ready": true|false)
-Added by later tasks: check, video-prep, align, package, release, send-plan, sent, log, yt-slot, health,
-winners (Phase 3) and demo (Phase 7)."""
+
+check <job> <agent> --output J          code checks of a maker output; writes only its checks file
+video-prep <job>                        <job>/video/ from the preset's kit + the voice track
+align <job> [--stt-json J]              word clock, recorded
+package <job>    release <job>          build the post; the one message that asks for the yes
+send-plan <job>                         what to send now, what to look up first
+sent <job> --target T --status sending|posted|handed_off|queued|failed [--id --error --at --verified-absent N]
+caption-hash <job>    sent-ids    dup-check --reel J --docs J          the double-post guards
+yt-slot (--approved-at ISO | --job ID) [--plan F --add J --write --ledger F --now ISO] | --retry FILE
+                                        edits the YouTube plan file and prints commands; never uploads
+health    winners --agent A [--account X --n N]    log <job>
+Added later: demo (Phase 7)."""
 import argparse
 import contextlib
 import hashlib
@@ -29,11 +39,18 @@ import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 
+from tools.pipeline import align as A
+from tools.pipeline import checks as K
 from tools.pipeline import doctor as D
+from tools.pipeline import health as H
 from tools.pipeline import job as J
-from tools.pipeline.config import ConfigError, default_config, load_config
+from tools.pipeline import post as P
+from tools.pipeline import video as V
+from tools.pipeline import yt_slot as Y
+from tools.pipeline.config import ConfigError, default_config, load_config, parse_tz
 from tools.pipeline.presets import NoStyle, check_preset, fitting, is_ready, kit_dir, load_presets, pick_style
 from tools.pipeline.workflow import load_json, load_registry, load_workflow, validate
+from tools.sos import yt_upload
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -164,8 +181,28 @@ class Ctx:
     def job_files(self):
         return sorted(Path(self.cfg["jobs_dir"]).glob("*/job.json"))
 
-    def jobs(self):
-        return [J.load(p) for p in self.job_files()]
+    def jobs(self, warnings=None):
+        """Every job. One that cannot be read raises; with a `warnings` list it is skipped and named there."""
+        jobs = []
+        for path in self.job_files():
+            try:
+                job = J.load(path)
+                if warnings is not None:
+                    _check_shape(job)
+            except (OSError, ValueError) as e:
+                if warnings is None:
+                    raise
+                warnings.append(f"{path.parent.name}: {_message(e)}")
+                continue
+            jobs.append(job)
+        return jobs
+
+
+def _check_shape(job):
+    """What the numbers and the originality check read from a job."""
+    if not (isinstance(job.get("data"), dict) and isinstance(job.get("history"), dict)
+            and isinstance(job.get("created"), str) and isinstance(job.get("workflow"), str)):
+        raise ValueError("job.json is missing data, history, created or workflow")
 
 
 def _carried(data, named, steps, registry):
@@ -184,14 +221,6 @@ def _carried(data, named, steps, registry):
     if "hook_index" in data and not any("hooks" in w for w in writes):
         keep["hook_index"] = data["hook_index"]
     return keep, copied
-
-
-def _already_sent(job):
-    """What the source job, or one before it, may have sent (every ledger entry that is not `failed`): the new
-    job's release message names it, so posting again is the owner's choice."""
-    now = [{**{k: s.get(k) for k in ("target", "status", "id", "at")}, "job": job["id"]}
-           for s in job["data"].get("sent") or [] if s.get("status") != "failed"]
-    return list(job["data"].get("already_sent") or []) + now
 
 
 def _makes_video(steps):
@@ -215,8 +244,8 @@ def _seed(args, ctx, steps):
     if args.from_job:
         source = ctx.open(args.from_job)
         keep, copied = _carried(source["data"], named, steps, ctx.registry)
-        named = {**keep, **named}
-        sent = _already_sent(source)
+        named = {**keep, **named, "from_job": args.from_job}
+        sent = list(source["data"].get("already_sent") or []) + P.own_sends(source)   # posting again is a choice
         if sent:
             named["already_sent"] = sent
     return {**defaults, **copied, **named}, named
@@ -264,6 +293,7 @@ def build_parser():
     sub.add_parser("presets")
     p = sub.add_parser("style")
     p.add_argument("job"); p.add_argument("preset"); p.add_argument("--camera", choices=("faceless", "facecam"))
+    _tool_parsers(sub)
     # PARSERS-END (Phase 3 tasks add their parsers above this line)
     return ap
 
@@ -336,6 +366,270 @@ def _pairs(pairs):
     return out
 
 
+# ---------- tool commands ----------
+def _tool_parsers(sub):
+    for name in ("video-prep", "package", "release", "send-plan", "caption-hash", "log"):
+        sub.add_parser(name).add_argument("job")
+    for name in ("sent-ids", "health"):
+        sub.add_parser(name)
+    p = sub.add_parser("check")
+    p.add_argument("job"); p.add_argument("agent"); p.add_argument("--output", required=True)
+    p = sub.add_parser("align")
+    p.add_argument("job"); p.add_argument("--stt-json", help="use this speech-to-text result instead of running STT")
+    p = sub.add_parser("sent")
+    p.add_argument("job"); p.add_argument("--target", required=True); p.add_argument("--status", required=True)
+    p.add_argument("--id"); p.add_argument("--error"); p.add_argument("--at")
+    p.add_argument("--verified-absent", type=int, metavar="N",
+                   help="you looked up attempt N (send-plan's `attempt`) and it is not there")
+    p = sub.add_parser("yt-slot")
+    p.add_argument("--approved-at"); p.add_argument("--job"); p.add_argument("--plan")
+    p.add_argument("--add", help='{"file", "title", optional "description", "tags", "lang", "playlist"}')
+    p.add_argument("--write", action="store_true")
+    p.add_argument("--retry", metavar="FILE", help="re-slot this fresh item after uploadLimitExceeded if its slot "
+                                                   "is < 1 h away")
+    p.add_argument("--ledger", help="yt_upload's ledger (default $SOS_HOME/yt_uploaded.json)")
+    p.add_argument("--now", help="ISO time with zone (default: now); the slot counts from max(yes, now)")
+    p = sub.add_parser("dup-check")
+    p.add_argument("--reel", required=True, help='{"id", "caption"} of a new IG reel')
+    p.add_argument("--docs", required=True, help="the dashboard posts docs (list)")
+    p = sub.add_parser("winners")
+    p.add_argument("--agent", required=True); p.add_argument("--account"); p.add_argument("--n", type=int, default=1)
+
+
+def _file_bases(ctx, jid):
+    return [ctx.job_path(jid).parent, ctx.root]
+
+
+def _earlier(ctx, job):
+    """Put the up-to-date earlier sends on the job (from the jobs it was copied from)."""
+    def open_job(jid):
+        return ctx.open(jid) if ctx.job_path(jid).exists() else None
+    sent = P.earlier_sends(job, open_job)
+    if sent:
+        job["data"]["already_sent"] = sent
+    return sent
+
+
+def _check(args, ctx):
+    job = ctx.open(args.job)
+    if args.agent not in ctx.registry:
+        raise ValueError(f"unknown agent '{args.agent}'")
+    name = ctx.registry[args.agent].get("checks")
+    if not name:
+        raise ValueError(f"{args.agent} has no code checks")
+    output = json_arg(args.output)
+    warnings = []
+    res = K.run(name, output, job, ctx.cfg, ctx.root, jobs=ctx.jobs(warnings))   # a machine problem raises here
+    res.update(check_stamp(job, output))                            # after the checks: they may write files
+    if args.agent == "render" and not res["ok"]:
+        res["fix"] = K.render_fix(res["failures"])                  # remix / rewind:storyboard / owner (E16)
+    path = ctx.checks_path(args.job, args.agent, job)
+    path.write_text(json.dumps(res, ensure_ascii=False, indent=2), encoding="utf-8")
+    _out({"checks": res, "path": str(path), **({"warnings": warnings} if warnings else {})})
+    return 0
+
+
+def _kit(ctx, job):
+    preset = K.job_preset(ctx.root, ctx.cfg, job)
+    if not preset:
+        raise ValueError(f"job {job['id']} has no known edit style (preset '{job['data'].get('preset')}'): "
+                         "set one with `style`")
+    return kit_dir(ctx.root, preset)
+
+
+def _video_prep(args, ctx):
+    ctx.open(args.job)                                              # a typo must not create a folder
+    path = ctx.job_path(args.job)
+    with J.locked(path):                                            # two runs would copy over each other
+        job = ctx.open(args.job)
+        out = V.prepare(path.parent, _kit(ctx, job), job["data"]["media"]["path"], ctx.cfg,
+                        style=job["data"].get("preset"))
+    _out(out)
+    return 0
+
+
+def _align(args, ctx):
+    job = ctx.open(args.job)
+    J.ensure_can_record(job, ctx.registry, "align")                 # before any measuring or paid STT call
+    data = job["data"]
+    media = data["media"]
+    gaps = K.intervals(media["path"], "silence", ctx.cfg)           # no ffmpeg = an error, never a fail (E10)
+    peak_db = K.peak(media["path"], ctx.cfg)
+    duration = media.get("duration")
+    if args.stt_json:
+        stt = json_arg(args.stt_json)
+    else:
+        duration = float(duration or K.ffprobe(media["path"], ctx.cfg)["duration"] or 0)
+        if duration <= 0:
+            raise ValueError(f"cannot read the length of {media['path']}")
+        kit = K.skill_module(ctx.root, _kit(ctx, job) / "stt.py")
+        with contextlib.redirect_stdout(sys.stderr):                # whatever a kit prints, stdout stays JSON
+            stt = A.transcribe(kit, media["path"], ctx.cfg, data.get("spoken") or data["script"], duration)
+    res = A.word_clock(stt, data["script"], data.get("spoken"), ctx.cfg, duration)
+    checks = K.check_align(res, gaps, peak_db, ctx.cfg)
+
+    def do(now):
+        J.ensure_can_record(now, ctx.registry, "align")
+        if now.get("rewinds", 0) != job.get("rewinds", 0):
+            raise ValueError("the job was rejected while align ran: run align again")
+        words = ctx.job_path(args.job).parent / "words.json"
+        words.write_text(json.dumps(res, ensure_ascii=False, indent=2), encoding="utf-8")
+        output = {"words": str(words), "needs_yes": res["needs_yes"],
+                  "align": {"match": res["match"], "wer": res["wer"], "engine": stt.get("engine")}}
+        return {"decision": J.record(now, ctx.registry, "align", output, checks=checks), "checks": checks,
+                "words": str(words)}
+    return _mutate(ctx, args.job, do)
+
+
+def _package(args, ctx):
+    def do(job):
+        J.ensure_can_record(job, ctx.registry, "package")
+        post = P.build_post(job["data"], ctx.cfg, workflow=job["workflow"])
+        for key in ("video", "cover"):
+            post[key] = P.absolute(post[key], _file_bases(ctx, args.job))
+        checks = K.run("package", {"post": post}, job, ctx.cfg, ctx.root)
+        return {"decision": J.record(job, ctx.registry, "package", {"post": post}, checks=checks),
+                "checks": checks, "post": post}
+    return _mutate(ctx, args.job, do)
+
+
+def _release(args, ctx):
+    def do(job):
+        J.ensure_can_record(job, ctx.registry, "release")
+        _earlier(ctx, job)
+        probe = K.job_preset(ctx.root, ctx.cfg, job).get("probe", True)
+        msg = P.release_message(job, ctx.cfg, probe=probe, bases=_file_bases(ctx, args.job))
+        return {"decision": J.record(job, ctx.registry, "release", {"release": {"message": msg}}), "message": msg}
+    return _mutate(ctx, args.job, do)
+
+
+def _send_plan(args, ctx):
+    job = ctx.open(args.job)
+    plan = P.send_plan(job)
+    sent = _earlier(ctx, job)
+    _out({**plan, "already_sent": sent} if sent else plan)
+    return 0
+
+
+def _sent(args, ctx):
+    def do(job):
+        done = P.mark_sent(job, args.target, args.status, ref=args.id, error=args.error, at=args.at,
+                           verified_absent=args.verified_absent)
+        entry = next(s for s in job["data"]["sent"] if s["target"] == args.target)
+        out = {"done": done, "attempt": entry["attempt"]}
+        # recorded once; what happened on a stopped job is still saved in the ledger
+        if done and job["status"] not in J.TERMINAL and J.current_agent(job) == "send":
+            out["decision"] = J.record(job, ctx.registry, "send", {
+                "sent": job["data"]["sent"], "published_at": job["data"].get("published_at"),
+                "published": job["data"].get("published", {})})
+        return out
+    return _mutate(ctx, args.job, do)
+
+
+def _plan_file(args, ctx):
+    src = args.plan or ctx.cfg["youtube_plan"]
+    if args.write and not src:
+        raise ValueError("--write needs --plan or config youtube_plan")
+    return Path(src) if src else None
+
+
+def _write_plan(path, plan):
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(plan, ensure_ascii=False, indent=1), encoding="utf-8")
+    J.replace(tmp, path)
+
+
+def _yt_commands(args, moved):
+    """The reschedule commands for moved reposts that are already uploaded (F8). Printed, never run."""
+    if not moved:
+        return []
+    ledger = Path(args.ledger) if args.ledger else yt_upload.LEDGER
+    return Y.reschedules(moved, json.loads(ledger.read_text(encoding="utf-8-sig")) if ledger.exists() else {})
+
+
+def _yt_add(args, ctx, plan, now, tz, times):
+    job = ctx.open(args.job) if args.job else None
+    open_for_hub = P.hub_open(job) if job else True                 # no yes = nothing is scheduled
+    approved = args.approved_at or (job["history"]["release"]["approved_at"] if job else None)
+    if not approved:
+        raise ValueError("yt-slot needs --approved-at or --job (a job with an approved release)")
+    item = json_arg(args.add) if args.add else (P.hub_item(job) if job and args.write else None)
+    if not open_for_hub:
+        have = Y.fresh_of(plan, args.job)
+        return {"slot": have and have["publishAt"], "displaced": [], "already": True, "added": False}
+    return Y.schedule(plan, item, args.job, datetime.fromisoformat(approved), now, tz, *times)
+
+
+def _yt_retry(args, plan, now, tz, times):
+    new = Y.retry_slot(plan, args.retry, now, tz, *times)           # None = the slot is kept (E5)
+    return {"slot": new and new["slot"].isoformat(), "displaced": new["moved"] if new else [], "already": False,
+            "added": bool(new)}
+
+
+def _yt_slot(args, ctx):
+    tz = parse_tz(ctx.cfg["timezone"])
+    times = (ctx.cfg["youtube_slot"]["cutoff"], ctx.cfg["youtube_slot"]["time"])
+    now = datetime.fromisoformat(args.now) if args.now else datetime.now(timezone.utc)
+    path = _plan_file(args, ctx)
+    with J.locked(path) if args.write else contextlib.nullcontext():
+        plan = P.load_plan(path)
+        res = _yt_retry(args, plan, now, tz, times) if args.retry else _yt_add(args, ctx, plan, now, tz, times)
+        written = args.write and res.pop("added")
+        if written:
+            _write_plan(path, plan)
+    res.pop("added", None)
+    # a preview moves nothing, so it must not hand out commands that would
+    _out({**res, "written": written, "reschedule": _yt_commands(args, res["displaced"] if written else [])})
+    return 0
+
+
+def _caption_hash(args, ctx):
+    _out({"captionHash": P.caption_hash(ctx.open(args.job)["data"]["post"]["caption"])})
+    return 0
+
+
+def _dup_check(args, ctx):
+    reel, docs = json_arg(args.reel), json_arg(args.docs)
+    if not isinstance(reel, dict) or not isinstance(docs, list) or not all(isinstance(d, dict) for d in docs):
+        raise ValueError('dup-check needs --reel {"id", "caption"} and --docs as a list of posts docs')
+    _out(P.skip_import(reel, docs))
+    return 0
+
+
+def _sent_ids(args, ctx):
+    _out(P.pipeline_media_ids(ctx.jobs()))                          # an unreadable job fails it: double-post guard
+    return 0
+
+
+def _health(args, ctx):
+    warnings = []
+    jobs = ctx.jobs(warnings)
+    _out({"agents": H.agent_health(jobs), "jobs": H.job_costs(jobs),
+          **({"warnings": warnings} if warnings else {})})
+    return 0
+
+
+def _winners(args, ctx):
+    lines, warnings = H.read_log(ctx.cfg["results_log"])
+    top = H.top_winners(lines, args.agent, account=args.account, n=args.n)
+    _out({"winners": top, "warnings": warnings} if warnings else top)
+    return 0
+
+
+def _log(args, ctx):
+    def do(job):
+        J.ensure_can_record(job, ctx.registry, "log")               # BEFORE the append: no duplicate lines
+        H.append_log(ctx.cfg["results_log"], H.log_line(job, datetime.now(timezone.utc).isoformat(timespec="seconds")))
+        return {"decision": J.record(job, ctx.registry, "log", {"log_id": job["id"]})}
+    return _mutate(ctx, args.job, do)
+
+
+TOOL_COMMANDS = {"check": _check, "video-prep": _video_prep, "align": _align, "package": _package,
+                 "release": _release, "send-plan": _send_plan, "sent": _sent, "yt-slot": _yt_slot,
+                 "caption-hash": _caption_hash, "dup-check": _dup_check, "sent-ids": _sent_ids,
+                 "health": _health, "winners": _winners, "log": _log}
+
+
 def run(args, root, ctx=None):
     if args.cmd == "doctor":
         cfg, err = None, None
@@ -394,6 +688,8 @@ def run(args, root, ctx=None):
         _out({"line": J.where_line(ctx.open(args.job), ctx.registry)})
         return 0
     elif args.cmd == "record":
+        if args.agent == "send":                        # a recorded list would replace the ledger
+            raise ValueError("`send` is recorded by `sent <job> --target ... --status ...`, never by hand")
         output = json_arg(args.output)
         return _mutate(ctx, args.job, lambda job: {"decision": J.record(
             job, ctx.registry, args.agent, output, checks=_checks_for(ctx, job, args.agent, output),
@@ -402,8 +698,10 @@ def run(args, root, ctx=None):
         edits = json_arg(args.edits)
 
         def do(job):
+            if args.agent == "release" and P.release_edit_errors(edits):
+                raise ValueError("; ".join(P.release_edit_errors(edits)))
             if edits and "post" in edits:               # caption change at release: re-check, never rewind (E14)
-                from tools.pipeline import checks as K
+                from tools.pipeline import checks as K  # looked up at call time: the tests swap the module
                 res = K.run("package", {"post": edits["post"]}, job, ctx.cfg, ctx.root)
                 if not res["ok"]:
                     raise ValueError(f"edited post fails the package checks: {res['failures']}")
@@ -436,6 +734,8 @@ def run(args, root, ctx=None):
             J.switch_preset(job, ctx.registry, args.preset, camera=args.camera)
             return {"preset": args.preset, "status": job["status"]}
         return _mutate(ctx, args.job, do)
+    elif args.cmd in TOOL_COMMANDS:
+        return TOOL_COMMANDS[args.cmd](args, ctx)
     # COMMANDS-END (Phase 3 tasks add their elif branches above this line)
     else:
         raise ValueError(f"unknown command {args.cmd}")

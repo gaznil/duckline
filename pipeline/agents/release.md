@@ -11,7 +11,8 @@ None.
    no probe, ONE question.
 2. Show it as is. The owner's yes -> `approve <job> release --by chat --yes-text "<their exact words>"`.
    A caption change -> `approve <job> release --by chat --yes-text "<their words>" --edits '{"post": <post with the
-   new caption>}'` (the package checks run again on it; never a rewind). Other changes -> `reject <job> release --to
+   new caption>}'` (the package checks run again on it; never a rewind; only `post` can be edited here, a
+   `hook_index` edit is refused). Other changes -> `reject <job> release --to
    <agent> --notes "<their words>"` (refused once anything is posted: start a new job with `--from-job`).
 
 ## Output
