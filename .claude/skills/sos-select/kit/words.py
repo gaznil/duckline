@@ -17,13 +17,14 @@ MAX_CHARS, MAX_WORDS, GAP_S = 22, 4, 0.35
 PHRASE_CHARS = 44            # a whole translated line: about two caption lines in the engine
 JOINERS = "\u200c\u200d"
 MID_SENTENCE = ",;:-\u2013\u2014\u060c\u3001\uff0c"           # a sentence end replaces these
+QUOTES = '"\''
 SENTENCE_END = ".?!।॥…؟。"      # the same rule in stt.py and words.py (each file stands alone)
 
 
 def ends_sentence(text):
     """Ends with . ? ! (or the mark of another script), also with closing quotes or brackets after it."""
     i = len(text)
-    while i and (text[i - 1] in "\"'" or unicodedata.category(text[i - 1]) in ("Pe", "Pf", "Pi")):
+    while i and (text[i - 1] in QUOTES or unicodedata.category(text[i - 1]) in ("Pe", "Pf", "Pi")):
         i -= 1
     return i > 0 and text[i - 1] in SENTENCE_END
 
@@ -78,15 +79,22 @@ def checked_boxes(boxes):
 
 
 def drop_words(words, drop):
-    """Without the dropped words; a dropped word's sentence end stays, on the word kept before it."""
+    """Without the dropped words. A dropped word's sentence end stays: on the last kept word with letters or
+    numbers, and a dash or comma left standing after that word goes."""
     out = []
     for w in words:
         if key(w["w"]) not in drop:
             out.append(w)
-        elif out and ends_sentence(w["w"]) and not ends_sentence(out[-1]["w"]):
-            post = split_word(w["w"])[2]
-            mark = post[next(i for i, c in enumerate(post) if c in SENTENCE_END):]
-            out[-1] = {**out[-1], "w": out[-1]["w"].rstrip(MID_SENTENCE) + mark}
+            continue
+        at = next((i for i in range(len(out) - 1, -1, -1) if key(out[i]["w"])), None)
+        if at is None or not ends_sentence(w["w"]) or any(ends_sentence(x["w"]) for x in out[at:]):
+            continue
+        pre, _, post = split_word(w["w"])
+        mark = post[next(i for i, c in enumerate(post) if c in SENTENCE_END):]
+        if any(c in QUOTES or unicodedata.category(c) in ("Ps", "Pi", "Pf") for c in pre):
+            mark = mark[:len(mark) - len(mark.lstrip(SENTENCE_END))]     # its opening quote is gone with it
+        out[at] = {**out[at], "w": out[at]["w"].rstrip(MID_SENTENCE) + mark}
+        out[at + 1:] = [x for x in out[at + 1:] if x["w"].strip(MID_SENTENCE)]
     return out
 
 
@@ -98,34 +106,50 @@ def wrap(pre, dst, post):
     return pre + dst + post[n:]
 
 
+def crosses_end(seq, tokens, dst=""):
+    """True when merging `seq` would swallow a sentence end that the fix entry is not written with: neither its own
+    token at that place (`tokens`) nor the same word in `dst` ("Dr. Smith") carries a mark."""
+    return any(ends_sentence(w["w"]) and not ends_sentence(token)
+               and not any(key(d) == key(w["w"]) and ends_sentence(d) for d in dst.split())
+               for w, token in zip(seq[:-1], tokens))
+
+
+def warn_not_merged(what, seq):
+    said = " ".join(w["w"] for w in seq)
+    print(f'words: warning: {what} not done across a sentence end: "{said}"', file=sys.stderr)
+
+
 def apply_fix(words, fix):
-    """Nothing is merged across a sentence end."""
+    """Nothing is merged across a sentence end, unless the fix entry is written with that mark; else a warning."""
     drop = {key(d) for d in fix.get("drop", [])} - {""}        # "" would match every bare punctuation mark
     words = drop_words(words, drop)
     for a, b in fix.get("glue", []):
         out = []
         for w in words:
-            if out and key(a) and key(b) and key(out[-1]["w"]) == key(a) and key(w["w"]) == key(b) \
-                    and not ends_sentence(out[-1]["w"]):
-                out[-1] = {"w": out[-1]["w"].rstrip() + w["w"], "s": out[-1]["s"], "e": w["e"]}
-            else:
-                out.append(w)
+            if out and key(a) and key(b) and key(out[-1]["w"]) == key(a) and key(w["w"]) == key(b):
+                if not crosses_end([out[-1], w], [a]):
+                    out[-1] = {"w": out[-1]["w"].rstrip() + w["w"], "s": out[-1]["s"], "e": w["e"]}
+                    continue
+                warn_not_merged(f'glue "{a}" + "{b}"', [out[-1], w])
+            out.append(w)
         words = out
     for src, dst in fix.get("replace", {}).items():
-        want = [key(s) for s in src.split()]
+        tokens = src.split()
+        want = [key(t) for t in tokens]
         n = len(want)
         if not n or "" in want:
             continue
         out, i = [], 0
         while i < len(words):
             seq = words[i:i + n]
-            if len(seq) == n and [key(w["w"]) for w in seq] == want \
-                    and not any(ends_sentence(w["w"]) for w in seq[:-1]):
-                pre, post = split_word(seq[0]["w"])[0], split_word(seq[-1]["w"])[2]
-                out.append({"w": wrap(pre, dst, post), "s": seq[0]["s"], "e": seq[-1]["e"]})
-                i += n
-            else:
-                out.append(words[i]); i += 1
+            if len(seq) == n and [key(w["w"]) for w in seq] == want:
+                if not crosses_end(seq, tokens, dst):
+                    pre, post = split_word(seq[0]["w"])[0], split_word(seq[-1]["w"])[2]
+                    out.append({"w": wrap(pre, dst, post), "s": seq[0]["s"], "e": seq[-1]["e"]})
+                    i += n
+                    continue
+                warn_not_merged(f'replace "{src}"', seq)
+            out.append(words[i]); i += 1
         words = out
     return words
 
@@ -144,19 +168,26 @@ def phrases(words, max_chars=MAX_CHARS, max_words=MAX_WORDS, gap=GAP_S):
 
 
 def mark_boxes(phr, boxes):
-    """An entry of several words boxes consecutive words of one phrase ("box" = their number). At most one box per
-    phrase: the first place, the longest entry there. An entry found in no phrase is named on stderr."""
-    want = sorted(((b, [key(t) for t in b.split()]) for b in boxes), key=lambda x: -len(x[1]))
+    """An entry boxes the run of words of one phrase that spells it: "free tools" covers two words, or the one word
+    "free-tools" ("box" = the number of words). At most one box per phrase: the first place, the longest run there.
+    An entry found in no phrase is named on stderr."""
+    want = {b: "".join(key(t) for t in b.split()) for b in boxes}
     found = set()
     for p in phr:
         keys, boxed = [key(w["w"]) for w in p], False
         for k, w in enumerate(p):
-            for entry, seq in want:
-                if any(seq) and keys[k:k + len(seq)] == seq:
-                    found.add(entry)
-                    if not boxed:
-                        w["box"], boxed = len(seq), True
-    for entry in dict.fromkeys(boxes):
+            if not keys[k]:                                    # a box never starts or ends on a bare mark
+                continue
+            joined, longest = "", 0
+            for n, last in enumerate(keys[k:], 1):
+                joined += last
+                hits = [entry for entry, spelled in want.items() if last and spelled == joined]
+                if hits:
+                    found.update(hits)
+                    longest = n
+            if longest and not boxed:
+                w["box"], boxed = longest, True
+    for entry in want:
         if entry not in found:
             print(f'words: warning: no phrase holds the box entry "{entry}"', file=sys.stderr)
     return phr

@@ -598,8 +598,8 @@ class Review(unittest.TestCase):
         self.assertEqual(src[0]["w"], "agree")                               # the input is not changed
 
     def test_replace_and_glue_stop_at_a_sentence_end(self):                  # item 7
-        self.assertEqual(self.fixed(["chat.", "GPT"], replace={"chat gpt": "ChatGPT"}), ["chat.", "GPT"])
-        self.assertEqual(self.fixed(["Note.", "Book"], glue=[["Note", "book"]]), ["Note.", "Book"])
+        self.assertEqual(self.warned(["chat.", "GPT"], replace={"chat gpt": "ChatGPT"})[0], ["chat.", "GPT"])
+        self.assertEqual(self.warned(["Note.", "Book"], glue=[["Note", "book"]])[0], ["Note.", "Book"])
 
     def boxed(self, toks, entries):
         err = io.StringIO()
@@ -619,6 +619,53 @@ class Review(unittest.TestCase):
         self.assertEqual(got, [("free", 1)])
         self.assertEqual(len(err.strip().splitlines()), 2)
         self.assertIn("paid", err)
+
+    def test_a_box_entry_held_by_one_word(self):                             # round 2, item 1
+        for dst, entry in (("Chat GPT", "Chat GPT"), ("free tools", "free tools")):
+            out = words.apply_fix(ws("try", "chat", "gpt"), {"replace": {"chat gpt": dst}})
+            err = io.StringIO()
+            with redirect_stderr(err):
+                ph = words.mark_boxes(words.phrases(out), [entry])
+            self.assertEqual(([w.get("box") for p in ph for w in p], err.getvalue()), ([None, 1], ""), dst)
+        self.assertEqual(self.boxed(["chatgpt"], ["Chat GPT"]), ([("chatgpt", 1)], ""))
+        self.assertEqual(self.boxed(["chat-gpt,"], ["chat gpt"]), ([("chat-gpt,", 1)], ""))
+        self.assertEqual(self.boxed(["free", "tools"], ["free tools"]), ([("free", 2)], ""))
+        self.assertEqual(self.boxed(["Q", "&", "A"], ["Q & A"]), ([("Q", 3)], ""))
+        self.assertEqual(self.boxed(["—", "free"], ["free"]), ([("free", 1)], ""))     # never starts on a dash
+
+    def warned(self, toks, **fix):
+        err = io.StringIO()
+        with redirect_stderr(err):
+            out = self.fixed(toks, **fix)
+        return out, err.getvalue().strip().splitlines()
+
+    def test_a_fix_stopped_by_a_sentence_end_is_named(self):                 # round 2, item 2
+        for toks, fix in ((["chat.", "GPT"], {"replace": {"chat gpt": "ChatGPT"}}),
+                          (["A.", "I."], {"replace": {"a i": "AI"}}),
+                          (["Note.", "book"], {"glue": [["Note", "book"]]})):
+            out, err = self.warned(toks, **fix)
+            self.assertEqual(out, toks)
+            self.assertEqual(len(err), 1, err)
+            self.assertTrue(err[0].startswith("words: warning: ") and "sentence end" in err[0], err[0])
+
+    def test_a_fix_written_with_the_dot_is_done(self):                       # round 2, item 2
+        for toks, fix, want in ((["Dr.", "Smith"], {"replace": {"dr smith": "Dr. Smith"}}, ["Dr. Smith"]),
+                                (["Dr.", "Smith"], {"replace": {"Dr. Smith": "Dr Smith"}}, ["Dr Smith"]),
+                                (["A.", "I."], {"replace": {"a i": "A. I."}}, ["A. I."]),
+                                (["A.", "I."], {"replace": {"a. i.": "AI"}}, ["AI."]),
+                                (["Dr.", "Smith"], {"glue": [["Dr.", "Smith"]]}, ["Dr.Smith"])):
+            self.assertEqual(self.warned(toks, **fix), (want, []), fix)
+
+    def test_a_dropped_quoted_word_moves_only_the_mark(self):                # round 2, item 3
+        self.assertEqual(self.fixed(["Listen", '"Um."'], drop=["um"]), ["Listen."])
+        self.assertEqual(self.fixed(["Listen", "“Um?!”"], drop=["um"]), ["Listen?!"])
+        self.assertEqual(self.fixed(["see", "(um.)"], drop=["um"]), ["see."])
+
+    def test_the_moved_mark_goes_to_a_word_never_to_a_dash(self):            # round 2, item 4
+        self.assertEqual(self.fixed(["agree", "—", "um.", "Next"], drop=["um"]), ["agree.", "Next"])
+        self.assertEqual(self.fixed(["agree.", "—", "um."], drop=["um"]), ["agree.", "—"])
+        self.assertEqual(self.fixed(["Q", "&", "um."], drop=["um"]), ["Q.", "&"])
+        self.assertEqual(self.fixed(["—", "um.", "Next"], drop=["um"]), ["—", "Next"])
 
     def test_scenes_reads_what_the_pipeline_checks_read(self):               # item 6
         def outcome(fn):
