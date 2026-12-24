@@ -19,10 +19,11 @@ A page that sees problems only the maker can fix writes, instead of the list, on
 {"error": "assets/scenes.js: shots 1 and 2 overlap (2 s to 3 s): shots must touch. phrase 4 is empty."}
 ```
 
-All problems, one sentence each. The storyboard or cover check then FAILS with that text (feedback for the maker);
+All problems, one sentence each (scenes.js without `duration` fails the same way, before the page is opened). The storyboard or cover check then FAILS with that text (feedback for the maker);
 it is never a machine error. The select kit reports: shots that do not start at 0, touch or end at `duration`, a
-first shot without a card, a card whose `at` / `out` is outside its shot or that leaves the shot without a card, a
-card too tall to fit, an empty or untimed phrase, and a caption too long for two lines.
+first shot without a card, a card whose `at` / `out` is outside its shot, more than 0.25 s with no card and no
+caption, a field of the wrong type, a card too tall to fit, an empty or untimed phrase, and a caption too long for
+two lines.
 
 Who reads it: `tools/pipeline/checks.py` `chrome_rects` -> `parse_probe` (refuses anything else) ->
 `check_storyboard` (every box inside the SAFE BOX of `instagram.md`) and `check_cover` (inside the 3:4 grid crop,

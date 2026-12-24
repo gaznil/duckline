@@ -1059,7 +1059,7 @@ class ChromeProbe(unittest.TestCase):
               "shots 2 and 3 overlap", "shot 3 card 1: out", "end at 8 s", "phrase 1 is empty"]),
             ([{"a": 0, "b": 9, "cards": []}], [[{"w": "no times"}]],
              ["first shot needs a card", "phrase 1: every word needs"]),
-            ([{"a": 0, "b": 9, "cards": [card(out=2)]}], [], ["shot 1: no card from 2 s to 9 s"]),
+            ([{"a": 0, "b": 9, "cards": [card(out=2)]}], [], ["nothing on screen from 2 s to 9 s: no card and no caption"]),
         ]
         for shots, phrases, wanted in cases:
             self.scenes(shots, phrases)
@@ -1069,6 +1069,83 @@ class ChromeProbe(unittest.TestCase):
                 self.assertIn(w, str(e.exception))
             self.assertGreaterEqual(self.ask("?t=1", 'document.querySelectorAll(".card").length'),
                                     sum(len(x["cards"]) for x in shots))         # the page still shows what it can
+
+    SAID = [[{"w": "hello", "s": 0.0, "e": 9.0}]]        # a caption that runs the whole video
+
+    def says(self, shots, phrases, times=(1,)):
+        """One page load: (the problem text, "" when there is none; the card opacities at each time)."""
+        self.scenes(shots, phrases)
+        said, seen = self.ask("?t=1&probe=1", '[document.getElementById("probe").textContent, %s.map(function (t) {'
+                              ' window.__renderAt(t);'
+                              ' return [...document.querySelectorAll(".card")].map(e => +e.style.opacity); })]'
+                              % json.dumps(list(times)))
+        probe = json.loads(said)
+        return (probe["error"] if isinstance(probe, dict) else ""), seen
+
+    def test_a_card_that_leaves_at_the_end_of_its_shot_is_held(self):           # round 2, N1a
+        card = {"y": 520, "title": "A card"}
+        late = {"a": 3, "b": 9, "cards": [{**card, "at": 2}]}
+        cases = [([{"a": 0, "b": 3, "cards": [{**card, "out": out}]}, late], (2.9, 2.9999, 3, 4, 4.9), [1, 0])
+                 for out in (3, 2.8)]
+        cases.append(([{"a": 0, "b": 3, "cards": [{**card, "out": 3}]}, {"a": 3, "b": 9}], (2.9999, 3, 5, 8.9), [1]))
+        for shots, times, want in cases:
+            for phrases in ([], self.SAID):
+                self.assertEqual(self.says(shots, phrases, times), ("", [want] * len(times)), (shots, phrases))
+
+    def test_a_stretch_with_no_card_and_no_caption_is_a_problem(self):          # round 2, N1b
+        card = {"y": 520, "title": "A card"}
+        for out in (1, 2.7):                                        # gone before the end: nothing is left to hold
+            for second in ({"a": 3, "b": 9, "cards": [{**card, "at": 2}]}, {"a": 3, "b": 9}):
+                shots = [{"a": 0, "b": 3, "cards": [{**card, "out": out}]}, second]
+                end = "5 s" if "cards" in second else "9 s"
+                self.assertIn(f"nothing on screen from {out} s to {end}: no card and no caption", self.says(shots, [])[0])
+                self.assertEqual(self.says(shots, self.SAID)[0], "", shots)         # a caption alone is allowed
+        part = [[{"w": "hello", "s": 0.0, "e": 2.0}]]                # hidden 0.8 s after its last word
+        shots = [{"a": 0, "b": 3, "cards": [{**card, "out": 1}]}, {"a": 3, "b": 9, "cards": [{**card, "at": 2}]}]
+        self.assertIn("nothing on screen from 2.8 s to 5 s", self.says(shots, part)[0])
+        two = [[{"w": "one", "s": 0.0, "e": 1.0}], [{"w": "two", "s": 4.0, "e": 5.0}]]
+        self.assertIn("nothing on screen from 1.8 s to 4 s", self.says(shots, two)[0])
+        self.assertEqual(self.says([{"a": 0, "b": 9, "cards": [{**card, "out": 8.8}]}], [])[0], "")   # 0.2 s only
+
+    def test_wrong_types_are_problems_not_a_broken_page(self):                  # round 2, N3
+        card = {"y": 520, "title": "A card"}
+        first = {"a": 0, "b": 3, "cards": [card]}
+
+        def second(**k):
+            return [first, {"a": 3, "b": 9, **k}]
+        cases = [(second(cards=[{**card, "rows": bad}]), [], "rows") for bad in (None, {"pages": "300"}, [None], "x")]
+        cases += [(second(cards=bad), [], "cards") for bad in (None, card, "x")]
+        cases += [(second(cards=[None]), [], "shot 2 card 1 is not a card"),
+                  ([first, None], [], "shot 2 is not a shot"), (None, [], "shots must be a list")]
+        cases += [([first, {"a": 3, "b": 9}], bad, "phrases must be a list") for bad in (None, {"a": 1}, "x")]
+        cases += [([first, {"a": 3, "b": 9}], [None], "phrase 1 is empty"),
+                  ([first, {"a": 3, "b": 9}], [[None]], "phrase 1: every word")]
+        for shots, phrases, wanted in cases:
+            said, seen = self.says(shots, phrases)
+            self.assertIn(wanted, said, (shots, phrases))
+            if shots:                                                # the page still renders what it can
+                self.assertIn(1, seen[0], (shots, phrases))
+
+    def test_direction_follows_most_of_the_letters(self):                       # round 2, N4
+        ar = ["\u062c\u062f\u064a\u062f\u0629", "\u0627\u0644\u0645\u0644\u0641\u0627\u062a"]
+        for ws, want in ((["GPT", *ar], "rtl"), ([ar[0], "read", "documents"], "ltr"), (["300", "!"], "ltr")):
+            text = " ".join(ws)
+            self.scenes([{"a": 0, "b": 9, "cards": [{"label": text, "title": text, "rows": [[ws[0], " ".join(ws[1:])]]}]}],
+                        [[{"w": w, "s": .1, "e": .2} for w in ws]])
+            got = self.ask("?t=0.8", '[...["#caption", ".label", ".title", ".row"].map(q => getComputedStyle('
+                                     'document.querySelector(q)).direction),'
+                                     ' [...document.querySelectorAll("#caption .w")].map(e => e.getBoundingClientRect().left)]')
+            self.assertEqual(got[:4], [want] * 4, ws)
+            self.assertEqual(got[4], sorted(got[4], reverse=want == "rtl"), ws)
+
+    def test_a_held_card_keeps_its_own_camera(self):                            # round 2, N5
+        card = {"y": 520, "title": "A card"}
+        self.scenes([{"a": 0, "b": 3, "pan": -30, "cards": [card]},
+                     {"a": 3, "b": 9, "pan": 30, "cards": [{**card, "at": 2}]}], self.SAID)
+        camera = 'document.getElementById("stage").style.transform'
+        for t in (3, 4.5, 4.9999):
+            self.assertEqual(self.ask(f"?t={t}", camera), "translate(-30px, 0px) scale(1.05)", t)
+        self.assertNotEqual(self.ask("?t=5", camera), "translate(-30px, 0px) scale(1.05)")
 
     def highlight_boxes(self, ws, box, start=0):
         """[highlight rect, rects of every word] once the wipe is over."""

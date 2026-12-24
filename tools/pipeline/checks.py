@@ -471,6 +471,9 @@ def storyboard_inputs(sb_dir, data, cfg):
     from tools.pipeline.video import set_duration
     sb_dir = Path(sb_dir)
     scenes = parse_scenes((sb_dir / "assets" / "scenes.js").read_text(encoding="utf-8-sig"))
+    length = scenes.get("duration")
+    if not isinstance(length, (int, float)) or isinstance(length, bool):
+        raise ProbeError("assets/scenes.js: duration (the voice length in seconds) is missing.")
     html = sb_dir / "index.html"
     html.write_text(set_duration(html.read_text(encoding="utf-8-sig"), scenes["duration"]), encoding="utf-8")
     words = json.loads(Path(data["words"]).read_text(encoding="utf-8-sig")) if data.get("words") else {}
@@ -514,10 +517,10 @@ def run(name, output, job, cfg, root, jobs=(), now=None):
         spec = Path(cfg["specs_file"]).read_text(encoding="utf-8-sig")
         if name == "storyboard":
             sb = output["storyboard"]
-            scenes, duration = storyboard_inputs(sb["dir"], job["data"], cfg)
-            html = Path(sb["dir"]) / "index.html"
             stills = sb.get("stills") or []
             try:
+                scenes, duration = storyboard_inputs(sb["dir"], job["data"], cfg)
+                html = Path(sb["dir"]) / "index.html"
                 rects = {str(s["t"]): chrome_rects(chrome, html, s["t"]) for s in stills} if probe else None
             except ProbeError as e:
                 return result([str(e)], boxes_measured=False)

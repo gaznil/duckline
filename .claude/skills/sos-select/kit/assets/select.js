@@ -12,27 +12,53 @@
   const isNum = v => typeof v === "number" && isFinite(v);
   const sec = v => Math.round(v * 100) / 100 + " s";
 
-  const shots = (Array.isArray(S.shots) ? S.shots : []).map((raw, i, all) => {
-    const n = "shot " + (i + 1), shot = Object.assign({ pan: 0 }, raw);
+  // a field of the wrong type is a problem to report, never a broken page
+  const isObj = v => v !== null && typeof v === "object" && !Array.isArray(v);
+  function list(owner, key, name) {
+    if (!(key in owner)) return [];
+    if (Array.isArray(owner[key])) return owner[key];
+    problems.push(name + " must be a list.");
+    return [];
+  }
+
+  const shots = list(S, "shots", "shots").map((raw, i, all) => {
+    const n = "shot " + (i + 1);
+    if (!isObj(raw)) problems.push(n + " is not a shot.");
+    const shot = Object.assign({ pan: 0 }, raw);
     if (!(isNum(shot.a) && isNum(shot.b) && shot.b > shot.a)) {
       problems.push(n + ": a and b must be seconds, with b after a.");
-      shot.a = isNum(shot.a) ? shot.a : (i && isNum(all[i - 1].b) ? all[i - 1].b : 0);
+      shot.a = isNum(shot.a) ? shot.a : (i && all[i - 1] && isNum(all[i - 1].b) ? all[i - 1].b : 0);
       shot.b = shot.a + 1;
     }
-    shot.cards = (shot.cards || []).map((c, j) => {
-      const card = Object.assign({ at: 0, y: 520, rows: [] }, c), who = n + " card " + (j + 1);
-      const len = shot.b - shot.a;
+    const len = shot.b - shot.a;
+    shot.cards = list(shot, "cards", n + ": cards").map((c, j) => {
+      const who = n + " card " + (j + 1);
+      if (!isObj(c)) { problems.push(who + " is not a card."); return null; }
+      const card = Object.assign({ at: 0, y: 520 }, c);
+      card.rows = list(card, "rows", who + ": rows").filter(r => {
+        if (!Array.isArray(r)) problems.push(who + ': rows must be [["key", "value"], ...].');
+        return Array.isArray(r);
+      });
       if (!(isNum(card.at) && card.at >= 0 && card.at < len))
         problems.push(`${who}: at ${card.at} s is not inside the shot (${sec(len)} long); at counts from the shot's start.`);
       else if (card.out != null && !(isNum(card.out) && card.out > card.at))
         problems.push(`${who}: out ${card.out} s is not after at (${sec(card.at)}); out counts from the shot's start too.`);
+      // a card that would leave right at the end of its shot stays on until the next card is in
+      card.end = isNum(card.out) && !(i < all.length - 1 && card.out >= len - L.stretchS - EPS) ? card.out : null;
       card.who = who;
       return card;
-    });
+    }).filter(Boolean);
     // the first card of a shot is its lead: it arrives solid, and the old cards hold until it does
     shot.lead = shot.cards.reduce((best, c) => (!best || c.at < best.at ? c : best), null);
     return shot;
   });
+
+  // the earlier shot whose cards are still there at the start of shot i (-1: none)
+  function heldFrom(i) {
+    for (let j = i - 1; j >= 0; j--)
+      if (shots[j].cards.length) return shots[j].cards.some(c => c.end === null) ? j : -1;
+    return -1;
+  }
 
   function checkTimeline() {
     if (!shots.length) return problems.push("there are no shots.");
@@ -45,15 +71,6 @@
         problems.push(`there is a gap between shot ${i} and shot ${i + 1} (${sec(prev.b)} to ${sec(shot.a)}): shots must touch.`);
       if (prev && prev.b - shot.a > 0.02)
         problems.push(`shots ${i} and ${i + 1} overlap (${sec(shot.a)} to ${sec(prev.b)}): shots must touch.`);
-      if (!shot.cards.length) return;
-      const len = shot.b - shot.a, cards = shot.cards.slice().sort((a, b) => a.at - b.at);
-      const empty = (from, to) => {
-        if (to - from > 0.25)
-          problems.push(`shot ${i + 1}: no card from ${sec(from)} to ${sec(to)} of the shot (an empty picture).`);
-      };
-      let reach = cards[0].at;
-      cards.forEach(c => { empty(reach, c.at); reach = Math.max(reach, c.out != null ? c.out : len); });
-      empty(reach, len);
     });
     const end = shots[shots.length - 1].b;
     if (!isNum(S.duration)) problems.push("duration (the voice length in seconds) is missing.");
@@ -63,12 +80,34 @@
   checkTimeline();
 
   const phrases = [], phraseNo = [];
-  (S.phrases || []).forEach((p, i) => {
+  list(S, "phrases", "phrases").forEach((p, i) => {
     if (!Array.isArray(p) || !p.length) problems.push(`phrase ${i + 1} is empty.`);
     else if (!p.every(w => w && w.w != null && isNum(w.s) && isNum(w.e)))
       problems.push(`phrase ${i + 1}: every word needs w, s and e.`);
     else { phrases.push(p); phraseNo.push(i + 1); }
   });
+
+  // a picture with no card and no caption for more than a moment (the dots alone read as black)
+  function checkScreen() {
+    if (!shots.length) return;
+    const on = [];                                           // [from, to] with a card or a caption, video seconds
+    shots.forEach((shot, i) => {
+      shot.cards.forEach(c => on.push([shot.a + c.at, c.end === null ? shot.b : shot.a + c.end]));
+      if (heldFrom(i) >= 0) on.push([shot.a, shot.lead ? Math.min(shot.a + shot.lead.at, shot.b) : shot.b]);
+    });
+    phrases.forEach((p, k) => {                              // the same rule as core.activePhrase
+      const said = p[p.length - 1].e, next = k + 1 < phrases.length ? phrases[k + 1][0].s : Infinity;
+      on.push([k ? p[0].s : 0, next - said > L.hideGapS ? said + L.holdAfterS : next]);
+    });
+    const end = isNum(S.duration) ? S.duration : shots[shots.length - 1].b;
+    let reach = 0;
+    on.filter(x => isNum(x[0]) && x[1] > x[0]).sort((a, b) => a[0] - b[0]).concat([[end, end]]).forEach(([from, to]) => {
+      if (Math.min(from, end) - reach > L.stretchS + EPS)
+        problems.push(`nothing on screen from ${sec(reach)} to ${sec(Math.min(from, end))}: no card and no caption.`);
+      reach = Math.max(reach, to);
+    });
+  }
+  checkScreen();
 
   // ---------- build ----------
   // text from SCENES is only ever set as text, never parsed as HTML ("a < b", "<3", "Q&A")
@@ -77,15 +116,21 @@
     n.className = cls; if (text != null) n.textContent = text;
     return n;
   }
-  const auto = n => { n.dir = "auto"; return n; };          // right-to-left text reads from the right
+  // right to left when most of the letters are of such a script, whatever the first word is
+  const RTL = /[\p{Script=Arabic}\p{Script=Hebrew}\p{Script=Syriac}\p{Script=Thaana}\p{Script=Nko}\p{Script=Adlam}]/u;
+  function facing(n, text) {
+    const letters = String(text).match(/\p{L}/gu) || [];
+    n.dir = letters.filter(c => RTL.test(c)).length * 2 > letters.length ? "rtl" : "ltr";
+    return n;
+  }
   const cards = [];
   shots.forEach((shot, i) => shot.cards.forEach(c => {
     const el = node("div", "card");
     el.dataset.probe = "card-" + i + "-" + cards.length; el.dataset.probeKind = "card";
-    el.appendChild(auto(node("div", "label", c.label)));
-    el.appendChild(auto(node("div", "title", c.title)));
+    el.appendChild(facing(node("div", "label", c.label), c.label));
+    el.appendChild(facing(node("div", "title", c.title), c.title));
     c.rows.forEach(r => {
-      const row = el.appendChild(auto(node("div", "row")));
+      const row = el.appendChild(facing(node("div", "row"), r.join(" ")));
       row.appendChild(node("span", "", r[0])); row.appendChild(node("span", "", r[1]));
     });
     stage.appendChild(el); cards.push({ el, c, i });
@@ -112,6 +157,7 @@
   function showPhrase(k) {
     cap.replaceChildren(...(k < 0 ? [] : phrases[k].map(w => node("span", "w", w.w))));
     cap.style.cssText = "";
+    facing(cap, k < 0 ? "" : phrases[k].map(w => w.w).join(" "));
     shownPhrase = k;
     let px = basePx;
     const tooBig = () => captionLines(px) > 2 || cap.offsetHeight > L.captionMaxH;
@@ -178,20 +224,19 @@
     shots.forEach((s, i) => { if (s.a <= t + EPS) now = i; });
     const shot = shots[now];
     if (shot) {
-      const cam = C.camera(t, shot);
-      stage.style.transform = `translate(${cam.x}px, ${cam.y}px) scale(${cam.s})`;
       // until this shot's lead is in, the cards of the last shot that had any stay: no empty frame at a cut
-      let held = -1;
-      if (!shot.lead || t + EPS < shot.a + shot.lead.at)
-        for (let i = now - 1; i >= 0 && held < 0; i--) if (shots[i].cards.length) held = i;
+      const held = shot.lead && t + EPS >= shot.a + shot.lead.at ? -1 : heldFrom(now);
+      // ... and they stay where their own shot left them
+      const cam = held < 0 ? C.camera(t, shot) : C.camera(shots[held].b, shots[held]);
+      stage.style.transform = `translate(${cam.x}px, ${cam.y}px) scale(${cam.s})`;
       cards.forEach(({ el, c, i }) => {
         let u = 0, rise = 1;
         if (i === now && t + EPS >= shot.a + c.at) {
           const start = shot.a + c.at, lead = c === shot.lead;
           u = lead ? 1 : C.enter(t, start);
           rise = lead && now === 0 ? 1 : C.enter(t, start);
-          if (c.out != null) u *= C.exit(t, shot.a + c.out);
-        } else if (i === held && c.out == null) u = 1;
+          if (c.end !== null) u *= C.exit(t, shot.a + c.end);
+        } else if (i === held && c.end === null) u = 1;
         el.style.opacity = u; el.style.transform = `translateY(${(1 - rise) * 40}px)`;
       });
     }

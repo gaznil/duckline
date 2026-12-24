@@ -167,6 +167,19 @@ class ReviewFixes(unittest.TestCase):
                 res = K.run(name, output, job, cfg, ROOT)
                 self.assertEqual((res["ok"], res["failures"]), (False, [said]), name)
 
+    def test_scenes_without_a_duration_is_a_failed_check(self):
+        for body in ('{"shots": []}', '{"duration": null, "shots": []}', '{"duration": "9", "shots": []}'):
+            with tempfile.TemporaryDirectory() as d:
+                (Path(d) / "assets").mkdir()
+                (Path(d) / "assets" / "scenes.js").write_text(f"window.SCENES = {body};", encoding="utf-8")
+                (Path(d) / "index.html").write_text('<div id="root" data-duration="1"></div>', encoding="utf-8")
+                cfg = {**CFG, "specs_file": str(ROOT / "pipeline" / "specs" / "instagram.md")}
+                with mock.patch.object(K, "job_preset", return_value={"probe": False}):
+                    res = K.run("storyboard", {"storyboard": {"dir": d, "stills": [{"t": 1}]}},
+                                {"id": "j", "data": {}}, cfg, ROOT)
+                self.assertFalse(res["ok"], body)
+                self.assertRegex(res["failures"][0], "scenes.js: duration .* missing", body)
+
     def test_a_failed_ffprobe_run_carries_its_last_line(self):
         done = mock.Mock(returncode=1, stdout="", stderr="banner\nx.mp4: Invalid data found\n")
         with mock.patch.object(K.env, "tool", return_value="ffprobe"), \

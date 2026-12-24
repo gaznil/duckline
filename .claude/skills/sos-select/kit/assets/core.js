@@ -15,6 +15,7 @@
     captionMinPx: 32,        // a caption that has to shrink below this is reported to the maker ...
     captionFloorPx: 8,       // ... and still shrinks, to this, so it is never a third line
     captionFrom: 0.4,        // opacity a new phrase starts from
+    stretchS: 0.25,          // longest moment with no card and no caption; a card this close to its shot's end stays
     driftPxPerS: 8,          // the dots rise slowly, so a long quiet shot is never a frozen picture
     dotGapPx: 48,            // the dot spacing in select.css
     cardTop: 300,            // cards live between these two, above the caption
