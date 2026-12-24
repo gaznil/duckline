@@ -1,0 +1,1 @@
+{"description": "A topic, no camera: script -> your voiceover -> word clock -> stills -> one render -> cover -> one yes -> posted -> results -> lessons.", "seed": ["topic", "account", "preset", "camera"], "steps": ["script", "voice", "align", "storyboard", "render", "cover", "package", "release", "send", "results", "learn", "log"]}

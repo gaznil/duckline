@@ -1,0 +1,1 @@
+{"description": "You already filmed and have the script: hooks + ask -> word clock -> stills -> one render -> cover -> one yes -> posted -> results -> lessons.", "seed": ["media", "script", "topic", "account", "preset", "camera"], "steps": ["hooks", "align", "storyboard", "render", "cover", "package", "release", "send", "results", "learn", "log"]}

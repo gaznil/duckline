@@ -1,0 +1,29 @@
+# send (code)
+## Job
+Send each target once, after the release yes, and write the ledger after every item (a re-run skips what is done).
+
+## Skills to load
+`sos-publish` (owner route), `platforms/<platform>/PUBLISH.md`.
+
+## Steps
+1. `cli send-plan <job>` -> `todo` (send these) and `verify` (left `sending` by a crash: look the post up on the
+   platform first; found -> `sent --status posted --id`, not found -> treat as todo). Refuses without the release yes.
+2. Right BEFORE each platform call: `cli sent <job> --target <t> --status sending`. Then per target by its route:
+   - `manual`: write `<job>/post.md` (copy-ready caption + numbered phone steps), status `handed_off`. The next tick
+     asks "Posted?"; yes -> Claude finds the media id -> `sent --status posted --id <id> --at <time>` -> then the DM automation.
+   - `composio`: follow `platforms/<platform>/PUBLISH.md` (owner: hand off to `sos-publish`, which sets `posting` first), status `posted` + id.
+   - `youtube.hub` (only when config `youtube_plan` is set): the Posting Hub owns YouTube; the pipeline never uploads.
+     `cli yt-slot --job <job> --write` adds the fresh item (send-plan's `item`, `source: "pipeline"`) first in the plan,
+     then write the hub piece in the dashboard (`source: "pipeline"`), status `handed_off` + the plan file as id.
+   - `dm.automation`: the config `dm_route` tool, follow gate ON. It is in `waiting` until the reel is posted with its
+     media id (like the Hub item): never create it before that.
+   Every platform call: `sent --status sending` before, the real result after; a `verify` item is looked up on the
+   platform first.
+3. After EACH item: `cli sent <job> --target <t> --status <s> [--id <id>] [--error <e>]`. The last one records `send`.
+
+## Output
+`{"sent": [{"target", "status", "id", "error", "at"}], "published_at": iso|null, "published": {target: iso}}`
+
+## Never
+Send without the stored yes, send a `verify` item blind, retry a `posted` item, upload to YouTube, or fast-retry a
+"too many actions" error.
