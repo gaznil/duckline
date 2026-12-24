@@ -4,7 +4,7 @@
 
 **Goal:** From the dashboard, the user asks for a video (brief and/or clip link) and gets back a paste-ready Prompt Guy prompt with a Copy button; optionally "one video -> pack" also drafts a different post for every connected platform.
 
-**Architecture:** The dashboard writes a `jobs` doc (status `requested`). Claude's next run (sos-inbox -> new `sos-studio` skill) reads it, uses `deepdive` for a clip's transcript, writes the prompt with the `prompt-guy` skill, and for packs runs `sos-create` once per target that `tools/sos/studio.py pack-plan` returns. The page shows the prompt and links to the pack drafts in Approve.
+**Architecture:** The dashboard writes a `jobs` doc (status `requested`). Claude's next run (sos-inbox -> new `sos-studio` skill) reads it, uses `deepdive` for a clip's transcript, writes the prompt with the Prompt Guy skill, and for packs runs `sos-create` once per target that `tools/sos/studio.py pack-plan` returns. The page shows the prompt and links to the pack drafts in Approve.
 
 **Tech Stack:** Python 3 stdlib + unittest (existing `tools/sos`), artifact page `dashboard/index.html` (db capability), ArtifactData.
 
@@ -101,9 +101,9 @@ def pack_plan(job, accounts):
 
 **Files:** Create `.claude/skills/sos-studio/SKILL.md`; modify `.claude/skills/sos-inbox/SKILL.md` step 1, `docs/DATA.md`, `SYSTEM.md`.
 
-`jobs/{autoId}` (DATA.md): `accountId`, `kind` (`prompt`|`pack`), `brief` (string), `clipUrl` (string|null: a public link, or a file name in `C:\Gaznil\social-os-media\inbox\`), `status` (`requested` | `working` | `done` | `failed`), `prompt` (string|null, set by Claude), `postIds` (array, pack drafts), `note` (string|null), `createdAt`, `updatedAt`.
+`jobs/{autoId}` (DATA.md): `accountId`, `kind` (`prompt`|`pack`), `brief` (string), `clipUrl` (string|null: a public link, or a file name in `$SOS_MEDIA_DIR/inbox/`), `status` (`requested` | `working` | `done` | `failed`), `prompt` (string|null, set by Claude), `postIds` (array, pack drafts), `note` (string|null), `createdAt`, `updatedAt`.
 
-Skill steps: skills rule + learning rule (same wording as other sos skills); 1) query `jobs` status `requested`, `update` -> `working`; 2) `studio-check` - problems -> `failed` + note; 3) clip -> `python -m tools.sos.deepdive` for transcript + frames; 4) load `prompt-guy`, write the paste-ready prompt from brief + transcript + the account's `voice.md`/`style.md`, update `prompt`; 5) kind pack -> `pack-plan`, run `sos-create` per target (own rewrite each, realism rule), collect `postIds`; 6) `update` status `done` + one-line note. Never runs any video tool.
+Skill steps: skills rule + learning rule (same wording as other sos skills); 1) query `jobs` status `requested`, `update` -> `working`; 2) `studio-check` - problems -> `failed` + note; 3) clip -> `python -m tools.sos.deepdive` for transcript + frames; 4) load the Prompt Guy skill, write the paste-ready prompt from brief + transcript + the account's `voice.md`/`style.md`, update `prompt`; 5) kind pack -> `pack-plan`, run `sos-create` per target (own rewrite each, realism rule), collect `postIds`; 6) `update` status `done` + one-line note. Never runs any video tool.
 Inbox: after ideas, "Then run sos-studio."
 
 - [x] Write files, grep check `grep -c "Learning rule" .claude/skills/sos-*/SKILL.md` shows sos-studio, commit.

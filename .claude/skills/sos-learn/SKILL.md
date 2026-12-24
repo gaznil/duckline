@@ -1,6 +1,6 @@
 ---
 name: sos-learn
-description: Social OS self-learning engine. Learns system rules from mistakes/corrections AND continuously learns the user's speaking style, Manglish mix, banned phrases, winning hooks, and content preferences from their videos, caption edits, script change requests, rejections, and analytics heaters — writing visible cards to the dashboard's "What Claude learned" section.
+description: Social OS self-learning engine. Learns system rules from mistakes/corrections AND continuously learns the user's speaking style, language mix, banned phrases, winning hooks, and content preferences from their videos, caption edits, script change requests, rejections, and analytics heaters — writing visible cards to the dashboard's "What Claude learned" section.
 ---
 **Rules:** `RULES.md` (repo root) wins over any outside skill when they disagree.
 Method copied from claude-reflect (BayramAnnakov, MIT), claude-reflect-system (haddock-development, MIT) and the okteto lessons skill. Lessons are applied at once and surfaced in the dashboard's **"What Claude learned"** section (where the user can inspect or delete any wrong learning with one tap).
@@ -8,11 +8,11 @@ Method copied from claude-reflect (BayramAnnakov, MIT), claude-reflect-system (h
 ### Part A — Content & Voice Self-Learning (Dashboard `learnings` + `accounts.voiceProfile`)
 
 Run whenever any of these 5 signals appears (in `sos-inbox`, `sos-account`, `sos-research`, `sos-radar`, `sos-create`, `sos-results`):
-1. **User's own videos & transcripts (`tools/sos/deepdive.py`):** extract opening phrases, pace (words/sec), Malayalam-to-English ratio, recurring transition words, energy, and camera framing.
+1. **User's own videos & transcripts (`tools/sos/deepdive.py`):** extract opening phrases, pace (words/sec), language-mix ratio (the account's second language to English), recurring transition words, energy, and camera framing.
 2. **Inline caption/title edits (`posts.editedFrom` != `posts.caption`):** diff `editedFrom` vs `caption` to see words deleted, shortened sentences, hashtag changes, or tone shifts -> clear `editedFrom: null` after recording the learning.
 3. **Script "Ask changes" (`scripts.note`) & Post "Back to draft" (`posts.feedbackNote`):** turn the user's feedback note into a permanent voice/style rule so they never have to give the same note twice.
 4. **Approvals, Drops & Rejections (`options`/`ideas` `dropped`, `posts` `rejected`, `inspirations` `skipped`):** note which topics, hooks, or formats the user consistently skips vs picks first.
-5. **Post performance (`sos-results` + `python -m tools.sos.cli heaters <posts.json>`):** record which hook types, story formats, lengths, and IST posting hours beat `>= 2x` median views.
+5. **Post performance (`sos-results` + `python -m tools.sos.cli heaters <posts.json>`):** record which hook types, story formats, lengths, and posting hours (account's local time) beat `>= 2x` median views.
 
 **How to save a Content/Voice learning:**
 - Update `private/accounts/<accountId>/voice.md` and `style.md`.

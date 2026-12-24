@@ -15,12 +15,12 @@ def post(acc, at, views, status="posted", pid=None, shelf="evergreen"):
 
 
 class BestTimesTest(unittest.TestCase):
-    def test_ranks_hours_in_india_time(self):
-        posts = [post("ig-a", "2026-10-01T13:30:00Z", 900),   # 19:00 IST
+    def test_ranks_hours_in_local_time(self):
+        posts = [post("ig-a", "2026-10-01T13:30:00Z", 900),   # 19:00 local
                  post("ig-a", "2026-10-02T13:30:00Z", 1100),
-                 post("ig-a", "2026-10-03T03:30:00Z", 200),   # 09:00 IST
+                 post("ig-a", "2026-10-03T03:30:00Z", 200),   # 09:00 local
                  post("ig-a", "2026-10-04T03:30:00Z", 300),
-                 post("ig-a", "2026-10-05T07:30:00Z", 500),   # 13:00 IST
+                 post("ig-a", "2026-10-05T07:30:00Z", 500),   # 13:00 local
                  post("ig-a", "2026-10-06T07:30:00Z", 500)]
         self.assertEqual(best_times(posts), {"ig-a": ["19:00", "13:00", "09:00"]})
 

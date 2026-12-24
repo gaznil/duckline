@@ -87,7 +87,7 @@ class YouTube(unittest.TestCase):
 
     def test_title_length(self):
         p = post(platform="youtube", format="video", title="t" * 101,
-                 mediaUrls=["C:/videos/a.mp4"])
+                 mediaUrls=["videos/a.mp4"])
         self.assertIn("Title is 101 characters; YouTube allows 100.", preflight.check(p))
 
 

@@ -7,7 +7,7 @@
 <meta name="claude:viewport-fit-sides" content="cover">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400;0,9..40,500;0,9..40,600;1,9..40,400&family=IBM+Plex+Mono:wght@400;500&family=Newsreader:ital,opsz,wght@1,6..72,300;1,6..72,400&family=Noto+Sans+Malayalam:wght@400;500&display=swap">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400;0,9..40,500;0,9..40,600;1,9..40,400&family=IBM+Plex+Mono:wght@400;500&family=Newsreader:ital,opsz,wght@1,6..72,300;1,6..72,400&family=Noto+Sans+Malayalam:wght@400;500&display=swap"><!-- leak-ok: font for one of many greeting languages -->
 <style>
 /* ElevenLabs App x BlueYard studio architecture: expandable/closable 236px #FAFAFA sidebar + full-width workspace canvas */
 :root {
@@ -527,7 +527,7 @@ nav button { min-height: 36px; }
 .hello-word { position: absolute; margin: 0; font: 400 clamp(3rem, 7.6vw, 5.8rem)/1.02 var(--font-display); letter-spacing: -.03em; color: var(--ink); opacity: 0; transform: translateY(16px) scale(.975);
   transition: transform 950ms cubic-bezier(.16, 1, .3, 1), opacity 860ms cubic-bezier(.16, 1, .3, 1); white-space: nowrap; will-change: transform, opacity; }
 .hello-word.latin { font: 300 italic clamp(3.4rem, 8.4vw, 6.4rem)/1 var(--font-serif); letter-spacing: -.02em; }
-.hello-word.ml { font-family: "Noto Sans Malayalam", var(--font-body); font-size: clamp(2.3rem, 5.8vw, 4.4rem); font-weight: 500; letter-spacing: -.01em; }
+.hello-word.ml { font-family: "Noto Sans Malayalam", var(--font-body); font-size: clamp(2.3rem, 5.8vw, 4.4rem); font-weight: 500; letter-spacing: -.01em; } /* leak-ok: font for one of many greeting languages */
 .hello-word.in { opacity: 1; transform: translateY(0) scale(1); }
 .hello-word.out { opacity: 0; transform: translateY(-14px) scale(1.015); }
 .intro-sub { margin: 0; font: 400 15px/1.5 var(--font-body); color: var(--muted); max-width: 42ch; }
@@ -769,7 +769,7 @@ const ALLOWED = {
 };
 const canMove = (from, to) => (ALLOWED[from] || []).includes(to);
 const nowIso = () => new Date().toISOString();
-const state = { accounts: [], posts: [], messages: [], ideas: [], inspirations: [], schedules: [], competitors: [], jobs: [], stats: [], options: [], scripts: [], hooks: [], learnings: [], runs: [], feedback: [], briefs: [], archive: [], hub: [] };
+const state = { accounts: [], posts: [], messages: [], ideas: [], inspirations: [], schedules: [], competitors: [], jobs: [], stats: [], options: [], scripts: [], hooks: [], learnings: [], runs: [], feedback: [], briefs: [], archive: [], hub: [], settings: [] };
 const raw = {};
 // Rich read-only Showcase dataset so every tab can be previewed cleanly without touching Live DB
 function showcaseSeed() {
@@ -777,30 +777,28 @@ function showcaseSeed() {
   const hr = n => new Date(Date.now() + n * 36e5).toISOString();
   return {
     accounts: [
-      { id: "demo-ig", platform: "instagram", label: "AI Tools Lab", niche: "Practical AI workflows & Claude Code tips", language: "Malayalam-English", postsPerWeek: 4, composioAccountId: "ig_demo", bestTimes: ["19:00", "13:00", "09:00"], status: "active",
-        voiceProfile: { tone: "Direct builder · zero hype · shows terminal proof first", manglishMix: "65% Malayalam / 35% English tech terms", commonPhrases: ["Ithu nokku", "Nirthu", "Exact checklist"], bannedWords: ["Game-changer", "Revolutionary", "Delve", "Unleash"], winningFormats: ["Problem -> Fix -> Proof (30s Reel)", "5-Slide Before/After Carousel"] } },
+      { id: "demo-ig", platform: "instagram", label: "AI Tools Lab", niche: "Practical AI workflows & Claude Code tips", language: "English", postsPerWeek: 4, composioAccountId: "ig_demo", bestTimes: ["19:00", "13:00", "09:00"], status: "active",
+        voiceProfile: { tone: "Direct builder · zero hype · shows terminal proof first", manglishMix: "Plain English with tech terms", commonPhrases: ["Look at this", "Stop", "Exact checklist"], bannedWords: ["Game-changer", "Revolutionary", "Delve", "Unleash"], winningFormats: ["Problem -> Fix -> Proof (30s Reel)", "5-Slide Before/After Carousel"] } },
       { id: "demo-yt", platform: "youtube", label: "AI Tools Shorts", niche: "60s AI tool breakdowns & demos", language: "English", postsPerWeek: 3, composioAccountId: "yt_demo", bestTimes: ["18:30", "12:00"], status: "active",
-        voiceProfile: { tone: "Fast 60s demo · hook in 1.5s · no intro fluff", manglishMix: "100% English (simple Indian English cadence)", commonPhrases: ["Watch this", "Here is the exact command"], bannedWords: ["Hey guys welcome back", "Smash subscribe"], winningFormats: ["Live Screen Demo Short"] } },
+        voiceProfile: { tone: "Fast 60s demo · hook in 1.5s · no intro fluff", manglishMix: "100% English (simple, short sentences)", commonPhrases: ["Watch this", "Here is the exact command"], bannedWords: ["Hey guys welcome back", "Smash subscribe"], winningFormats: ["Live Screen Demo Short"] } },
       { id: "demo-x", platform: "x", label: "Founder Notes", niche: "Building Social OS in public", language: "English", postsPerWeek: 5, composioAccountId: null, bestTimes: ["08:30", "13:00"], status: "active" },
     ],
     inspirations: [
-      { id: "rad-1", accountId: "demo-ig", url: "https://instagram.com/reel/C9xDemoHot01", platform: "instagram", userNote: "Show this with Claude Code hooks", title: "3 terminal hooks that catch bugs before you push", hook: "Stop reviewing your own PRs for silly mistakes.", hookScore: 91, outlierMultiple: 14.2, relatabilityScore: 94, firstMover: "untapped", shelfLife: "trend", expiresAt: hr(18), storyFormat: "Problem -> Fix -> Proof", whyPopped: "Opens with a concrete mistake every dev hits in the first 1.5s, then shows a real 10-second terminal demo.", ourTwist: "Demo our actual Social OS preflight hook catching a broken IG story live on screen in Malayalam-English.", audioNote: "Original Audio · Lo-fi Clicks", score: 96, tier: "P1", status: "scripted", scriptId: "scr-1", createdAt: day(-1) },
-      { id: "rad-2", accountId: "demo-ig", url: "https://github.com/anthropics/claude-code", platform: "github", userNote: "New GitHub release · nobody covered in Malayalam yet", title: "Claude Code sub-agent hooks just dropped (4.2K stars this week)", hook: "One config file replaced my entire review checklist.", hookScore: 86, outlierMultiple: 8.5, relatabilityScore: 90, firstMover: "untapped", shelfLife: "update", expiresAt: hr(14), storyFormat: "New Release Breakdown", whyPopped: "Fast star velocity on GitHub + zero Malayalam reels covering the new hook syntax.", ourTwist: "Show a 25-second live Malayalam-English screen test before anyone else in the niche posts it.", audioNote: null, score: 92, tier: "P1", status: "scored", createdAt: day(0) },
+      { id: "rad-1", accountId: "demo-ig", url: "https://instagram.com/reel/C9xDemoHot01", platform: "instagram", userNote: "Show this with Claude Code hooks", title: "3 terminal hooks that catch bugs before you push", hook: "Stop reviewing your own PRs for silly mistakes.", hookScore: 91, outlierMultiple: 14.2, relatabilityScore: 94, firstMover: "untapped", shelfLife: "trend", expiresAt: hr(18), storyFormat: "Problem -> Fix -> Proof", whyPopped: "Opens with a concrete mistake every dev hits in the first 1.5s, then shows a real 10-second terminal demo.", ourTwist: "Demo our actual Social OS preflight hook catching a broken IG story live on screen.", audioNote: "Original Audio · Lo-fi Clicks", score: 96, tier: "P1", status: "scripted", scriptId: "scr-1", createdAt: day(-1) },
+      { id: "rad-2", accountId: "demo-ig", url: "https://github.com/anthropics/claude-code", platform: "github", userNote: "New GitHub release · nobody covered it yet", title: "Claude Code sub-agent hooks just dropped (4.2K stars this week)", hook: "One config file replaced my entire review checklist.", hookScore: 86, outlierMultiple: 8.5, relatabilityScore: 90, firstMover: "untapped", shelfLife: "update", expiresAt: hr(14), storyFormat: "New Release Breakdown", whyPopped: "Fast star velocity on GitHub + zero reels covering the new hook syntax.", ourTwist: "Show a 25-second live screen test before anyone else in the niche posts it.", audioNote: null, score: 92, tier: "P1", status: "scored", createdAt: day(0) },
       { id: "rad-3", accountId: "demo-ig", url: "https://instagram.com/reel/C9xDemoQueue2", platform: "instagram", userNote: "Good carousel or reel breakdown", title: "Why 90% of AI prompts fail on the second run", hook: "Your prompt worked once because you got lucky.", hookScore: 78, outlierMultiple: 6.4, relatabilityScore: 84, firstMover: "early", shelfLife: "evergreen", expiresAt: null, storyFormat: "Contrarian Myth-Bust", whyPopped: "Sharp contrarian first line + side-by-side before/after output keeps watch time above 85%.", ourTwist: "Show our Prompt Guy score log (0/100 vs 92/100) so every claim has real evidence.", audioNote: null, score: 74, tier: "P2", status: "scored", createdAt: day(-1) },
       { id: "rad-4", accountId: "demo-yt", url: "https://youtu.be/demoEvergreen3", platform: "youtube", userNote: null, title: "How I organize 50 Claude skills into one plugin", hook: "I deleted 40 skills and my output got 2x better.", hookScore: 72, outlierMultiple: 3.8, relatabilityScore: 80, firstMover: "early", shelfLife: "evergreen", expiresAt: null, storyFormat: "Build in Public", whyPopped: "Clean folder walkthrough with zero fluff; high save rate for builders.", ourTwist: "Walk through our social-os plugin.json + RULES.md single-rulebook architecture.", audioNote: null, score: 62, tier: "P2", status: "scored", createdAt: day(-2) },
       { id: "rad-5", accountId: "demo-ig", url: "https://x.com/demo/status/101", platform: "x", userNote: "Last week's model launch", title: "OpenAI Tuesday minor voice patch announcement", hook: "OpenAI just changed voice mode again.", hookScore: 68, outlierMultiple: 4.1, relatabilityScore: 60, firstMover: "saturated", shelfLife: "update", expiresAt: day(-2), storyFormat: "News Update", whyPopped: "Day-1 announcement spike, now over.", ourTwist: "Expired news window: skip or remake as an evergreen voice comparison.", audioNote: null, score: 61, tier: "expired", status: "scored", createdAt: day(-5) },
     ],
     options: [
-      { id: "opt-1", accountId: "demo-ig", door: "auto", title: "Claude Code GitHub release: 1 hook that blocks broken deploys", storyFormat: "Problem -> Fix -> Proof", format: "reel", shelfLife: "update", expiresAt: hr(14), firstMover: "untapped", why: "Daily Auto-Run: 4.2K GitHub stars + 0 Malayalam creators covered it yet. Film today.", status: "new", createdAt: day(0) },
+      { id: "opt-1", accountId: "demo-ig", door: "auto", title: "Claude Code GitHub release: 1 hook that blocks broken deploys", storyFormat: "Problem -> Fix -> Proof", format: "reel", shelfLife: "update", expiresAt: hr(14), firstMover: "untapped", why: "Daily Auto-Run: 4.2K GitHub stars + 0 creators covered it yet. Film today.", status: "new", createdAt: day(0) },
       { id: "opt-2", accountId: "demo-ig", door: "week", title: "5 carousel layout rules that doubled our saves", storyFormat: "List with Proof", format: "carousel", shelfLife: "evergreen", expiresAt: null, firstMover: "early", why: "Carousel-first competitors average 4.1x saves on concrete before/after slides.", status: "new", createdAt: day(0) },
     ],
     scripts: [
       { id: "scr-1", accountId: "demo-ig", inspirationId: "rad-1", title: "3 terminal hooks that catch bugs before you push", storyFormat: "Problem -> Fix -> Proof", hookScore: 91, shelfLife: "trend", expiresAt: hr(18), firstMover: "untapped", status: "draft",
-        en: "[0-2s ON SCREEN: Stop shipping broken posts]\nStop reviewing every post by hand. One 20-line hook caught 3 bugs before my code even left my laptop.\n\n[3-12s ON SCREEN: Live terminal check]\nWatch this. I try to approve an 8-frame Instagram story. Preflight blocks it instantly and tells me why.\n\n[13-25s ON SCREEN: 3 rules]\nRule 1: check limits before publishing. Rule 2: block empty captions. Rule 3: never guess a hook score.\n\n[26-30s CTA]\nComment HOOK and I'll send you the exact checklist.",
-        mlen: "[0-2s ON SCREEN: Stop shipping broken posts]\nElla post-um manually check cheyyunnathu nirthu. Oru cheriya 20-line hook ente 3 bugs live aakunathinu munne pidichu.\n\n[3-12s ON SCREEN: Live terminal check]\nIthu nokku. Njan 8-frame Instagram story approve cheyyan nokkumbol preflight appol thanne block cheyyum.\n\n[13-25s ON SCREEN: 3 rules]\nRule 1: publish cheyyunnathinu munne limits check cheyya. Rule 2: empty caption block cheyya. Rule 3: hook score guess cheyyaruthu.\n\n[26-30s CTA]\nHOOK ennu comment cheyyu, ee exact checklist njan ayachu tharam." },
+        en: "[0-2s ON SCREEN: Stop shipping broken posts]\nStop reviewing every post by hand. One 20-line hook caught 3 bugs before my code even left my laptop.\n\n[3-12s ON SCREEN: Live terminal check]\nWatch this. I try to approve an 8-frame Instagram story. Preflight blocks it instantly and tells me why.\n\n[13-25s ON SCREEN: 3 rules]\nRule 1: check limits before publishing. Rule 2: block empty captions. Rule 3: never guess a hook score.\n\n[26-30s CTA]\nComment HOOK and I'll send you the exact checklist." },
       { id: "scr-2", accountId: "demo-ig", title: "My 1-screen AI content engine (full walkthrough)", storyFormat: "Build in Public", hookScore: 88, shelfLife: "evergreen", expiresAt: null, firstMover: "untapped", status: "done", lang: "ml", postIds: ["demo-p1"],
-        en: "[0-3s ON SCREEN: 6 apps -> 1 studio]\nI replaced 6 social media apps with one private dashboard.\n\n[4-18s ON SCREEN: Live Reel Radar]\nViral URLs drop into Reel Radar, get scored 0 to 100, and turn into English and Malayalam-English scripts automatically.\n\n[19-28s ON SCREEN: Gate 2 Approve]\nNothing posts without my tap in Approve.\n\n[29-32s CTA]\nComment OS if you want the architecture breakdown.",
-        mlen: "[0-3s ON SCREEN: 6 apps -> 1 studio]\nNjan 6 social media apps maatti oru private dashboard aakki.\n\n[4-18s ON SCREEN: Live Reel Radar]\nViral reels URLs Reel Radar-il ittal 0 to 100 score cheythu, English & Malayalam-English script ready aakum.\n\n[19-28s ON SCREEN: Gate 2 Approve]\nEnte approval illathe oru post-um live aakilla.\n\n[29-32s CTA]\nArchitecture breakdown venamenkil OS ennu comment cheyyu." },
+        en: "[0-3s ON SCREEN: 6 apps -> 1 studio]\nI replaced 6 social media apps with one private dashboard.\n\n[4-18s ON SCREEN: Live Reel Radar]\nViral URLs drop into Reel Radar, get scored 0 to 100, and turn into ready scripts automatically.\n\n[19-28s ON SCREEN: Gate 2 Approve]\nNothing posts without my tap in Approve.\n\n[29-32s CTA]\nComment OS if you want the architecture breakdown." },
     ],
     posts: [
       { id: "demo-p1", accountId: "demo-ig", platform: "instagram", format: "carousel", title: "", caption: "Stop guessing which reel will pop.\n\nScore every viral link on 5 real signals before you film:\n1. Outlier multiple (views / creator median)\n2. First-2s hook score\n3. First-mover chance in our niche\n4. Shelf-life window (Update vs Trend vs Evergreen)\n5. Shoot effort\n\nSave this for your next content batch.\n#aitools #contentcreator #claudecode", mediaUrls: [], audioNote: null, shelfLife: "evergreen", expiresAt: null, viewerScore: 91, plannedAt: day(1), status: "waiting", problems: [], updatedAt: day(0) },
@@ -813,10 +811,10 @@ function showcaseSeed() {
       { id: "demo-p5", accountId: "demo-yt", platform: "youtube", format: "short", title: "This 1 Claude hook catches bugs before you push", caption: "Full breakdown of our preflight hook for Social OS.", mediaUrls: [], shelfLife: "trend", expiresAt: day(4), plannedAt: day(2), status: "approved", approvedAt: day(0), updatedAt: day(0) },
     ],
     learnings: [
-      { id: "lrn-1", accountId: "demo-ig", category: "voice", text: "Open Malayalam-English reels with a direct imperative ('Nirthu' / 'Ithu nokku') in the first 1.8 seconds; skip greetings.", source: "Deep-dive transcript · Top 14.2x Reel", createdAt: day(-2) },
+      { id: "lrn-1", accountId: "demo-ig", category: "voice", text: "Open reels with a direct imperative ('Stop' / 'Look at this') in the first 1.8 seconds; skip greetings.", source: "Deep-dive transcript · Top 14.2x Reel", createdAt: day(-2) },
       { id: "lrn-2", accountId: "demo-ig", category: "edits", text: "Cut buzzwords ('game-changer', 'revolutionary') and keep sentences under 14 words in captions.", source: "Inline caption edit in Approve", createdAt: day(-1) },
       { id: "lrn-3", accountId: "demo-ig", category: "hooks", text: "'Problem -> Fix -> Proof' with a live terminal demo gets 2.9x higher saves than talking-head lists.", source: "Analytics Heater · 24.8K views (2.8x median)", createdAt: day(-1) },
-      { id: "lrn-4", accountId: "demo-ig", category: "timing", text: "19:00 IST and 13:00 IST outperform morning slots by +38% first-hour reach.", source: "sos-results · 12 measured posts", createdAt: day(-3) },
+      { id: "lrn-4", accountId: "demo-ig", category: "timing", text: "19:00 and 13:00 outperform morning slots by +38% first-hour reach.", source: "sos-results · 12 measured posts", createdAt: day(-3) },
     ],
     hooks: [
       { id: "hk-1", template: "Stop doing [X]. One [small tool] caught [N] mistakes before I even pushed.", example: "Stop reviewing every post by hand. One 20-line hook caught 3 bugs.", type: "swap", hits: 4, source: "Reel Radar · 14.2x" },
@@ -831,17 +829,17 @@ function showcaseSeed() {
     ],
     schedules: [
       { id: "sch-1", accountId: "demo-ig", kind: "research", every: "daily", time: "07:30", status: "active", note: "Daily 6-source Auto-Run (GitHub + Reddit/HN/YT + Web + Radar + Competitors)" },
-      { id: "sch-2", accountId: null, kind: "publish", every: "daily", time: "19:00", status: "active", note: "Posts approved items at 7 PM IST" },
+      { id: "sch-2", accountId: null, kind: "publish", every: "daily", time: "19:00", status: "active", note: "Posts approved items at 7 PM" },
     ],
     runs: [
       { id: "run-1", kind: "research", summary: "Daily Auto-Run: found 6 topics (2 GitHub releases, 2 reels, 2 trends); 2 scripts ready in your voice.", finishedAt: day(0) },
-      { id: "run-2", kind: "analytics", summary: "AI Tools Lab: 24.8K views (2.8x heater), 1 evergreen 90d+ winner ready to remake, best hour 19:00 IST.", finishedAt: day(-1) },
+      { id: "run-2", kind: "analytics", summary: "AI Tools Lab: 24.8K views (2.8x heater), 1 evergreen 90d+ winner ready to remake, best hour 19:00.", finishedAt: day(-1) },
     ],
     briefs: [
       { id: "demo-brief", date: day(0).slice(0, 10), createdAt: day(0), summary: "Checked 6 sources, found 6 topics, wrote 2 scripts. Apify skipped (free credit low). $0 spent.",
         sources: ["GitHub", "Reddit", "Hacker News", "YouTube", "AI news", "Radar links"],
         top: [
-          { ref: "options", id: "opt-1", accountId: "demo-ig", title: "Claude Code GitHub release: 1 hook that blocks broken deploys", format: "reel", score: 92, shelfLife: "update", expiresAt: hr(14), firstMover: "untapped", what: "A new Claude Code setting that checks your work and stops a mistake before it goes live.", why: "4.2K stars this week, nobody covered it in Malayalam yet." },
+          { ref: "options", id: "opt-1", accountId: "demo-ig", title: "Claude Code GitHub release: 1 hook that blocks broken deploys", format: "reel", score: 92, shelfLife: "update", expiresAt: hr(14), firstMover: "untapped", what: "A new Claude Code setting that checks your work and stops a mistake before it goes live.", why: "4.2K stars this week, nobody covered it yet." },
           { ref: "scripts", id: "scr-1", accountId: "demo-ig", title: "3 terminal hooks that catch bugs before you push", format: "reel", score: 96, shelfLife: "trend", expiresAt: hr(18), firstMover: "untapped", why: "14x outlier reel; script ready in your voice." },
           { ref: "options", id: "opt-2", accountId: "demo-ig", title: "5 carousel layout rules that doubled our saves", format: "carousel", score: 74, shelfLife: "evergreen", expiresAt: null, firstMover: "early", why: "Saves-heavy format; can wait if today is busy." },
         ],
@@ -885,7 +883,8 @@ const logoOf = p => ICONS[p] ? `<span style="color:${BRAND[p] || "currentColor"}
 const plat = p => `<span class="plat">${logoOf(p)}${PLATFORMS[p] || p}</span>`;
 const MANUAL = { x: "https://x.com/compose/post" };
 const TABS = [["wall", "Home"], ["plan", "Plan"], ["approve", "Approve"], ["calendar", "Calendar"], ["hub", "Posting Hub"], ["studio", "Studio"], ["accounts", "Accounts"]];
-const TZ = "Asia/Kolkata";
+let TZ = "UTC"; // the owner's zone, set from settings/main.timezone once data loads
+const ALT_SCRIPT = "mlen"; // leak-ok: stored field name of the second-language script
 const REDUCED = matchMedia("(prefers-reduced-motion: reduce)").matches;
 
 const store = {
@@ -908,6 +907,12 @@ const fmtTime = iso => iso ? new Intl.DateTimeFormat("en-IN", { timeZone: TZ, we
 const fmtHour = iso => new Intl.DateTimeFormat("en-IN", { timeZone: TZ, hour: "numeric", minute: "2-digit" }).format(new Date(iso));
 const clock = () => new Intl.DateTimeFormat("en-GB", { timeZone: TZ, hour: "2-digit", minute: "2-digit", second: "2-digit" }).format(new Date());
 const greeting = () => { const h = +new Intl.DateTimeFormat("en-GB", { timeZone: TZ, hour: "numeric", hour12: false }).format(new Date()); return h < 12 ? "Good morning" : h < 17 ? "Good afternoon" : "Good evening"; };
+const zonePart = (d, style) => new Intl.DateTimeFormat(undefined, { timeZone: TZ, timeZoneName: style }).formatToParts(d).find(p => p.type === "timeZoneName").value;
+const zoneName = () => zonePart(new Date(), "short");
+// wall time "YYYY-MM-DDTHH:MM" in TZ -> ISO with that zone's offset (second pass settles clock changes)
+const offsetAt = d => new Intl.DateTimeFormat("en-US", { timeZone: TZ, timeZoneName: "longOffset" }).formatToParts(d).find(p => p.type === "timeZoneName").value.slice(3) || "+00:00";
+const zoned = wall => wall + ":00" + offsetAt(new Date(wall + ":00" + offsetAt(new Date(wall + ":00Z"))));
+function setZone(rows) { const z = (rows || []).find(r => r.id === "main")?.timezone; try { new Intl.DateTimeFormat("en", { timeZone: z || "UTC" }); TZ = z || "UTC"; } catch { TZ = "UTC"; } }
 const accountLabel = id => state.accounts.find(a => a.id === id)?.label || "Unknown account";
 const byTime = (a, b) => String(a.plannedAt || "").localeCompare(String(b.plannedAt || ""));
 const pill = (cls, text) => `<span class="pill s-${esc(cls)}">${esc(text ?? cls)}</span>`;
@@ -931,7 +936,7 @@ async function connect() {
   catch (err) { db = null; showError("database", err); return showOffline(); }
   if (!db) return showOffline();
   const timer = setTimeout(() => { if (!ui.loaded) showToast("Still loading your data…"); }, 10000);
-  const names = ["accounts", "posts", "messages", "ideas", "inspirations", "schedules", "competitors", "jobs", "stats", "options", "scripts", "hooks", "learnings", "runs", "feedback", "briefs", "archive", "hub"];
+  const names = ["accounts", "posts", "messages", "ideas", "inspirations", "schedules", "competitors", "jobs", "stats", "options", "scripts", "hooks", "learnings", "runs", "feedback", "briefs", "archive", "hub", "settings"];
   let pending = names.length;
   for (const name of names) {
     let first = true;
@@ -939,6 +944,7 @@ async function connect() {
       snap => {
         raw[name] = snap.docs.map(d => ({ id: d.id, ...d.data() }));
         if (name === "accounts" && ui.accts.length) { ui.accts = ui.accts.filter(id => raw.accounts.some(a => a.id === id)); syncAcct(); }
+        if (name === "settings") setZone(raw.settings);
         applyAccount();
         if (first) { first = false; if (--pending === 0) { ui.loaded = true; clearTimeout(timer); if (!mode) { mode = (state.posts.length || state.accounts.length) ? "live" : "showcase"; lastKey = ""; } } }
         if ((name === "accounts" || name === "competitors" || name === "schedules" || name === "runs" || name === "learnings") && tab === "accounts") lastKey = "";
@@ -1452,7 +1458,7 @@ function openAddAccount() {
     <div class="field"><label class="label" for="acc-niche">What it posts about</label><input class="field-in" id="acc-niche" placeholder="e.g. home coffee tips" maxlength="80"></div>
     <div class="two">
       <div class="field"><label class="label" for="acc-ppw">Posts per week</label><select class="field-in" id="acc-ppw">${[1, 2, 3, 4, 5, 7, 10, 14].map(n => `<option ${n === 3 ? "selected" : ""}>${n}</option>`).join("")}</select></div>
-      <div class="field"><label class="label" for="acc-lang">Language</label><select class="field-in" id="acc-lang">${["English", "Malayalam", "Hindi", "Arabic", "Tamil"].map(l => `<option>${l}</option>`).join("")}</select></div>
+      <div class="field"><label class="label" for="acc-lang">Language</label><select class="field-in" id="acc-lang">${["English", "Malayalam", "Hindi", "Arabic", "Tamil"].map(l => `<option>${l}</option>`).join("")}</select></div><!-- leak-ok: one of many account languages -->
     </div>
     <div class="row" style="justify-content:flex-end"><button type="button" class="btn" data-sheet="close">Cancel</button><button type="submit" class="btn primary">Add account</button></div>
   </form>`;
@@ -1554,7 +1560,7 @@ function scriptBlock(s, lang) {
   let body = "";
   if (s.beats?.length) body = `<div class="bs-sec"><span class="label">The script, beat by beat</span>${s.beats.map(b => `<div class="bs-beat"><div class="bs-t"><b>${esc(b.t)}</b><span>${esc(b.label || "")}</span></div><p class="say">${ph(ml ? b.sayMl : b.say)}</p><p class="show"><i>Show:</i> ${ph(b.show)}${b.onScreen ? ` · <i>Text:</i> ${ph(b.onScreen)}` : ""}</p></div>`).join("")}</div>`;
   else if (s.slides?.length) body = `<div class="bs-sec"><span class="label">The slides</span>${s.slides.map(b => `<div class="bs-beat"><div class="bs-t"><b>Slide ${esc(b.n)}</b></div><p class="say">${ph(b.headline)}</p><p class="show">${ph(b.body)}</p><p class="show"><i>Visual:</i> ${ph(b.visual)}</p></div>`).join("")}</div>`;
-  else body = `<div class="bs-sec"><span class="label">Script</span><div class="answer script">${ph((ml ? s.mlen : s.en) || s.en || "Not written yet.")}</div></div>`;
+  else body = `<div class="bs-sec"><span class="label">Script</span><div class="answer script">${ph((ml ? s[ALT_SCRIPT] : s.en) || s.en || "Not written yet.")}</div></div>`;
   const cta = s.cta ? `<div class="bs-sec"><span class="label">The ask</span><p>${ph(reel && ml ? s.ctaMl || s.cta : s.cta)}</p></div>` : "";
   const cap = s.caption ? `<div class="bs-sec"><span class="label">Caption</span><p class="bs-cap">${ph(s.caption)}</p></div>` : "";
   const fill = (s.fillOnFilmDay || []).length ? `<div class="bs-sec"><span class="label">Fill in when you film</span><div class="row">${s.fillOnFilmDay.map(x => `<mark class="ph">${esc(x)}</mark>`).join("")}</div></div>` : "";
@@ -1578,7 +1584,7 @@ function openItemSheet(ref, id, fb = null, nav = null) {
   function paint() {
     const sec = (label, text) => text ? `<div class="bs-sec"><span class="label">${esc(label)}</span><p>${ph(text)}</p></div>` : "";
     let main;
-    if (s) main = `${reel && s.mlen ? `<div class="seg" role="group"><button aria-pressed="${lang === "en"}" data-sl="en">English</button><button aria-pressed="${lang === "ml"}" data-sl="ml">Malayalam-English</button></div>` : ""}${scriptBlock(s, lang)}${sec("What it is", d.what)}${sec("Why now", d.why)}`;
+    if (s) main = `${reel && s[ALT_SCRIPT] ? `<div class="seg" role="group"><button aria-pressed="${lang === "en"}" data-sl="en">English</button><button aria-pressed="${lang === "ml"}" data-sl="ml">Mixed language</button></div>` : ""}${scriptBlock(s, lang)}${sec("What it is", d.what)}${sec("Why now", d.why)}`;
     else main = `${sec("What it is", d.what)}${sec("Why now", d.why)}
       ${d.hook ? `<div class="bs-sec"><span class="label">Opening line</span><div class="bs-hook">${ph(d.hook)}</div></div>` : ""}
       ${sec("The idea", d.concept || d.ourTwist)}${sec("Why it popped", d.whyPopped)}${sec("What you need first", d.needs || d.audioNote)}
@@ -1745,7 +1751,7 @@ function briefHtml({ dailyAuto, expiringToday, waiting, failed, draftScr }) {
   const runLink = dailyAuto?.cloudTaskId
     ? `<a class="btn" href="https://claude.ai/code/routines/${encodeURIComponent(dailyAuto.cloudTaskId)}" target="_blank" rel="noopener" title="Opens your daily routine. Tap Run now there.">Run research now ↗</a>`
     : `<button class="btn" data-tab="accounts">Set up daily run</button>`;
-  const when = dailyAuto ? `Runs daily at ${esc(dailyAuto.time || "06:00")} IST` : "Daily run not set up";
+  const when = dailyAuto ? `Runs daily at ${esc(dailyAuto.time || "06:00")} ${esc(zoneName())}` : "Daily run not set up";
   const head = `<div class="brief-head"><div><span class="label">${b ? (isToday ? "Morning brief" : "Last brief") : "Morning brief"} · ${esc(new Intl.DateTimeFormat("en-IN", { timeZone: TZ, weekday: "short", day: "numeric", month: "short" }).format(b ? new Date(b.createdAt || b.date) : new Date()))}</span>
       <h2>${top.length ? `${top.length} to film today` : "Nothing new yet"}</h2></div>
     <div class="row">${runLink}${b ? `<button class="btn primary" data-brief-discuss>Discuss this brief</button>` : ""}</div></div>`;
@@ -1795,7 +1801,7 @@ function viewWall() {
 
   const needItems = [
     ...failed.slice(0, 2).map(p => `<div class="mini-row failed-box"><div class="mini-main"><div class="meta">${plat(p.platform)}${pill("failed", "Failed")}</div><b>${esc(p.title || p.caption)}</b><span>${esc((p.error || "Publish failed").slice(0, 70))}</span></div><button class="btn" data-tab="approve">Fix</button></div>`),
-    ...draftScr.slice(0, 2).map(s => `<div class="mini-row"><div class="mini-main"><div class="meta">${pill("waiting", "Gate 1 · Script")}${shelfBadge(s)}${firstMoverBadge(s.firstMover)}</div><b>${esc(s.title || "Draft script")}</b><span>EN + Malayalam-English ready</span></div><div class="row"><button class="btn" data-tele="${esc(s.id)}">Teleprompter</button><button class="btn primary" data-tab="plan" data-ptab="work">Review</button></div></div>`),
+    ...draftScr.slice(0, 2).map(s => `<div class="mini-row"><div class="mini-main"><div class="meta">${pill("waiting", "Gate 1 · Script")}${shelfBadge(s)}${firstMoverBadge(s.firstMover)}</div><b>${esc(s.title || "Draft script")}</b><span>EN + mixed language ready</span></div><div class="row"><button class="btn" data-tele="${esc(s.id)}">Teleprompter</button><button class="btn primary" data-tab="plan" data-ptab="work">Review</button></div></div>`),
     ...waiting.slice(0, 2).map(p => `<div class="mini-row"><div class="mini-main"><div class="meta">${plat(p.platform)}<span>${esc(p.format)}</span>${pill("waiting", "Gate 2 · Post")}${shelfBadge(p)}</div><b>${esc(p.title || p.caption)}</b><span>${esc(fmtTime(p.plannedAt))}</span></div><button class="btn" data-tab="approve">Approve</button></div>`),
   ];
 
@@ -1815,7 +1821,7 @@ function viewWall() {
       <div class="orb-stage">
         <div class="orb" aria-hidden="true"></div>
         <div class="orb-meta-top">
-          <span class="orb-pill"><span class="pulse"></span>${demo ? "Showcase" : "Live"} · ${clock()} IST</span>
+          <span class="orb-pill"><span class="pulse"></span>${demo ? "Showcase" : "Live"} · ${clock()} ${esc(zoneName())}</span>
           <span class="orb-pill">${state.accounts.length || 6} channels</span>
         </div>
         <div class="orb-meta-bot">
@@ -1835,7 +1841,7 @@ function viewWall() {
       <div class="list">
         ${band("Needs your yes", needItems.length, failed.length ? "var(--bad)" : "var(--warn)")}
         ${needItems.length ? needItems.join("") : emptyBox("All caught up", "No failed posts, draft scripts, or waiting posts right now.", `<button class="btn primary" data-tab="plan" data-ptab="radar">Drop viral URLs</button>`)}
-        ${filmScr.length ? `${band("Film today", filmScr.length, "var(--ok)")}${filmScr.slice(0, 2).map(s => `<div class="mini-row film-card"><div class="mini-main"><div class="meta">${pill("done", "Approved script")}${shelfBadge(s)}${firstMoverBadge(s.firstMover)}</div><b>${esc(s.title || "Ready to film")}</b><span>${esc(s.storyFormat || "Reel")} · EN & Malayalam-English ready</span></div><button class="btn primary" data-tele="${esc(s.id)}">Open Teleprompter</button></div>`).join("")}` : ""}
+        ${filmScr.length ? `${band("Film today", filmScr.length, "var(--ok)")}${filmScr.slice(0, 2).map(s => `<div class="mini-row film-card"><div class="mini-main"><div class="meta">${pill("done", "Approved script")}${shelfBadge(s)}${firstMoverBadge(s.firstMover)}</div><b>${esc(s.title || "Ready to film")}</b><span>${esc(s.storyFormat || "Reel")} · EN & mixed language ready</span></div><button class="btn primary" data-tele="${esc(s.id)}">Open Teleprompter</button></div>`).join("")}` : ""}
       </div>
       <div class="list">
         ${band("Up next on calendar", upcoming.length, "var(--accent)")}
@@ -1934,7 +1940,7 @@ function growthBody() {
   const ids = new Set(shown.map(a => a.id));
   const topPosts = state.posts.filter(p => ids.has(p.accountId) && p.status === "posted" && p.metrics?.views != null).sort((p, q) => q.metrics.views - p.metrics.views).slice(0, 5);
   const topHtml = topPosts.length ? `<div class="list">${band("Top posts by views", topPosts.length, "var(--accent)")}${topPosts.map(p => `<div class="heater-row"><div class="mini-main"><div class="meta">${plat(p.platform)}<span>${num(p.metrics.views)} views</span>${p.metrics.reach != null ? `<span>${num(p.metrics.reach)} reach</span>` : ""}${p.metrics.saves != null ? `<span>${num(p.metrics.saves)} saves</span>` : ""}</div><b>${esc((p.title || p.caption || "").slice(0, 76))}</b></div></div>`).join("")}</div>` : "";
-  const bt = shown.filter(a => a.bestTimes?.length).map(a => `<p class="gnote">Best times for ${esc(a.label)}: ${esc(a.bestTimes.join(", "))} IST</p>`).join("");
+  const bt = shown.filter(a => a.bestTimes?.length).map(a => `<p class="gnote">Best times for ${esc(a.label)}: ${esc(a.bestTimes.join(", "))} ${esc(zoneName())}</p>`).join("");
   const heaters = findHeaters(state.posts).slice(0, 3);
   const heatersHtml = heaters.length ? `<div class="list" style="margin-top:4px">${band("Heaters (>= 2x median views)", heaters.length, "var(--ok)")}${heaters.map(h => `<div class="heater-row"><div class="mini-main"><div class="meta">${plat(h.post.platform)}<span class="tier t-P1">${esc(h.mult)}x median</span><span>${num(h.views)} views</span>${h.evergreenRecycle ? `<span class="shelf sh-evergreen">90d+ Evergreen · Remake ready</span>` : ""}</div><b>${esc((h.post.title || h.post.caption || "").slice(0, 76))}</b></div>${h.evergreenRecycle ? `<button class="btn" style="min-height:30px;padding:0 10px;font-size:12px" data-recycle="${esc(h.post.id)}">Remake with fresh hook</button>` : ""}</div>`).join("")}</div>` : "";
   return `<h2>Growth</h2>${btns}${tiles}${chart}${bars}${signalsHtml(ids)}${topHtml}${heatersHtml}${bt}`;
@@ -1981,7 +1987,7 @@ function parseExec(res) {
 }
 const IG_DAY = ["views", "reach", "total_interactions", "profile_views", "accounts_engaged", "likes", "comments", "shares", "saves"];
 async function pullAccount(a, mcp, day, yday) {
-  const dayStart = d => Math.floor(Date.parse(d + "T00:00:00+05:30") / 1000);
+  const dayStart = d => Math.floor(Date.parse(zoned(d + "T00:00")) / 1000);
   const back = n => isoDay(new Date(Date.parse(day) - n * 864e5)), span = [6, 5, 4, 3, 2, 1, 0].map(back);
   const tools = [], meta = [], add = (slug, args, m) => { tools.push({ tool_slug: slug, account: a.composioAccountId, arguments: args }); meta.push(m); };
   const mine = state.posts.filter(p => p.accountId === a.id && p.status === "posted" && p.platformPostId).sort((p, q) => (q.postedAt || "").localeCompare(p.postedAt || "")).slice(0, 8);
@@ -2221,7 +2227,7 @@ function viewCalendarList() {
   const groups = Object.fromEntries(days.map(d => [d, []]));
   for (const p of state.posts) if (p.plannedAt && groups[dayKey(p.plannedAt)] && p.status !== "rejected") groups[dayKey(p.plannedAt)].push(p);
   const any = days.some(d => groups[d].length);
-  const dayName = d => new Intl.DateTimeFormat("en-IN", { timeZone: TZ, weekday: "long", day: "numeric", month: "short" }).format(new Date(d + "T12:00:00+05:30"));
+  const dayName = d => new Intl.DateTimeFormat("en-IN", { timeZone: TZ, weekday: "long", day: "numeric", month: "short" }).format(new Date(zoned(d + "T12:00")));
   return `${any ? "" : `<div class="empty">No posts planned in the next two weeks.</div>`}
     ${days.filter(d => groups[d].length).map(d => `<section class="day"><h3>${esc(dayName(d))}<span>${groups[d].length} posts</span></h3>
       ${groups[d].sort(byTime).map(p => `<div class="calpost calrow s-${esc(p.status)}" data-cal-open="${esc(p.id)}" role="button" tabindex="0"><div class="barc"></div><div>
@@ -2262,14 +2268,14 @@ function viewAccounts() {
     </div>
     ${vp ? `<div class="voice-grid">
       <div><small>Voice & tone (${esc(profAcc.label)})</small><b>${esc(vp.tone || "Direct & practical")}</b></div>
-      <div><small>Malayalam-English mix</small><b>${esc(vp.manglishMix || profAcc.language || "Malayalam-English")}</b></div>
+      <div><small>Language mix</small><b>${esc(vp.manglishMix || profAcc.language || "English")}</b></div>
       ${vp.commonPhrases?.length ? `<div><small>Signature phrases</small><b>${esc(vp.commonPhrases.join(" · "))}</b></div>` : ""}
       ${vp.bannedWords?.length ? `<div><small>Never uses</small><b>${esc(vp.bannedWords.join(", "))}</b></div>` : ""}
       ${vp.winningFormats?.length ? `<div><small>Winning formats</small><b>${esc(vp.winningFormats.join(" · "))}</b></div>` : ""}
     </div>` : ""}
     <div class="two">
-      <div class="field"><label class="label" for="lrn-cat">Category</label><select class="field-in" id="lrn-cat"><option value="voice">Voice & Manglish mix</option><option value="edits">Caption & wording rule</option><option value="hooks">Hook preference</option><option value="topics">Topic filter</option><option value="timing">Posting time</option></select></div>
-      <div class="field"><label class="label" for="lrn-text">Teach Claude a rule manually</label><div class="row"><input class="field-in" style="flex:1" id="lrn-text" placeholder="e.g. Never start a Malayalam script with 'Hello friends'" maxlength="220"><button class="btn primary" id="lrn-save">Save rule</button></div></div>
+      <div class="field"><label class="label" for="lrn-cat">Category</label><select class="field-in" id="lrn-cat"><option value="voice">Voice & language mix</option><option value="edits">Caption & wording rule</option><option value="hooks">Hook preference</option><option value="topics">Topic filter</option><option value="timing">Posting time</option></select></div>
+      <div class="field"><label class="label" for="lrn-text">Teach Claude a rule manually</label><div class="row"><input class="field-in" style="flex:1" id="lrn-text" placeholder="e.g. Never start a script with 'Hello friends'" maxlength="220"><button class="btn primary" id="lrn-save">Save rule</button></div></div>
     </div>
     <div class="list">
       ${learnings.length ? learnings.map(l => `<div class="learn-row">
@@ -2305,11 +2311,11 @@ function viewAccounts() {
     </div>
     <div class="two">
       <div class="field"><label class="label" for="sch-every">How often</label><select class="field-in" id="sch-every"><option value="daily">Every day</option><option value="weekly">Every Monday</option></select></div>
-      <div class="field"><label class="label" for="sch-time">Time (India)</label><input class="field-in" id="sch-time" type="time" value="08:00"></div>
+      <div class="field"><label class="label" for="sch-time">Time (${esc(zoneName())})</label><input class="field-in" id="sch-time" type="time" value="08:00"></div>
     </div>
     <div class="row" style="justify-content:flex-end"><button class="btn primary" id="sch-save">Add schedule</button></div>
     ${rows.length ? rows.map(r => `<div class="row" style="justify-content:space-between;border-top:1px solid rgba(0,0,0,.08);padding-top:10px">
-      <div><b>${esc(SCHED_KIND[r.kind] || r.kind)}</b> · <span class="muted">${esc(r.accountId ? accountLabel(r.accountId) : "All accounts")} · ${esc(r.every === "weekly" ? "Mondays" : "Daily")} ${esc(r.time)} IST</span>${r.note ? `<br><span class="muted">${esc(r.note)}</span>` : ""}</div>
+      <div><b>${esc(SCHED_KIND[r.kind] || r.kind)}</b> · <span class="muted">${esc(r.accountId ? accountLabel(r.accountId) : "All accounts")} · ${esc(r.every === "weekly" ? "Mondays" : "Daily")} ${esc(r.time)} ${esc(zoneName())}</span>${r.note ? `<br><span class="muted">${esc(r.note)}</span>` : ""}</div>
       <div class="row">${pill(r.status, SCHED_STATE[r.status] || r.status)}${r.status === "paused" ? `<button class="btn" data-sch="active" data-id="${esc(r.id)}">Resume</button>` : r.status === "remove" ? "" : `<button class="btn" data-sch="paused" data-id="${esc(r.id)}">Pause</button>`}
         ${r.status === "remove" ? "" : `<button class="btn danger" data-sch="remove" data-id="${esc(r.id)}">Remove</button>`}</div></div>`).join("")
       : `<span class="muted">No schedules yet.</span>`}
@@ -2324,7 +2330,7 @@ function viewAccounts() {
       <div class="acc-top"><span class="mark" style="color:${BRAND[a.platform] || "currentColor"}">${ICONS[a.platform] ? svg(a.platform) : ""}</span><div><b>${esc(a.label)}</b><span>${esc(PLATFORMS[a.platform] || a.platform)}</span></div></div>
       <dl><dt>Topic</dt><dd>${esc(a.niche)}</dd><dt>Per week</dt><dd>${esc(a.postsPerWeek)} posts</dd><dt>Language</dt><dd>${esc(a.language || "English")}</dd>
         <dt>Connected</dt><dd>${a.composioAccountId ? "Yes" : "Not yet"}</dd>
-        ${a.bestTimes?.length ? `<dt>Best times</dt><dd>${esc(a.bestTimes.join(", "))} IST</dd>` : ""}</dl>
+        ${a.bestTimes?.length ? `<dt>Best times</dt><dd>${esc(a.bestTimes.join(", "))} ${esc(zoneName())}</dd>` : ""}</dl>
       <div>${pill(a.status, ACC_STATE[a.status] || a.status)}</div></article>`).join("")}
     <button class="acc add" data-add-account><span class="plus">+</span>Add account<small>Pick a platform and a topic. Claude does the rest.</small></button>
   </div>
@@ -2511,12 +2517,12 @@ function openTeleprompter(s) {
   el.innerHTML = `<div class="tele-top">
       <div><b>${esc(s.title || "Teleprompter")}</b>${s.storyFormat ? ` · <span class="muted">${esc(s.storyFormat)}</span>` : ""} · <span class="muted">Tap script to pause/resume</span></div>
       <div class="row">
-        <button class="btn" data-tact="lang">${lang === "ml" ? "ML-EN" : "English"}</button>
+        <button class="btn" data-tact="lang">${lang === "ml" ? "Mixed" : "English"}</button>
         <button class="btn" data-tact="mirror">Mirror</button>
         <button class="btn" data-tact="close">✕ Close</button>
       </div>
     </div>
-    <div class="tele-body" id="tele-body" title="Tap anywhere on script to pause or resume">${formatTeleHtml(lang === "ml" ? s.mlen : s.en)}</div>
+    <div class="tele-body" id="tele-body" title="Tap anywhere on script to pause or resume">${formatTeleHtml(lang === "ml" ? s[ALT_SCRIPT] : s.en)}</div>
     <div class="tele-bot">
       <div class="row">
         <button class="btn primary" id="tele-play-btn" data-tact="play">Play scroll</button>
@@ -2562,7 +2568,7 @@ function openTeleprompter(s) {
     if (a === "close") closeTele();
     else if (a === "mirror") el.classList.toggle("mirror");
     else if (a === "reset") { body.scrollTop = 0; updateActiveLine(); }
-    else if (a === "lang") { lang = lang === "ml" ? "en" : "ml"; b.textContent = lang === "ml" ? "ML-EN" : "English"; body.innerHTML = formatTeleHtml(lang === "ml" ? s.mlen : s.en); body.scrollTop = 0; }
+    else if (a === "lang") { lang = lang === "ml" ? "en" : "ml"; b.textContent = lang === "ml" ? "Mixed" : "English"; body.innerHTML = formatTeleHtml(lang === "ml" ? s[ALT_SCRIPT] : s.en); body.scrollTop = 0; }
     else if (a === "play") togglePlay();
   });
   tele = { close: closeTele };
@@ -2597,7 +2603,7 @@ function viewMonth() {
       ${swapList.length ? `<div class="qlist">${swapList.map(p => `<button class="qcard" data-swap-pick="${esc(p.id)}"><div class="q-row"><div class="meta">${plat(p.platform)}<span>${esc(p.format)}</span>${pill(p.status)}</div><span class="qstate${p.plannedAt ? "" : " ok"}">${p.plannedAt ? esc(fmtTime(p.plannedAt)) : "In queue"}</span></div><p class="q-title clamp2">${esc(p.title || (p.caption || "").split("\n")[0] || "Untitled")}</p></button>`).join("")}</div>`
         : `<p class="muted" style="margin:0">Nothing else ready for this account yet. Tap New options and Claude writes some.</p>`}</div>` : "";
   const panel = sp && ci >= 0 ? rdShell(sp.id, ci, cl.length, `${postMeta(sp)}<h2>${esc(sp.title || (sp.caption || "").split("\n")[0] || "Untitled")}</h2>${swapBox}${renderPostBody(sp)}${metricsBar(sp.metrics)}
-      ${sp.status !== "posted" ? `<div class="field"><label class="label" for="resched-dt">Move to another time (India)</label><div class="row"><input class="field-in" style="flex:1" id="resched-dt" type="datetime-local" value="${esc(toLocalInput(sp.plannedAt))}"><button class="btn" data-resched="${esc(sp.id)}">Save time</button></div></div>` : ""}`,
+      ${sp.status !== "posted" ? `<div class="field"><label class="label" for="resched-dt">Move to another time (${esc(zoneName())})</label><div class="row"><input class="field-in" style="flex:1" id="resched-dt" type="datetime-local" value="${esc(toLocalInput(sp.plannedAt))}"><button class="btn" data-resched="${esc(sp.id)}">Save time</button></div></div>` : ""}`,
     `<div class="row">
       ${canMove(sp.status, "rejected") ? `<button class="btn ghost danger" data-swap="remove">Remove</button>` : ""}
       ${sp.status !== "posted" ? `<button class="btn ghost" data-swap="own">Use my own</button><button class="btn ghost" data-swap="options">New options</button>` : ""}
@@ -2701,7 +2707,7 @@ function hubQueueHtml() {
   if (!pick) return `<div class="hub-row"><b>Repost queue</b><div class="hub-acts" style="margin-top:8px">${tabs}</div><span class="muted">Turn on a platform to start the daily queue.</span></div>`;
   const q = hubQueue(pick);
   const rates = [["auto", "Auto (2/day for 50K+ winners)"], ["1", "1 a day"], ["2", "2 a day"]].map(([k, l]) => `<button class="hub-a ${q.rate === k ? "strong" : ""}" data-hub-rate="${k}" data-pl="${pick}">${l}</button>`).join("");
-  const list = q.slots.map(x => `<div class="hub-q"><span class="hub-when">${esc(fmtTime(x.at + ":00+05:30"))}</span><span class="hub-qt">${x.isNew ? `<i class="hub-new">NEW</i>` : ""}${esc(x.g.title)}</span><span class="hub-v">${x.v ? (x.v >= 1e6 ? (x.v / 1e6).toFixed(1) + "M" : Math.round(x.v / 1e3) + "K") : ""}</span><span class="hub-acts"><button class="hub-a" data-hub-pin="${esc(x.g.key)}" data-pl="${pick}">Top</button><button class="hub-a" data-hub-mark="${esc(x.g.key)}" data-pl="${pick}" data-v="skip">Skip</button></span></div>`).join("");
+  const list = q.slots.map(x => `<div class="hub-q"><span class="hub-when">${esc(fmtTime(zoned(x.at)))}</span><span class="hub-qt">${x.isNew ? `<i class="hub-new">NEW</i>` : ""}${esc(x.g.title)}</span><span class="hub-v">${x.v ? (x.v >= 1e6 ? (x.v / 1e6).toFixed(1) + "M" : Math.round(x.v / 1e3) + "K") : ""}</span><span class="hub-acts"><button class="hub-a" data-hub-pin="${esc(x.g.key)}" data-pl="${pick}">Top</button><button class="hub-a" data-hub-mark="${esc(x.g.key)}" data-pl="${pick}" data-v="skip">Skip</button></span></div>`).join("");
   const fl = q.flagged.map(x => `<div class="hub-q"><span class="hub-qt">${esc(x.g.title)} <span class="muted">· ${esc(x.flag)}</span></span><span class="hub-acts"><button class="hub-a" data-hub-mark="${esc(x.g.key)}" data-pl="${pick}" data-v="queue">Add back</button></span></div>`).join("");
   return `<div class="hub-row"><div class="hub-title"><b>Repost queue · ${PLATFORMS[pick]}</b><span>${q.left} waiting · about ${q.left ? Math.max(q.days, Math.ceil(q.left / (q.rate === "2" ? 2 : 1))) : 0} days of posts</span></div>
     <div class="hub-acts" style="margin-bottom:8px">${tabs}</div>
@@ -2856,7 +2862,7 @@ document.addEventListener("click", async e => {
   if (t.dataset.qPlace) {
     const val = $(`#q-dt-${CSS.escape(t.dataset.qPlace)}`)?.value; if (!val) return showToast("Pick a day and time first.");
     t.disabled = true;
-    try { await db.doc(`posts/${t.dataset.qPlace}`).update({ plannedAt: val + ":00+05:30", updatedAt: nowIso() }); showToast("Put on the calendar."); }
+    try { await db.doc(`posts/${t.dataset.qPlace}`).update({ plannedAt: zoned(val), updatedAt: nowIso() }); showToast("Put on the calendar."); }
     catch (err) { t.disabled = false; showToast(`Couldn't save: ${err.code || "error"}.`); }
     return;
   }
@@ -2943,7 +2949,7 @@ document.addEventListener("click", async e => {
     t.disabled = true;
     try {
       await db.collection("schedules").add({ accountId: ui.acct || null, kind: "research", every: "daily", time: "07:30", status: "requested", cloudTaskId: null, note: "Daily 6-source Auto-Run (GitHub + Reddit/HN/YT + Web + Radar + Competitors)", createdAt: nowIso(), updatedAt: nowIso() });
-      showToast("Daily 07:30 IST Auto-Run requested. Claude activates the cloud schedule next.");
+      showToast(`Daily 07:30 ${zoneName()} Auto-Run requested. Claude activates the cloud schedule next.`);
     } catch (err) { showToast(`Couldn't save: ${err.code || "error"}.`); }
     t.disabled = false; return;
   }
@@ -3053,7 +3059,7 @@ document.addEventListener("click", async e => {
   }
   if (t.dataset.resched) {
     const val = $("#resched-dt")?.value; if (!val) return showToast("Pick a date and time first.");
-    const iso = val + ":00+05:30";
+    const iso = zoned(val);
     t.disabled = true;
     try { await db.doc(`posts/${t.dataset.resched}`).update({ plannedAt: iso, updatedAt: nowIso() }); showToast("Rescheduled."); }
     catch (err) { showToast(`Couldn't save: ${err.code || "error"}.`); }
@@ -3253,7 +3259,7 @@ document.addEventListener("keydown", e => {
   if (!intro || !stage) return;
   const HELLOS = [
     ["Hello", "English", "latin"],
-    ["നമസ്കാരം", "Malayalam", "ml"],
+    ["നമസ്കാരം", "Malayalam", "ml"], // leak-ok: one of many greeting languages
     ["مرحبا", "Arabic", ""],
     ["नमस्ते", "Hindi", ""],
     ["こんにちは", "Japanese", ""],

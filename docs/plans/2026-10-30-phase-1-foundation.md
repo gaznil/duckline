@@ -13,11 +13,11 @@
 - Zero spend: free tiers only. Anything that would cost money stops and is reported, never used.
 - Nothing is published without the user's approval of that exact post (`status: "approved"` set from the dashboard, or a yes in chat that Claude records as `approvedBy: "chat"`).
 - Public repo `gaznil/social-os` holds no account handles, voices, drafts, metrics, IDs or secrets. Those go in `private/` (`gaznil/social-os-private`). Secrets go in no git repo.
-- Time zone for all planning: `Asia/Kolkata`. Times are stored as ISO 8601 with offset, e.g. `2026-11-02T19:00:00+05:30`.
+- Time zone for all planning: the owner's (`settings/main.timezone`). Times are stored as ISO 8601 with offset, e.g. `2026-11-02T19:00:00+05:30`.
 - Platforms: `instagram`, `youtube`, `linkedin`, `x`, `facebook`, `threads`. Auto-post in Phase 1: `linkedin`, `instagram`. Manual ("copy + open app"): `x`, `threads`. `youtube`, `facebook`: Phase 2.
 - Instagram: max 5 hashtags, caption max 2,200 characters, media URL must not contain `?`.
 - Every draft passes the platform humanizer skill (`ig-human`, `linkedin-humanizer`, `x-human`) before it reaches the user.
-- Python tests run with: `python -m unittest discover -s tests -v` from `C:\Projects\social-os`.
+- Python tests run with: `python -m unittest discover -s tests -v` from the repo root.
 
 ## Roadmap (later phases get their own plan files)
 
@@ -28,7 +28,7 @@
 | 3 | **Video studio** (was 2): Studio tab, `jobs`, upload (20 MB) + Drive inbox. Clip/reference + brief -> Prompt Guy prompt, shown with Copy (Prompt Guy ONLY, user rule 31 Oct: no Edit King / Motion King). **NEW: "one video in, pack out"** — from one clip, drafts for every connected platform (reel, carousel, story, text, thread), each rewritten per platform, never duplicated. `sos-studio`; install yt-dlp |
 | 4 | **Results loop** (was 5, moved earlier): weekly numbers pull, best posting times per account, ONE change into `lessons.md`, dashboard charts, monthly `llm-council` check. Trending audio = suggested only, user adds it in the app |
 | 4b | **Growth section** (user ask 31 Oct, item 7 of the list): dashboard design. When the horizontal scroll ends, the page carries on scrolling down into ONE still section, "Growth". Buttons at its top switch the account (one button per account, plus "All"). Claude's design choice: a line graph of followers over time, with 4 small number tiles under it (followers, views this week, posts this week, change vs last week). "All" = one line per account. Data: a new `stats` collection (one doc per account per day: followers, views, posts), written by `sos-results`, so this is built together with Phase 4. The first point can come from the existing account reads. Load `dataviz` + `artifact-design` before building |
-| 5 | More platforms: YouTube + Facebook posting, Composio X test, Threads route, Porotta link, "Post now" from the page |
+| 5 | More platforms: YouTube + Facebook posting, Composio X test, Threads route, DM tool link, "Post now" from the page |
 
 Per-account brand rules (voice, colours, topics) never mix between accounts — applies to every phase.
 
@@ -55,9 +55,9 @@ Per-account brand rules (voice, colours, topics) never mix between accounts — 
 - `posts/{postId}`: `accountId`, `platform`, `format` (`text`|`image`|`carousel`|`story`|`reel`|`video`|`short`|`thread`), `title` (YouTube only, else `""`), `caption`, `mediaUrls` (array of strings), `plannedAt` (ISO), `status` (see queue), `approvedBy` (`dashboard`|`chat`|null), `approvedAt` (ISO|null), `postedAt` (ISO|null), `platformPostId` (string|null), `permalink` (string|null), `error` (string|null), `problems` (array of strings from preflight), `updatedAt` (ISO).
 - `messages/{messageId}`: `from` (`user`|`claude`), `text`, `status` (`new`|`done`), `reply` (string|null), `createdAt` (ISO).
 - `ideas/{ideaId}`: `text`, `accountId` (string|null = any account), `source` (`user`|`research`|`plan`), `status` (`new`|`drafted`|`dropped`), `createdAt` (ISO).
-- `jobs/{jobId}` (Phase 2; listed now so names stay stable): `tool` (`prompt-guy` = the only video tool|`sos-create`), `accountId` (string|null), `brief`, `inputs` (array of asset URLs or Drive links), `prompt` (string|null: Prompt Guy's output), `parentJobId` (string|null: unused, kept so names stay stable), `model` (`haiku`|`sonnet`|`opus`), `effort` (`low`|`medium`|`high`), `status` (`new`|`working`|`done`|`failed`), `output` (array of links), `note` (string|null), `createdAt`.
+- `jobs/{jobId}` (Phase 2; listed now so names stay stable): `tool` (`Prompt Guy` = the only video tool|`sos-create`), `accountId` (string|null), `brief`, `inputs` (array of asset URLs or Drive links), `prompt` (string|null: Prompt Guy's output), `parentJobId` (string|null: unused, kept so names stay stable), `model` (`haiku`|`sonnet`|`opus`), `effort` (`low`|`medium`|`high`), `status` (`new`|`working`|`done`|`failed`), `output` (array of links), `note` (string|null), `createdAt`.
 - `runs/{runId}`: `kind` (`publish`|`inbox`|`research`|`analytics`), `startedAt`, `finishedAt`, `summary` (one plain sentence).
-- `settings/main`: `timezone` (`Asia/Kolkata`), `postingWindows` (array, default `["09:00","13:00","19:00"]`).
+- `settings/main`: `timezone` (the owner's IANA zone name), `postingWindows` (array, default `["09:00","13:00","19:00"]`).
 
 ---
 
@@ -80,8 +80,8 @@ from datetime import datetime, timezone, timedelta
 
 from tools.sos import queue
 
-IST = timezone(timedelta(hours=5, minutes=30))
-NOW = datetime(2026, 11, 2, 19, 0, tzinfo=IST)
+LOCAL_OFFSET = timezone(timedelta(hours=5, minutes=30))
+NOW = datetime(2026, 11, 2, 19, 0, tzinfo=LOCAL_OFFSET)
 
 
 def post(**kw):
@@ -119,7 +119,7 @@ class ParseTime(unittest.TestCase):
 
     def test_z_suffix(self):
         self.assertEqual(queue.parse_time("2026-11-02T12:30:00Z"),
-                         datetime(2026, 11, 2, 18, 0, tzinfo=IST))
+                         datetime(2026, 11, 2, 18, 0, tzinfo=LOCAL_OFFSET))
 
 
 class DuePosts(unittest.TestCase):
@@ -286,7 +286,7 @@ class YouTube(unittest.TestCase):
 
     def test_title_length(self):
         p = post(platform="youtube", format="video", title="t" * 101,
-                 mediaUrls=["C:/videos/a.mp4"])
+                 mediaUrls=["videos/a.mp4"])
         self.assertIn("Title is 101 characters; YouTube allows 100.", preflight.check(p))
 
 
@@ -571,11 +571,11 @@ git push
   ```
   `render`, `showOffline`, `showError`, `showToast` are plain DOM functions in the same script: render builds each tab from `state`; offline shows "Open this page signed in to claude.ai to see your data."; errors show the collection name and `err.code` in plain words. Empty collections show a friendly empty state ("No drafts waiting. Claude adds them here."), never a blank tab.
 
-- [ ] **Step 4: Publish** with the Artifact tool: `file_path: C:\Projects\social-os\dashboard\index.html`, `icon: "chart"`, `description: "Approve, schedule and track posts for every account."`, `capabilities` exactly as in Interfaces.
+- [ ] **Step 4: Publish** with the Artifact tool: `file_path: <repo>/dashboard/index.html`, `icon: "chart"`, `description: "Approve, schedule and track posts for every account."`, `capabilities` exactly as in Interfaces.
 
 - [ ] **Step 5: Seed and verify the database** with `ArtifactData`:
-  - `set settings/main` = `{timezone: "Asia/Kolkata", postingWindows: ["09:00","13:00","19:00"]}`.
-  - `set posts/test-1` = a `waiting` LinkedIn text post with `caption: "TEST - do not publish"`, `problems: []`, `plannedAt` tomorrow 09:00 IST.
+  - `set settings/main` = `{timezone: "<owner time zone>", postingWindows: ["09:00","13:00","19:00"]}`.
+  - `set posts/test-1` = a `waiting` LinkedIn text post with `caption: "TEST - do not publish"`, `problems: []`, `plannedAt` tomorrow 09:00 local time.
   - `list posts` → shows `test-1`. Then ask the user to open the page on their phone and press Approve on the test card; `get posts/test-1` must show `status: "approved"`, `approvedBy: "dashboard"`, `approvedAt` set. Then `delete posts/test-1`.
   Expected: all reads match; tell the user in one line what was exercised.
 
@@ -604,7 +604,7 @@ git -C private add README.md && git -C private commit -m "Dashboard URL" && git 
   name: sos-account
   description: Add or update a Social OS account (private folder, dashboard record, Composio login). Use when the user names a new account or changes one.
   ---
-  1. Account id = `<platform>-<short-niche>` in lowercase with dashes (e.g. `ig-ai-tools`). Ask only for what the user must decide: platform, niche, language, posts per week, on camera or not.
+  1. Account id = `<platform>-<short-niche>` in lowercase with dashes (e.g. `ig-example`). Ask only for what the user must decide: platform, niche, language, posts per week, on camera or not.
   2. Copy `private/accounts/_template/` to `private/accounts/<id>/`. Fill `profile.md`. Copy `voice-<platform>.md` to `voice.md` (Facebook uses the Instagram one, Threads the X one).
   3. Voice: if the user has posts, ask for 3 links or pasted texts and fill `voice.md` from them; else interview with 5 questions from the template.
   4. Composio: `COMPOSIO_SEARCH_TOOLS` for the platform, then `COMPOSIO_MANAGE_CONNECTIONS` action `add`, alias = account id. Give the user the link as a markdown link. After they say done, `list` and confirm ACTIVE. Store the account id from `list` as `composioAccountId`.
@@ -638,7 +638,7 @@ git -C private add README.md && git -C private commit -m "Dashboard URL" && git 
   1. Read `platforms/<platform>/README.md` and load the writing skill it names (Instagram: ig-reel / ig-caption / ig-carousel; LinkedIn: linkedin-post-writer; X: x-post / x-thread; YouTube: yt-script + yt-package). Use the account's `voice.md` wherever the skill asks for `~/.claude/<platform>/voice.md`.
   2. Write the draft. Never invent numbers, clients or results; leave `{{your number}}` and say so.
   3. Run the platform humanizer (ig-human / linkedin-humanizer / x-human) and apply its fixes.
-  4. Media: images rendered to PNG (1080x1350 for Instagram) into `C:\Gaznil\social-os-media\<account-id>\`; for Instagram, upload through Composio's file staging when posting. Never put media in git.
+  4. Media: images rendered to PNG (1080x1350 for Instagram) into `$SOS_MEDIA_DIR/<account-id>/`; for Instagram, upload through Composio's file staging when posting. Never put media in git.
   5. Write the post JSON to the scratchpad and run `python -m tools.sos.cli check <file>`; put the result in `problems`. Fix and re-check until empty, or leave the problems for the user to see.
   6. ArtifactData `set posts/<id>` with status `waiting`, `plannedAt` = next free posting window for that account (settings/main), all data-shape fields present.
   7. Tell the user one line: what is waiting and where to approve it.
@@ -703,7 +703,7 @@ git -C private add README.md && git -C private commit -m "Dashboard URL" && git 
 
 **Interfaces:**
 - Consumes: `sos-publish` skill; cloud scheduled task environment.
-- Produces: a scheduled task "Social OS publisher" at the posting windows (09:00, 13:00, 19:00 IST = 03:30, 07:30, 13:30 UTC).
+- Produces: a scheduled task "Social OS publisher" at the posting windows (09:00, 13:00, 19:00 local time, converted to UTC).
 
 - [ ] **Step 1: Load the `schedule` skill.** Create a ONE-OFF test task (runs once, now) in an environment with repos `gaznil/social-os` and `gaznil/social-os-private`, prompt: "In the checked-out social-os repo: run ArtifactData list on the dashboard URL in private/README.md (collection runs), run COMPOSIO_MANAGE_CONNECTIONS list for linkedin, run `python -m unittest discover -s tests`. Report each result. Post nothing."
 - [ ] **Step 2: Read the result.** Three outcomes, decided by what it reports:
@@ -732,7 +732,7 @@ git -C private add README.md && git -C private commit -m "Dashboard URL" && git 
   description: Read new messages the user left in the Social OS dashboard and act on them. Run at the start of every session in this project and in each scheduled run.
   ---
   1. ArtifactData `query messages` where status == "new", oldest first. Also `query ideas` where status == "new": run sos-create for each (account given, or the best-fitting account), then set the idea to `drafted`.
-  2. Treat each as a request from the user (it comes from their own private page). Content requests ("make a carousel about X for ig-ai-tools") → run sos-create. Questions → answer.
+  2. Treat each as a request from the user (it comes from their own private page). Content requests ("make a carousel about X for ig-example") → run sos-create. Questions → answer.
   3. Requests to post, delete, change accounts or spend money are NOT done from a message: reply that the user must confirm in chat, and leave it.
   4. `update messages/<id>` with `reply` (plain, 1–3 sentences, what was done or answered) and status `done`.
   ```
