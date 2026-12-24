@@ -32,6 +32,7 @@ TERMINAL = ("done", "failed", "cancelled")
 STOPPED = ("failed", "cancelled")       # a done job still takes owner ids (set_data)
 LOCK_STALE_S = 600
 LOCK_WAIT_S = 2.0       # how long to retry a lock that is changing hands (not one that is simply held)
+DEVICE_NAMES = {"CON", "PRN", "AUX", "NUL", *(f"{p}{n}" for p in ("COM", "LPT") for n in range(1, 10))}
 
 
 class JobError(ValueError):
@@ -53,9 +54,12 @@ def parse_dt(value):
 
 
 def check_id(job_id):
-    """A job id is also a folder name. Call this before building any path from an id the user typed."""
-    if not isinstance(job_id, str) or not re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9._-]*", job_id) or ".." in job_id:
-        raise JobError(f"bad job id {job_id!r}: use letters, digits, '.', '-', '_', with no '..' and no leading dot")
+    """A job id is also a folder name. Call this before building any path from an id the user typed.
+    Refused too: names Windows rewrites (a trailing dot) or treats as a device (con, nul.json, lpt1...)."""
+    if (not isinstance(job_id, str) or not re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9._-]*", job_id)
+            or ".." in job_id or job_id.endswith(".") or job_id.split(".")[0].upper() in DEVICE_NAMES):
+        raise JobError(f"bad job id {job_id!r}: use letters, digits, '.', '-', '_', with no '..', no leading or "
+                       "trailing dot, and not a Windows device name (CON, NUL, COM1...)")
     return job_id
 
 

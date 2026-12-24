@@ -523,6 +523,13 @@ class OwnerNotes(unittest.TestCase):
 class JobIds(unittest.TestCase):
     BAD_IDS = ["", ".", "..", ".hidden", "a..b", "../x", "a/b", "a\\b", "a b", "a:b", "caf\u00e9", "a\n", None, 7]
 
+    def test_ids_windows_would_rewrite_are_refused(self):
+        for bad in ("job.", "a..", "con", "PRN", "Aux.txt", "nul.json", "COM1", "com9.x", "LPT1", "lpt9.tar.gz"):
+            with self.assertRaises(J.JobError, msg=bad):
+                J.check_id(bad)
+        for good in ("console", "com0", "com10", "nul-1", "a.con", "lpt", "20261224-con-abc123"):
+            self.assertEqual(J.check_id(good), good)
+
     def test_new_job_refuses_bad_ids(self):
         for bad in self.BAD_IDS:
             with self.subTest(bad=bad):
