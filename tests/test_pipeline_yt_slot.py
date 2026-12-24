@@ -1,7 +1,7 @@
 import unittest
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone, tzinfo
 
-from tools.pipeline.yt_slot import (add_fresh, displace, fresh_slot, item_errors, reschedules, retry_slot,
+from tools.pipeline.yt_slot import (add_fresh, displace, fresh_of, fresh_slot, item_errors, reschedules, retry_slot,
                                     slot_base, taken_fresh)
 
 TZ = timezone(timedelta(hours=5, minutes=30))     # tests use a fixed offset: no tz database needed
@@ -92,10 +92,60 @@ class HubTest(unittest.TestCase):
         plan = [item("new.mp4", "2026-12-20T12:30:00Z", fresh=True), item("r1", "2026-12-22T12:30:00Z")]
         self.assertIsNone(retry_slot(plan, "new.mp4", utc(2026, 12, 20, 10, 0), TZ))    # 2.5 h away: kept
         new = retry_slot(plan, "new.mp4", utc(2026, 12, 20, 12, 0), TZ)                # 30 min away: re-slot
-        self.assertEqual(new, datetime(2026, 12, 21, 18, 0, tzinfo=TZ))
+        self.assertEqual(new, {"slot": datetime(2026, 12, 21, 18, 0, tzinfo=TZ), "moved": []})
         self.assertEqual(plan[0]["publishAt"], "2026-12-21T12:30:00Z")
         with self.assertRaises(ValueError):
             retry_slot(plan, "nope.mp4", utc(2026, 12, 20, 12, 0), TZ)
+
+
+class FoldZone(tzinfo):
+    """Offset depends on fold: Python then calls such a time unequal to the same instant in another zone."""
+    def utcoffset(self, dt):
+        return timedelta(hours=0 if dt.fold else 1)
+
+    def dst(self, dt):
+        return timedelta(0)
+
+
+class ReviewFixes(unittest.TestCase):
+    def test_retry_onto_an_occupied_slot_displaces_the_repost(self):
+        plan = [item("new.mp4", "2026-12-20T12:30:00Z", fresh=True), item("r1", "2026-12-21T12:30:00Z"),
+                item("r3", "2026-12-25T12:30:00Z")]
+        got = retry_slot(plan, "new.mp4", utc(2026, 12, 20, 12, 0), TZ)
+        self.assertEqual(got["slot"], datetime(2026, 12, 21, 18, 0, tzinfo=TZ))
+        self.assertEqual(got["moved"], [{"file": "r1", "from": "2026-12-21T12:30:00Z", "to": "2026-12-26T12:30:00Z"}])
+        self.assertEqual([p["publishAt"] for p in plan],
+                         ["2026-12-21T12:30:00Z", "2026-12-26T12:30:00Z", "2026-12-25T12:30:00Z"])
+
+    def test_slot_is_never_before_the_yes(self):
+        yes = datetime(2026, 12, 20, 15, 0, tzinfo=TZ)
+        self.assertEqual(fresh_slot(yes, [], TZ, "16:00", "12:00"), datetime(2026, 12, 21, 12, 0, tzinfo=TZ))
+
+    def test_retry_never_returns_a_slot_inside_the_lead(self):
+        plan = [item("new.mp4", "2026-12-20T12:30:00Z", fresh=True)]           # 18:00 local
+        got = retry_slot(plan, "new.mp4", datetime(2026, 12, 20, 17, 30, tzinfo=TZ), TZ, cutoff="17:45")
+        self.assertEqual(got["slot"], datetime(2026, 12, 21, 18, 0, tzinfo=TZ))
+
+    def test_same_file_without_job_is_added_once(self):
+        plan = []
+        slot = datetime(2026, 12, 21, 18, 0, tzinfo=TZ)
+        add_fresh(plan, {"file": "new.mp4", "title": "New"}, slot, TZ)
+        before = [dict(p) for p in plan]
+        for again in ({"file": "new.mp4", "title": "New"}, {"file": "new.mp4", "title": "New", "job": "j2"}):
+            self.assertEqual(add_fresh(plan, again, slot + timedelta(days=1), TZ), [])
+        self.assertEqual(plan, before)
+        self.assertIs(fresh_of(plan, None, "new.mp4"), plan[0])
+        self.assertIsNone(fresh_of(plan, None))
+
+    def test_bad_publish_time_names_the_file(self):
+        for bad in ({}, {"publishAt": None}, {"publishAt": ""}, {"publishAt": "tomorrow"}, {"publishAt": 5}):
+            with self.assertRaisesRegex(ValueError, r"clip\.mp4.*2026-01-31T12:30:00Z"):
+                taken_fresh([{"file": "clip.mp4", "fresh": True, **bad}], TZ)
+
+    def test_slots_are_compared_as_instants(self):
+        plan = [item("r1", "2026-12-21T12:00:00Z")]
+        moved = displace(plan, datetime(2026, 12, 21, 13, 0, tzinfo=FoldZone()), FoldZone())
+        self.assertEqual([m["file"] for m in moved], ["r1"])
 
 
 if __name__ == "__main__":

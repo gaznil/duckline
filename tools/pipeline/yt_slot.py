@@ -17,12 +17,23 @@ def aware(dt, what):
     return dt
 
 
+def utc(dt):
+    """Instants are compared in UTC: same-zone comparison in Python is wall clock only."""
+    return dt.astimezone(timezone.utc)
+
+
 def at(item):
-    return aware(datetime.fromisoformat(item["publishAt"]), f"publishAt of {item.get('file')}")
+    """The item's publishAt, in UTC."""
+    raw, what = item.get("publishAt"), f"publishAt of {item.get('file')}"
+    try:
+        dt = datetime.fromisoformat(raw)
+    except (TypeError, ValueError):
+        raise ValueError(f"{what} is {raw!r}: expected an ISO time like 2026-01-31T12:30:00Z") from None
+    return utc(aware(dt, what))
 
 
 def zulu(dt):
-    return dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return utc(dt).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def taken_fresh(plan, tz):
@@ -32,21 +43,25 @@ def taken_fresh(plan, tz):
 def slot_base(approved_at, now):
     """The slot is counted from the later of the release yes and now (G1): a reel posted by hand hours after the
     yes never gets a publishAt in the past."""
-    return max(aware(approved_at, "approved_at"), aware(now, "now"))
+    return max(aware(approved_at, "approved_at"), aware(now, "now"), key=utc)
 
 
-def fresh_slot(approved_at, plan, tz, cutoff="16:00", slot="18:00"):
+def fresh_slot(approved_at, plan, tz, cutoff="16:00", slot="18:00", min_lead=timedelta(0)):
+    """Never earlier than approved_at + min_lead, whatever cutoff and slot say: then the next day."""
     local = aware(approved_at, "approved_at").astimezone(tz)
     day = local.date() if local.time() < _hm(cutoff) else local.date() + timedelta(days=1)
     busy = taken_fresh(plan, tz)
-    while day in busy:
+    while True:
+        when = datetime.combine(day, _hm(slot), tzinfo=tz)
+        if day not in busy and utc(when) - utc(approved_at) >= min_lead:
+            return when
         day += timedelta(days=1)
-    return datetime.combine(day, _hm(slot), tzinfo=tz)
 
 
 def displace(plan, slot_dt, tz):
     """Move the repost sitting exactly at slot_dt to the first same-time slot after the plan's last item."""
-    hit = [p for p in plan if not p.get("fresh") and at(p) == slot_dt]
+    when = utc(aware(slot_dt, "slot"))
+    hit = [p for p in plan if not p.get("fresh") and at(p) == when]
     if not hit:
         return []
     last = max(at(p) for p in plan).astimezone(tz)
@@ -61,15 +76,17 @@ def displace(plan, slot_dt, tz):
     return moved
 
 
-def fresh_of(plan, job_id):
-    """The fresh item a job already put in the plan, or None."""
-    return next((p for p in plan if job_id and p.get("fresh") and p.get("job") == job_id), None)
+def fresh_of(plan, job_id, file=None):
+    """The fresh item already in the plan for this job, else for this file, or None."""
+    fresh = [p for p in plan if p.get("fresh")]
+    by_job = next((p for p in fresh if job_id and p.get("job") == job_id), None)
+    return by_job or next((p for p in fresh if file and p.get("file") == file), None)
 
 
 def add_fresh(plan, item, slot_dt, tz):
     """Insert the fresh item first, displacing a repost at the same time. Returns the moves.
-    Idempotent per job (F7): a job that already has its fresh item in the plan changes nothing."""
-    if fresh_of(plan, item.get("job")):
+    Idempotent per job and per file (F7): a fresh item already in the plan for either changes nothing."""
+    if fresh_of(plan, item.get("job"), item.get("file")):
         return []
     moved = displace(plan, slot_dt, tz)
     plan.insert(0, {**item, "publishAt": zulu(slot_dt), "fresh": True})
@@ -96,16 +113,18 @@ def item_errors(item):
 
 def retry_slot(plan, file, now, tz, cutoff="16:00", slot="18:00", min_lead=timedelta(hours=1)):
     """After uploadLimitExceeded: keep the fresh item's slot if it is >= 1 h away, else re-slot it from now
-    (the other fresh days stay taken). Returns the new datetime, or None when the slot was kept."""
+    (the other fresh days stay taken) and displace a repost on the new slot. Returns None when the slot was kept,
+    else {"slot": datetime, "moved": displace()'s list}."""
     item = next((p for p in plan if p["file"] == file and p.get("fresh")), None)
     if item is None:
         raise ValueError(f"no fresh item '{file}' in the plan")
-    if at(item) - aware(now, "now") >= min_lead:
+    if at(item) - utc(aware(now, "now")) >= min_lead:
         return None
     others = [p for p in plan if p is not item]
-    new = fresh_slot(now, others, tz, cutoff, slot)
+    new = fresh_slot(now, others, tz, cutoff, slot, min_lead)
+    moved = displace(plan, new, tz)
     item["publishAt"] = zulu(new)
-    return new
+    return {"slot": new, "moved": moved}
 
 
 def reschedules(moved, ledger):
