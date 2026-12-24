@@ -186,6 +186,14 @@ def _carried(data, named, steps, registry):
     return keep, copied
 
 
+def _already_sent(job):
+    """What the source job, or one before it, may have sent (every ledger entry that is not `failed`): the new
+    job's release message names it, so posting again is the owner's choice."""
+    now = [{**{k: s.get(k) for k in ("target", "status", "id", "at")}, "job": job["id"]}
+           for s in job["data"].get("sent") or [] if s.get("status") != "failed"]
+    return list(job["data"].get("already_sent") or []) + now
+
+
 def _makes_video(steps):
     return "render" in steps or "storyboard" in steps
 
@@ -205,8 +213,12 @@ def _seed(args, ctx, steps):
         raise ValueError(f"cannot seed {bad}: they belong to one run (pipeline steps or `set` write them)")
     copied = {}
     if args.from_job:
-        keep, copied = _carried(ctx.open(args.from_job)["data"], named, steps, ctx.registry)
+        source = ctx.open(args.from_job)
+        keep, copied = _carried(source["data"], named, steps, ctx.registry)
         named = {**keep, **named}
+        sent = _already_sent(source)
+        if sent:
+            named["already_sent"] = sent
     return {**defaults, **copied, **named}, named
 
 

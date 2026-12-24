@@ -32,7 +32,7 @@ TERMINAL = ("done", "failed", "cancelled")
 STOPPED = ("failed", "cancelled")       # a done job still takes owner ids (set_data)
 OWNER_IDS = ("scriptId", "postId", "briefId")      # dashboard docs of one job; only `set` writes them
 RUN_KEYS = ("sent", "published_at", "published", "post", "release", "metrics", "log_id", "hook_index",
-            "style_why", *OWNER_IDS)     # belong to one run: never seeded or `set`; --from-job: see cli._carried
+            "style_why", "already_sent", *OWNER_IDS)     # belong to one run: never seeded or `set`; --from-job: see cli._carried
 LOCK_STALE_S = 600
 LOCK_WAIT_S = 2.0       # how long to retry a lock that is changing hands (not one that is simply held)
 DEVICE_NAMES = {"CON", "PRN", "AUX", "NUL", *(f"{p}{n}" for p in ("COM", "LPT") for n in range(1, 10))}

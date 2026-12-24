@@ -76,16 +76,16 @@ class SendTest(unittest.TestCase):
         j = job_with_post()
         with self.assertRaises(ValueError):
             send_plan(j)
-        j["history"]["release"] = {"approved": True, "approved_at": "2026-12-20T10:00:00+00:00", "yes_text": ""}
+        j["history"]["release"] = {"approved": True, "approved_by": "chat", "approved_at": "2026-12-20T10:00:00+00:00", "yes_text": ""}
         with self.assertRaises(ValueError):
             send_plan(j)
 
     def test_ledger_is_idempotent_and_sets_published_at(self):
         j = job_with_post()
-        j["history"]["release"] = {"approved": True, "approved_at": "2026-12-20T10:00:00+00:00", "yes_text": "yes post"}
+        j["history"]["release"] = {"approved": True, "approved_by": "chat", "approved_at": "2026-12-20T10:00:00+00:00", "yes_text": "yes post"}
         plan = send_plan(j)
-        self.assertEqual(([t["target"] for t in plan["todo"]], plan["verify"]), (["instagram.reel", "dm.automation"], []))
-        self.assertEqual([t["target"] for t in plan["waiting"]], [HUB])             # F3: Hub waits for the IG id
+        self.assertEqual(([t["target"] for t in plan["todo"]], plan["verify"]), (["instagram.reel"], []))
+        self.assertEqual([t["target"] for t in plan["waiting"]], [HUB, "dm.automation"])   # both wait for the IG id
         self.assertTrue(all(t["is_ai_generated"] for t in plan["todo"]))           # E26: passed to the hand-off
         self.assertEqual(plan["todo"][0]["dashboard_status"], "approved")          # composio route
         self.assertFalse(mark_sent(j, "instagram.reel", "posted", ref="179", at="2026-12-20T10:05:00+00:00"))
@@ -103,7 +103,7 @@ class SendTest(unittest.TestCase):
 
     def test_crash_while_sending_means_verify_not_resend(self):          # E11
         j = job_with_post()
-        j["history"]["release"] = {"approved": True, "approved_at": "2026-12-20T10:00:00+00:00", "yes_text": "yes"}
+        j["history"]["release"] = {"approved": True, "approved_by": "chat", "approved_at": "2026-12-20T10:00:00+00:00", "yes_text": "yes"}
         mark_sent(j, "instagram.reel", "sending")
         plan = send_plan(j)
         self.assertEqual([t["target"] for t in plan["verify"]], ["instagram.reel"])
@@ -112,7 +112,7 @@ class SendTest(unittest.TestCase):
     def test_manual_route_hands_off_and_hub_uses_the_posted_id(self):   # F3: no double post on the dashboard
         cfg = dict(CFG, publish_route="manual", dm_route=None)
         j = {"id": "j2", "data": {**DATA, "post": build_post(DATA, cfg)}, "history": {
-            "release": {"approved": True, "approved_at": "2026-12-20T10:00:00+00:00", "yes_text": "yes"}}}
+            "release": {"approved": True, "approved_by": "chat", "approved_at": "2026-12-20T10:00:00+00:00", "yes_text": "yes"}}}
         self.assertEqual(send_plan(j)["todo"][0]["dashboard_status"], "handed_off")   # sos-publish never touches it
         mark_sent(j, "instagram.reel", "handed_off")
         self.assertEqual([t["target"] for t in send_plan(j)["waiting"]], [HUB])       # no id yet: Hub waits
@@ -144,7 +144,7 @@ class SendTest(unittest.TestCase):
 
 class GuardTest(unittest.TestCase):
     """The double-post guard: a mistake here posts twice in public."""
-    YES = {"release": {"approved": True, "approved_at": "2026-12-20T10:00:00+00:00", "yes_text": "yes"}}
+    YES = {"release": {"approved": True, "approved_by": "chat", "approved_at": "2026-12-20T10:00:00+00:00", "yes_text": "yes"}}
 
     def job(self, approved=True, **extra):
         return {**job_with_post(), "history": dict(self.YES) if approved else {}, **extra}
@@ -235,6 +235,96 @@ class GuardTest(unittest.TestCase):
             send_plan(empty)
         with self.assertRaisesRegex(ValueError, "no post"):
             mark_sent(empty, "instagram.reel", "posted")
+
+    def test_a_second_runner_cannot_send_what_is_already_sending(self):    # fix 1
+        j = self.job()
+        a, b = send_plan(j), send_plan(j)                                  # both read the plan
+        self.assertEqual(a["todo"], b["todo"])
+        mark_sent(j, "instagram.reel", "sending")                          # A is first
+        self.refused(j, "instagram.reel", "sending")                       # B
+        with self.assertRaisesRegex(ValueError, "look it up.*verified_absent"):
+            mark_sent(j, "instagram.reel", "sending")
+        mark_sent(j, "instagram.reel", "sending", verified_absent=True)    # looked: not on the platform
+
+    def test_queued_after_sending_needs_proof(self):                       # fix 2
+        j = self.job()
+        mark_sent(j, "instagram.reel", "sending")
+        self.refused(j, "instagram.reel", "queued")
+        mark_sent(j, "instagram.reel", "queued", verified_absent=True)
+        for status in ("posted", "handed_off", "failed"):
+            j = self.job()
+            mark_sent(j, "instagram.reel", "sending")
+            mark_sent(j, "instagram.reel", status)
+        self.assertIn("answered with an error", mark_sent.__doc__)
+
+    def test_the_dm_waits_for_the_media_id(self):                          # fix 3
+        for status in (None, "sending", "failed", "handed_off", "posted"):
+            j = self.job()
+            if status:
+                mark_sent(j, "instagram.reel", status)                     # posted here has no id
+            plan = send_plan(j)
+            waiting = {t["target"]: t["until"] for t in plan["waiting"]}
+            self.assertIn("media id", waiting["dm.automation"], status)
+            self.assertNotIn("dm.automation", [t["target"] for t in plan["todo"] + plan["verify"]])
+            for dm in ("sending", "handed_off", "posted"):
+                self.refused(j, "dm.automation", dm)
+        mark_sent(j, "instagram.reel", "posted", ref="M7")
+        item = next(t for t in send_plan(j)["todo"] if t["target"] == "dm.automation")
+        self.assertEqual(item["media_id"], "M7")
+        mark_sent(j, "dm.automation", "sending")
+        self.assertEqual(send_plan(j)["verify"][0]["media_id"], "M7")
+        mark_sent(j, "dm.automation", "posted")
+
+    def test_verify_items_carry_no_dashboard_status(self):                 # fix 5
+        j = self.job()
+        self.assertIn("dashboard_status", send_plan(j)["todo"][0])
+        mark_sent(j, "instagram.reel", "sending")
+        self.assertNotIn("dashboard_status", send_plan(j)["verify"][0])
+
+    def test_a_stopped_job_takes_no_queued_or_handed_off(self):            # fix 6
+        for state in ("cancelled", "failed"):
+            j = self.job(status=state)
+            for status in ("queued", "handed_off"):
+                self.refused(j, "instagram.reel", status)
+            mark_sent(j, "instagram.reel", "failed")
+
+    def test_the_yes_must_say_who_gave_it(self):                           # fix 7
+        j = self.job()
+        j["history"] = {"release": {k: v for k, v in self.YES["release"].items() if k != "approved_by"}}
+        with self.assertRaises(ValueError):
+            send_plan(j)
+        self.refused(j, "instagram.reel", "sending")
+
+    def test_release_shows_the_dm_and_earlier_sends(self):                 # fixes 4, 8
+        j = self.job()
+        now = datetime(2026, 12, 20, 10, 0, tzinfo=timezone.utc)
+        msg = release_message(j, CFG, now=now)
+        self.assertIn("DM message: Here is the list", msg)
+        self.assertNotIn("DM link", msg)
+        self.assertNotIn("earlier job", msg)
+        linked = {**j, "data": {**j["data"], "post": build_post({**DATA, "dm_link": "https://example.com/l"}, CFG)}}
+        linked["data"]["already_sent"] = [
+            {"target": "instagram.reel", "status": "posted", "id": "M1", "at": "2026-12-20T09:00:00+00:00", "job": "a"},
+            {"target": "instagram.reel", "status": "handed_off", "id": None, "at": "2026-12-21T09:00:00+00:00",
+             "job": "b"},
+            {"target": HUB, "status": "handed_off", "id": "x", "at": "2026-12-19T09:00:00+00:00", "job": "a"}]
+        msg = release_message(linked, CFG, now=now)
+        self.assertIn("DM link: https://example.com/l", msg)
+        lines = msg.split("\n")
+        self.assertIn("Already posted in an earlier job: instagram.reel (2026-12-20)", lines)
+        self.assertIn(f"Already handed off in an earlier job: {HUB} (2026-12-19)", lines)
+        self.assertEqual(sum("earlier job" in ln for ln in lines), 2)      # one line per target
+        self.assertEqual(msg.count("?"), 1)
+        self.assertTrue(lines[-1].endswith("(yes / tell me what to change)"))
+
+    def test_every_plan_item_must_be_an_object(self):                      # fix 9
+        path = Path(PLAN_DIR) / "bad_PLAN.json"
+        try:
+            path.write_text('[{"file": "a"}, "b.mp4"]', encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "bad_PLAN.json.*item 2"):
+                load_plan(str(path))
+        finally:
+            path.unlink()
 
 
 def tearDownModule():

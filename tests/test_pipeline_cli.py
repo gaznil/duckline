@@ -12,6 +12,8 @@ from unittest import mock
 
 import tools.pipeline
 from tools.pipeline import cli
+from tools.pipeline.config import DEFAULTS
+from tools.pipeline.post import release_message
 
 AGENTS = {
     "script": {"reads": ["topic"], "writes": ["script"], "model": "sonnet", "critic_model": "opus",
@@ -57,6 +59,38 @@ class CliTest(unittest.TestCase):
         self.assertEqual(res["next"]["agent"], "log")
         _, listed = run(["list", "--due"], self.root)
         self.assertEqual([r["id"] for r in listed], [jid])
+
+    def test_from_job_names_what_was_already_sent(self):                      # fix 4
+        jid = self.new()
+        path = self.root / "jobs" / jid / "job.json"
+        job = json.loads(path.read_text(encoding="utf-8"))
+        at = "2026-12-20T10:00:00+00:00"
+        job["data"]["sent"] = [
+            {"target": "instagram.reel", "status": "posted", "id": "M1", "error": None, "at": at},
+            {"target": "youtube.hub", "status": "failed", "id": None, "error": "x", "at": at}]
+        path.write_text(json.dumps(job), encoding="utf-8")
+        _, made = run(["new", "mini", "--from-job", jid], self.root)
+        data = json.loads((self.root / "jobs" / made["id"] / "job.json").read_text(encoding="utf-8"))["data"]
+        first = {"target": "instagram.reel", "status": "posted", "id": "M1", "at": at, "job": jid}
+        self.assertEqual(data["already_sent"], [first])
+        self.assertNotIn("sent", data)
+        post = {"caption": "c", "keyword": None, "dm": None, "targets": [{"target": "instagram.reel",
+                "route": "manual"}], "ai_disclosure": {"needed": False, "parts": []}}
+        msg = release_message({"id": made["id"], "data": {**data, "post": post}, "history": {}}, DEFAULTS)
+        self.assertIn("Already posted in an earlier job: instagram.reel (2026-12-20)", msg)
+
+        path = self.root / "jobs" / made["id"] / "job.json"                  # the next copy keeps both
+        job = json.loads(path.read_text(encoding="utf-8"))
+        job["data"]["sent"] = [{"target": "youtube.hub", "status": "queued", "id": None, "error": None, "at": at}]
+        path.write_text(json.dumps(job), encoding="utf-8")
+        _, third = run(["new", "mini", "--from-job", made["id"]], self.root)
+        data = json.loads((self.root / "jobs" / third["id"] / "job.json").read_text(encoding="utf-8"))["data"]
+        self.assertEqual(data["already_sent"], [first, {"target": "youtube.hub", "status": "queued", "id": None,
+                                                        "at": at, "job": made["id"]}])
+        for argv in (["new", "mini", "--seed", "topic=t", "--seed", "already_sent=x"],
+                     ["set", jid, "already_sent=x"]):
+            code, out = run(argv, self.root)
+            self.assertEqual((code, "already_sent" in out["error"]), (2, True), argv)
 
     def test_new_refuses_invalid_chain(self):
         code, out = run(["new", "mini"], self.root)
