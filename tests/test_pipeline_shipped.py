@@ -417,8 +417,7 @@ class Review2Test(unittest.TestCase):
     def test_a_copy_source_is_a_read(self):
         for cmd in ("cp .claude/skills/sos-select/kit/cover.html jobs/j/cover.html", "cp pipeline/specs/probe.md jobs/j/",
                     "cp -r .claude/skills/sos-select/kit jobs/j/video", "cp -t jobs/j pipeline/specs/probe.md RULES.md",
-                    "install --target-directory=jobs/j RULES.md", "rsync -t pipeline/specs/probe.md jobs/j/",
-                    "ln -s pipeline/specs/probe.md jobs/j/probe.md"):
+                    "install --target-directory=jobs/j RULES.md", "rsync -t pipeline/specs/probe.md jobs/j/"):
             self.assertIsNone(self.bash(cmd), cmd)
         for cmd in ("cp x.json jobs/j/job.json", "cp x pipeline/agents/", "cp x RULES.md -f", "mv jobs/j/job.json y",
                     "mv pipeline/specs/probe.md jobs/j/", "rm pipeline/specs/probe.md", "cp -t pipeline/agents x y",
@@ -426,6 +425,25 @@ class Review2Test(unittest.TestCase):
                     "cp --target-directory tools/sos x", "install -m 644 x tools/pipeline/y.py",
                     "ln -sf x .claude/y", "rsync -a x pipeline/workflows/"):
             self.assertIsNotNone(self.bash(cmd), cmd)
+
+    def test_a_link_is_not_a_read(self):
+        for cmd in ("ln pipeline/specs/probe.md jobs/j/p.md", "ln -s RULES.md jobs/j/r.md",
+                    "cp -l pipeline/specs/probe.md jobs/j/", "cp -s RULES.md jobs/j/r.md", "cp -as tools/pipeline jobs/j/t",
+                    "cp --link RULES.md jobs/j/", "cp --symbolic-link .claude/agents/sos-maker.md jobs/j/",
+                    "ln -s x --target-directory=.claude", "ln -s -tpipeline/agents x"):
+            self.assertIsNotNone(self.bash(cmd), cmd)
+        for cmd in ("cp .claude/skills/sos-select/kit/cover.html jobs/j/cover.html", "cp pipeline/specs/probe.md jobs/j/",
+                    "cp -rf .claude/skills/sos-select/kit jobs/j/video", "ln -s jobs/j/a.txt jobs/j/b.txt",
+                    "cp --preserve=all pipeline/specs/probe.md jobs/j/"):
+            self.assertIsNone(self.bash(cmd), cmd)
+
+    def test_rsync_blocks_a_protected_place_anywhere_but_the_source(self):
+        for cmd in ("rsync x pipeline/agents/ --exclude y", "rsync -a x .claude/ --chmod F644",
+                    "rsync a RULES.md jobs/j/ -v", "rsync x jobs/j/ --log-file=LESSONS.md",
+                    "rsync --remove-source-files RULES.md jobs/j/"):
+            self.assertIsNotNone(self.bash(cmd), cmd)
+        for cmd in ("rsync pipeline/specs/probe.md jobs/j/", "rsync -a .claude/skills/sos-select/kit jobs/j/ --exclude y"):
+            self.assertIsNone(self.bash(cmd), cmd)
 
     def test_a_bare_star_is_state_only_where_state_can_be(self):
         for cmd in ("rm jobs/j/stills/*", "rm -f jobs/j/frames/*", "rm jobs/j/tmp/*", "rm jobs/j/assets/*",

@@ -32,7 +32,7 @@ NETWORK = {"curl", "wget", "invoke-webrequest", "invoke-restmethod", "iwr", "irm
 READERS = {"cat", "grep", "egrep", "fgrep", "rg", "head", "tail", "wc", "ls", "less", "more", "diff", "type", "git"}
 WRITERS = {"tee", "cp", "mv", "rm", "rmdir", "del", "copy", "move", "install", "ln", "truncate", "dd", "rsync",
            "touch", "remove-item"}
-COPIERS = {"cp", "ln", "rsync", "install"}     # their sources are only read
+COPIERS = {"cp", "rsync", "install"}           # their sources are only read (a link is not a copy: `ln`, cp -l/-s)
 WORK_DIRS = {"stills", "frames", "tmp", "assets", "video"}      # job folders that hold no state
 SHELLS = {"bash", "sh", "zsh", "cmd", "powershell", "pwsh", "eval"}
 PREFIXES = {"{", "!", "then", "do", "else", "elif", "if", "while", "until", "sudo", "env", "time", "nohup",
@@ -142,14 +142,20 @@ def _code(text):
 
 
 def _written(cmd, args):
-    """The arguments a command can change: every one, except the sources of a copy or a link."""
+    """The arguments a command can change: every one, except the sources of a plain copy."""
     if cmd not in COPIERS or (cmd == "install" and "-d" in args):
         return args
-    if cmd != "rsync":                              # its -t means "keep times", not a target folder
-        for n, a in enumerate(args):
-            m = re.match(r"(?:--target-directory(?:=|$)|-[A-Za-z]*t)(.*)", a)
-            if m:
-                return [m.group(1)] if m.group(1) else args[n + 1:n + 2]
+    if cmd == "cp" and any(re.match(r"--(?:link|symbolic-link)$|-[A-Za-su-z]*[ls]", a) for a in args):
+        return args
+    if cmd == "rsync":                              # no option parser: only the first plain argument is the source
+        if "--remove-source-files" in args:
+            return args
+        source = next((n for n, a in enumerate(args) if not a.startswith("-")), None)
+        return [a for n, a in enumerate(args) if n != source]
+    for n, a in enumerate(args):
+        m = re.match(r"(?:--target-directory(?:=|$)|-[A-Za-z]*t)(.*)", a)
+        if m:
+            return [m.group(1)] if m.group(1) else args[n + 1:n + 2]
     return [a for a in args if not a.startswith("-")][-1:]
 
 
@@ -194,7 +200,7 @@ def _segment(words, targets):
     edits = cmd == "sed" and any(a.startswith(("-i", "--in-place")) for a in low)
     if cmd in WRITERS or edits:
         for a in _written(cmd, args):
-            path = re.sub(r"^of=", "", a)
+            path = re.sub(r"^(?:of=|--[\w-]+=|-t)", "", a)
             if _protected(path):
                 return f"blocked for makers: `{cmd}` on {path}, a pipeline file (reading it is fine)"
             name = path.rsplit("/", 1)[-1].lower()
