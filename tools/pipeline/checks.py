@@ -39,8 +39,14 @@ def parse_box(spec_text, label):
     return {"x0": x0, "x1": x1, "y0": y0, "y1": y1}
 
 
+class ProbeError(ValueError):
+    """The page itself says what is wrong with the maker's scenes: a failed check, not a broken machine."""
+
+
 def parse_probe(items):
     """The one probe schema (pipeline/specs/probe.md): a list of {id, kind, x, y, w, h, font_px}."""
+    if isinstance(items, dict) and isinstance(items.get("error"), str):
+        raise ProbeError(items["error"])
     if not isinstance(items, list):
         raise ValueError("probe output must be a list (pipeline/specs/probe.md)")
     for it in items:
@@ -511,12 +517,19 @@ def run(name, output, job, cfg, root, jobs=(), now=None):
             scenes, duration = storyboard_inputs(sb["dir"], job["data"], cfg)
             html = Path(sb["dir"]) / "index.html"
             stills = sb.get("stills") or []
-            rects = {str(s["t"]): chrome_rects(chrome, html, s["t"]) for s in stills} if probe else None
+            try:
+                rects = {str(s["t"]): chrome_rects(chrome, html, s["t"]) for s in stills} if probe else None
+            except ProbeError as e:
+                return result([str(e)], boxes_measured=False)
             res = check_storyboard(rects, scene_changes(scenes), duration, parse_box(spec, "SAFE BOX"), cfg,
                                    scenes_duration=scenes["duration"])
             return res if stills else result(res["failures"] + ["no stills to check"], **res["facts"])
         cover = output["cover"]
-        return check_cover(chrome_rects(chrome, cover["html"], 0) if probe else None, parse_box(spec, "3:4"), cfg)
+        try:
+            rects = chrome_rects(chrome, cover["html"], 0) if probe else None
+        except ProbeError as e:
+            return result([str(e)], boxes_measured=False)
+        return check_cover(rects, parse_box(spec, "3:4"), cfg)
     if name == "render":
         video = output["video"]
         fps = job_preset(root, cfg, job).get("fps", 30)

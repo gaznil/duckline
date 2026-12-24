@@ -11,8 +11,15 @@
     hideGapS: 1.2,           // ... when the next phrase is further away than this
     pushMax: 1.05,           // camera push over a whole shot (no roll)
     panMaxPx: 40,
-    captionMaxH: 188,        // two lines; the caption top (~1060) + this = the safe box floor 1248
-    captionMinPx: 32,        // a caption still higher than two lines shrinks down to this
+    captionMaxH: 182,        // two lines; top ~1060 + this + 6 (highlight) = the safe box floor 1248
+    captionMinPx: 32,        // a caption that has to shrink below this is reported to the maker ...
+    captionFloorPx: 8,       // ... and still shrinks, to this, so it is never a third line
+    captionFrom: 0.4,        // opacity a new phrase starts from
+    driftPxPerS: 8,          // the dots rise slowly, so a long quiet shot is never a frozen picture
+    dotGapPx: 48,            // the dot spacing in select.css
+    cardTop: 300,            // cards live between these two, above the caption
+    cardBottom: 950,
+    cardMaxH: 650,           // a taller card shrinks its text, then is reported
   };
   const clamp = (v, a = 0, b = 1) => Math.min(b, Math.max(a, v));
   const E = {
@@ -26,7 +33,7 @@
   const exit = (t, at) => 1 - seg(t, at, at + LOOK.exitFrames / LOOK.fps, E.p2in);
 
   function activePhrase(phrases, t) {
-    let act = -1;
+    let act = phrases.length ? 0 : -1;       // the first phrase waits on screen until it is spoken
     for (let i = 0; i < phrases.length; i++) if (phrases[i][0].s <= t) act = i;
     if (act < 0) return -1;
     const p = phrases[act], end = p[p.length - 1].e;
@@ -57,7 +64,9 @@
     return { s: 1 + (LOOK.pushMax - 1) * u, x: pan * u, y: 0 };
   }
 
-  const api = { LOOK, E, clamp, seg, enter, exit, activePhrase, wordStates, highlight, camera };
+  const drift = t => 0 - ((t * LOOK.driftPxPerS) % LOOK.dotGapPx);
+
+  const api = { LOOK, E, clamp, seg, enter, exit, activePhrase, wordStates, highlight, camera, drift };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.SELCORE = api;
 })(typeof window !== "undefined" ? window : this);

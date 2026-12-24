@@ -13,6 +13,17 @@ A preset page opened with `?probe=1` (and `?t=<seconds>` for a video) writes ONE
 - `font_px`: the largest font size inside the element (the cover check scales it to grid size).
 - Hidden elements (opacity 0, `display: none`, zero size) and elements with no text are left out.
 
+A page that sees problems only the maker can fix writes, instead of the list, one object:
+
+```json
+{"error": "assets/scenes.js: shots 1 and 2 overlap (2 s to 3 s): shots must touch. phrase 4 is empty."}
+```
+
+All problems, one sentence each. The storyboard or cover check then FAILS with that text (feedback for the maker);
+it is never a machine error. The select kit reports: shots that do not start at 0, touch or end at `duration`, a
+first shot without a card, a card whose `at` / `out` is outside its shot or that leaves the shot without a card, a
+card too tall to fit, an empty or untimed phrase, and a caption too long for two lines.
+
 Who reads it: `tools/pipeline/checks.py` `chrome_rects` -> `parse_probe` (refuses anything else) ->
 `check_storyboard` (every box inside the SAFE BOX of `instagram.md`) and `check_cover` (inside the 3:4 grid crop,
 text big enough at grid size). The public kit ships it in `assets/probe.js` (video and `cover.html`).

@@ -150,6 +150,23 @@ class ReviewFixes(unittest.TestCase):
             with self.assertRaisesRegex(OSError, "chrome timed out"):
                 K.chrome_rects("chrome", "index.html", 0)
 
+    def test_a_page_that_reports_problems_is_a_failed_check_not_a_broken_machine(self):
+        said = "shots 1 and 2 overlap. phrase 3 is empty."
+        dom = '<pre id="probe">' + json.dumps({"error": said}) + "</pre>"
+        done = mock.Mock(stdout=dom, returncode=0)
+        with mock.patch.object(K.subprocess, "run", return_value=done):
+            with self.assertRaisesRegex(K.ProbeError, "overlap"):
+                K.chrome_rects("chrome", "index.html", 0)
+        cfg = {**CFG, "specs_file": str(ROOT / "pipeline" / "specs" / "instagram.md")}
+        job = {"id": "j", "data": {"preset": "select"}}
+        with mock.patch.object(K.env, "chrome", return_value="chrome"), \
+                mock.patch.object(K.subprocess, "run", return_value=done), \
+                mock.patch.object(K, "storyboard_inputs", return_value=({}, 9.0)):
+            for name, output in (("storyboard", {"storyboard": {"dir": ".", "stills": [{"t": 1}]}}),
+                                 ("cover", {"cover": {"html": "cover.html"}})):
+                res = K.run(name, output, job, cfg, ROOT)
+                self.assertEqual((res["ok"], res["failures"]), (False, [said]), name)
+
     def test_a_failed_ffprobe_run_carries_its_last_line(self):
         done = mock.Mock(returncode=1, stdout="", stderr="banner\nx.mp4: Invalid data found\n")
         with mock.patch.object(K.env, "tool", return_value="ffprobe"), \

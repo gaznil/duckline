@@ -144,7 +144,7 @@ class Stills(unittest.TestCase):
     def test_tile_label_from_scenes(self):                                    # E26: critic sees what is said
         sc = {"phrases": [[{"w": "Ask", "s": 0.2}, {"w": "anything", "s": 0.5}], [{"w": "300", "s": 3.1}]]}
         self.assertEqual(stills.label(sc, 1.5), 't=1.5 "Ask anything"')
-        self.assertEqual(stills.label(sc, 0.0), "t=0")
+        self.assertEqual(stills.label(sc, 0.0), 't=0 "Ask anything"')
 
     def test_tile_command_pads_to_a_full_grid(self):                          # E17
         cmd = stills.tile_cmd(["a.png", "b.png", "c.png", "d.png"], "c.png", 3)
@@ -176,6 +176,8 @@ def tearDownModule():
 
 
 FAKE_KEY = "fake-key-for-tests-0123456789"
+CJK = "\u8fd9\u662f\u4e00\u4e2a\u5f88\u957f\u7684\u53e5\u5b50\u3002\u6ca1\u6709\u7a7a\u683c\u3001\u7ee7\u7eed\u5199"
+THAI = "\u0e40\u0e04\u0e23\u0e37\u0e48\u0e2d\u0e07\u0e21\u0e37\u0e2d\u0e2d\u0e48\u0e32\u0e19\u0e40\u0e2d\u0e01\u0e2a\u0e32\u0e23"
 KUTTI, VIDEO, DUNIYA = "കുട്ടി", "വീഡിയോ", "दुनिया"      # each ends in a vowel sign
 
 
@@ -347,6 +349,8 @@ class Label(unittest.TestCase):                                              # n
         self.assertEqual(stills.label(self.SC, 1.4), "t=1.4")            # next one is far: hidden
         self.assertEqual(stills.label(self.SC, 3.9), 't=3.9 "two"')      # short gap: stays
         self.assertEqual(stills.label(self.SC, 5.3), "t=5.3")            # after the last one
+        late = {"phrases": [[{"w": "later", "s": 2.0, "e": 2.5}]]}
+        self.assertEqual(stills.label(late, 0.0), 't=0 "later"')          # the first phrase waits on screen
         self.assertEqual(stills.label({"phrases": []}, 1), "t=1")
 
 
@@ -821,10 +825,23 @@ class LongTranslatedLines(unittest.TestCase):                                   
         self.assertLess(max(per_char) - min(per_char), 0.01)                    # time shared by visible length
         self.assertGreater(min(words.visible_len(t) for t in texts), 15)        # no orphan word at the end
 
-    def test_short_line_and_single_long_word_stay_whole(self):
-        long = "a" * 90
-        ph = words.phrase_mode({"lines": [{"text": long, "start": 0, "end": 1}]})
-        self.assertEqual(ph, [[{"w": long, "s": 0.0, "e": 1.0}]])
+    def test_short_line_stays_whole(self):
+        ph = words.phrase_mode({"lines": [{"text": "a" * 44, "start": 0, "end": 1}]})
+        self.assertEqual(ph, [[{"w": "a" * 44, "s": 0.0, "e": 1.0}]])
+
+    def test_unspaced_text_is_cut_by_visible_characters(self):                  # review I1
+        import unicodedata
+        for line in (CJK * 4, THAI * 12, "W" * 90, KUTTI * 30):
+            ph = words.phrase_mode({"lines": [{"text": line, "start": 0, "end": 9}]})
+            parts = [p[0]["w"] for p in ph]
+            self.assertEqual("".join(parts), line)
+            self.assertGreater(len(parts), 1, line[:6])
+            for x in parts:
+                self.assertLessEqual(words.visible_len(x), words.PHRASE_CHARS, x)
+                self.assertNotEqual(unicodedata.category(x[0])[0], "M", x)       # no mark torn off its letter
+                self.assertNotIn(x[0], "\u3002\u3001\u0e32\u0e30", x)
+                self.assertNotIn(x[-1], "\u0d4d\u0e40\u0e41\u0e42\u0e43\u0e44", x)
+            self.assertEqual((ph[0][0]["s"], ph[-1][0]["e"]), (0.0, 9.0))
 
 
 @unittest.skipIf(env.find_chrome({}) is None, "Chrome/Edge not installed")
@@ -845,6 +862,8 @@ class ChromeProbe(unittest.TestCase):
         sc = {"duration": duration, "shots": shots, "phrases": phrases}
         (self.dir / "assets" / "scenes.js").write_text(
             "window.SCENES = " + json.dumps(sc, ensure_ascii=False) + ";", encoding="utf-8")
+
+    CARD = {"at": 0, "y": 520, "label": "01", "title": "A card"}
 
     def rects(self, t):
         return K.chrome_rects(self.chrome, self.dir / "index.html", t)
@@ -892,12 +911,12 @@ class ChromeProbe(unittest.TestCase):
 
     def test_a_script_with_combining_marks(self):                               # note 2
         ws = [KUTTI, VIDEO, KUTTI]
-        self.scenes([{"a": 0, "b": 9, "pan": 0, "cards": []}],
+        self.scenes([{"a": 0, "b": 9, "pan": 0, "cards": [self.CARD]}],
                     [[{"w": w, "s": 0.1 + i * .3, "e": 0.3 + i * .3, **({"box": 1} if i == 1 else {})}
                       for i, w in enumerate(ws)]])
         rects = self.rects(1.0)
-        self.assertEqual([r["id"] for r in rects], ["caption"])
-        self.assertLessEqual(rects[0]["y"] + rects[0]["h"], 1248)
+        self.assertEqual([r["id"] for r in rects], ["card-0-0", "caption"])
+        self.assertLessEqual(rects[1]["y"] + rects[1]["h"], 1248)
         self.assertEqual(self.safe_failures(rects, 1.0), [])
         self.assertEqual(self.ask("?t=1", 'document.getElementById("caption").textContent'), "".join(ws))
 
@@ -915,19 +934,141 @@ class ChromeProbe(unittest.TestCase):
         self.assertGreater(low["y"] + low["h"], 900)                            # really near the card floor
         self.assertLess(low["y"] + low["h"], 1000)
 
-    def test_longest_captions_stay_inside_the_safe_box(self):                   # note 4
-        lines = [LongTranslatedLines.LINE, "WWWW MMMM " * 9, "W" * 90, " ".join([KUTTI] * 24),
-                 "supercalifragilistic" * 4]
-        for line in lines:
+    CAPTION = ('(function () { var c = document.getElementById("caption"), r = c.getBoundingClientRect(),'
+               ' tops = [], low = r.bottom, size = parseFloat(getComputedStyle(c).fontSize);'
+               ' c.querySelectorAll(".w").forEach(function (w) { var g = document.createRange();'
+               ' g.selectNodeContents(w.firstChild); [...g.getClientRects()].forEach(function (q) {'
+               ' if (!tops.some(function (y) { return Math.abs(y - q.top) < size * .5; })) tops.push(q.top); }); });'
+               ' c.querySelectorAll(".hl").forEach(function (h) { low = Math.max(low, h.getBoundingClientRect().bottom); });'
+               ' return {lines: tops.length, top: r.top, bottom: low, over: c.scrollWidth - c.clientWidth,'
+               ' opacity: +getComputedStyle(c).opacity, size: size}; })()')
+
+    def assertCaptionFits(self, phrases, note):
+        """Every phrase: at its first frames and later, at most two lines and nothing under y 1248."""
+        self.scenes([{"a": 0, "b": 9, "pan": 0, "cards": [self.CARD]}], phrases)
+        for p in phrases:
+            for dt in (0.001, 1 / 30, 2 / 30, 0.5):
+                got = self.ask(f"?t={p[0]['s'] + dt:.4f}", self.CAPTION)
+                self.assertLessEqual(got["lines"], 2, (note, dt, got))
+                self.assertGreaterEqual(got["lines"], 1, (note, dt, got))
+                self.assertLessEqual(got["bottom"], 1248, (note, dt, got))
+                self.assertGreaterEqual(got["top"], 1000, (note, dt, got))
+                self.assertLessEqual(got["over"], 0, (note, dt, got))
+
+    def test_longest_captions_stay_inside_the_safe_box(self):                   # note 4, review I1
+        lines = {"spaced": LongTranslatedLines.LINE, "wwww": "WWWW MMMM " * 9, "w90": "W" * 90,
+                 "marks": " ".join([KUTTI] * 24), "long word": "supercalifragilistic" * 4,
+                 "capitals": "MOBILE DOWNLOAD MANAGEMENT WORKFLOW MAXIMUM!", "cjk": CJK * 4, "thai": THAI * 12}
+        for note, line in lines.items():
             ph = words.phrase_mode({"lines": [{"text": line, "start": 0, "end": 8}]})
             longest = max(ph, key=lambda p: words.visible_len(p[0]["w"]))
-            self.scenes([{"a": 0, "b": 9, "pan": 0, "cards": []}], [longest])
-            t = round(longest[0]["s"] + 0.5, 3)
-            box = self.ask(f"?t={t}", '(function (c) { var r = c.getBoundingClientRect(); return [r.top, r.bottom,'
-                                      ' c.scrollWidth, c.clientWidth]; })(document.getElementById("caption"))')
-            self.assertLessEqual(box[1], 1248, line[:30])
-            self.assertLessEqual(box[2], box[3], line[:30])                     # nothing runs off sideways
-            self.assertGreaterEqual(box[0], 1059, line[:30])
+            self.assertCaptionFits([[{"w": longest[0]["w"], "s": 1.0, "e": 3.0}]], note)
+
+    def test_a_caption_nobody_split_is_two_lines_and_reported(self):            # review I1 + I4
+        for line in ("W" * 200, THAI * 12):
+            self.scenes([{"a": 0, "b": 9, "pan": 0, "cards": [self.CARD]}], [[{"w": line, "s": 0, "e": 3}]])
+            self.assertEqual(self.ask("?t=1", self.CAPTION)["lines"], 2, line[:4])
+            with self.assertRaisesRegex(K.ProbeError, "caption 1 .*two lines"):
+                self.rects(1)
+
+    def test_right_to_left_words_read_from_the_right(self):                     # review I2
+        ws = ["\u0647\u0630\u0627", "\u0645\u0644\u0641", "\u062c\u062f\u064a\u062f"]
+        card = {"at": 0, "y": 520, "label": ws[0], "title": " ".join(ws), "rows": [[ws[0], ws[1]]]}
+        self.scenes([{"a": 0, "b": 9, "pan": 0, "cards": [card]}],
+                    [[{"w": w, "s": .1 + i * .01, "e": .2 + i * .01, **({"box": 1} if i == 0 else {})}
+                      for i, w in enumerate(ws)]])
+        got = self.ask("?t=0.8", '(function () { function r(e) { var b = e.getBoundingClientRect();'
+                                 ' return [b.left, b.right]; } return {w: [...document.querySelectorAll("#caption .w")].map(r),'
+                                 ' hl: r(document.querySelector(".hl")), row: [...document.querySelectorAll(".row span")].map(r),'
+                                 ' title: getComputedStyle(document.querySelector(".title")).direction}; })()')
+        lefts = [w[0] for w in got["w"]]
+        self.assertEqual(lefts, sorted(lefts, reverse=True))                    # first spoken word is rightmost
+        self.assertHugs(got["hl"], got["w"][:1])
+        self.assertEqual(got["title"], "rtl")
+        self.assertGreater(got["row"][0][0], got["row"][1][0])                  # the row's key is on the right
+
+    VISIBLE = ('({cards: [...document.querySelectorAll(".card")].map(e => +e.style.opacity),'
+               ' caption: document.getElementById("caption").textContent,'
+               ' alpha: +getComputedStyle(document.getElementById("caption")).opacity,'
+               ' words: [...document.querySelectorAll("#caption .w")].map(e => e.className)})')
+
+    def assertNeverEmpty(self, times):
+        for t in times:
+            got = self.ask(f"?t={t}", self.VISIBLE)
+            self.assertGreaterEqual(max(got["cards"]), 0.99, (t, got))
+            self.assertTrue(got["caption"], (t, got))
+            self.assertGreaterEqual(got["alpha"], 0.4, (t, got))
+
+    def test_no_empty_frame_at_the_start_and_around_every_cut(self):            # review I3
+        self.assertNeverEmpty((0, 0.0333, 0.2, 2.9667, 3, 3.0333, 3.1, 5.9667, 6, 6.0333, 8.9667))
+        first = self.ask("?t=0", self.VISIBLE)
+        self.assertEqual((first["cards"], first["alpha"]), ([1, 0, 0], 1))
+        self.assertEqual(first["words"], ["w future"] * 3)                      # dimmed until spoken
+        self.assertIsNotNone(next(r for r in self.rects(0) if r["kind"] == "card"))
+
+    def test_the_old_card_holds_until_the_late_one_is_there(self):              # review I3
+        def card(at):
+            return {"at": at, "y": 520, "label": "x", "title": "A card"}
+        say = [[{"w": "hello", "s": 1.0, "e": 9.0}]]
+        self.scenes([{"a": 0, "b": 3, "cards": [card(0.5)]}, {"a": 3, "b": 6, "cards": [card(0.4)]},
+                     {"a": 6, "b": 9, "cards": []}], say)
+        for t, want in ((0, [1, 0]), (3, [1, 0]), (3.3667, [1, 0]), (3.4, [0, 1]), (6.5, [0, 1])):
+            got = self.ask(f"?t={t}", self.VISIBLE)
+            self.assertEqual(got["cards"], want, t)
+            self.assertTrue(got["caption"], t)
+
+    def test_cards_never_reach_the_caption(self):                               # review I5
+        long = "A very long card title that keeps going and going for quite a while"
+        rows = [["a", "1"], ["b", "2"], ["c", "3"]]
+        for y in (700, 100, 520):
+            self.scenes([{"a": 0, "b": 9, "pan": 0, "cards": [{"at": 0, "y": y, "label": "01", "title": long,
+                                                               "rows": rows}]}], [[{"w": "hello", "s": 0, "e": 9}]])
+            rects = self.rects(8.999)
+            card = next(r for r in rects if r["kind"] == "card")
+            self.assertLessEqual(card["y"] + card["h"], 955, (y, card))         # 950 before the camera push
+            self.assertGreaterEqual(card["y"], 269, (y, card))
+            self.assertEqual(self.safe_failures(rects, 8.999), [], (y, rects))
+
+    def test_a_tall_card_shrinks_and_a_too_tall_one_is_reported(self):          # review I5
+        def tall(n):
+            card = {"at": 0, "y": 300, "title": "Many rows here", "rows": [["row", "value"]] * n}
+            self.scenes([{"a": 0, "b": 9, "cards": [card]}], [])
+        tall(9)
+        got = self.ask("?t=1", '(function (c) { return [c.offsetHeight, parseFloat(getComputedStyle('
+                               'c.querySelector(".row")).fontSize)]; })(document.querySelector(".card"))')
+        self.assertLessEqual(got[0], 650)
+        self.assertLess(got[1], 34)
+        self.assertEqual(self.rects(1)[0]["kind"], "card")
+        tall(20)
+        with self.assertRaisesRegex(K.ProbeError, "shot 1 card 1 is too tall"):
+            self.rects(1)
+
+    def test_scenes_defaults_need_only_a_shot_and_a_title(self):                # review I4
+        self.scenes([{"a": 0, "b": 9, "cards": [{"title": "Only a title"}]}], [])
+        self.assertEqual([r["kind"] for r in self.rects(0)], ["card"])
+        self.scenes([{"a": 0, "b": 3, "cards": [{"title": "One"}]}, {"a": 3, "b": 9}], [])
+        self.assertEqual([r["kind"] for r in self.rects(8)], ["card"])           # held through a shot with no card
+
+    def test_problems_for_the_maker_are_all_reported_at_once(self):             # review I4
+        def card(**k):
+            return {"y": 520, "title": "A card", **k}
+        cases = [
+            ([{"a": 0.5, "b": 3, "cards": [card()]}, {"a": 3.5, "b": 6, "cards": [card(at=3.1)]},
+              {"a": 5, "b": 8, "cards": [card(at=0, out=0)]}], [[]],
+             ["shot 1 starts at 0.5 s", "gap between shot 1 and shot 2", "shot 2 card 1: at 3.1 s is not inside",
+              "shots 2 and 3 overlap", "shot 3 card 1: out", "end at 8 s", "phrase 1 is empty"]),
+            ([{"a": 0, "b": 9, "cards": []}], [[{"w": "no times"}]],
+             ["first shot needs a card", "phrase 1: every word needs"]),
+            ([{"a": 0, "b": 9, "cards": [card(out=2)]}], [], ["shot 1: no card from 2 s to 9 s"]),
+        ]
+        for shots, phrases, wanted in cases:
+            self.scenes(shots, phrases)
+            with self.assertRaises(K.ProbeError) as e:
+                self.rects(1)
+            for w in wanted:
+                self.assertIn(w, str(e.exception))
+            self.assertGreaterEqual(self.ask("?t=1", 'document.querySelectorAll(".card").length'),
+                                    sum(len(x["cards"]) for x in shots))         # the page still shows what it can
 
     def highlight_boxes(self, ws, box, start=0):
         """[highlight rect, rects of every word] once the wipe is over."""
@@ -968,11 +1109,25 @@ class ChromeProbe(unittest.TestCase):
             self.assertEqual(self.ask("?t=0&probe=1", state, before=seek(*times)), direct, times)
         self.assertIn('class="hl"', self.ask("?t=1", state)[1])
 
+    @unittest.skipIf(shutil.which("ffmpeg") is None, "needs ffmpeg")
+    def test_a_long_still_shot_is_not_a_frozen_picture(self):                   # the render check's own rule
+        self.scenes([{"a": 0, "b": 5, "pan": 0, "cards": [{"title": "Ok"}]}], [], duration=5)
+        ffmpeg = shutil.which("ffmpeg")
+        for t in range(6):
+            subprocess.run([self.chrome, "--headless=new", "--disable-gpu", "--hide-scrollbars",
+                            "--window-size=1080,1920", "--virtual-time-budget=5000",
+                            f"--screenshot={self.dir / f'f{t}.png'}", (self.dir / "index.html").as_uri() + f"?t={t}"],
+                           capture_output=True, timeout=120)
+        clip = self.dir / "shot.mp4"
+        subprocess.run([ffmpeg, "-v", "error", "-y", "-framerate", "1", "-i", str(self.dir / "f%d.png"),
+                        "-vf", "fps=30", "-pix_fmt", "yuv420p", str(clip)], check=True, timeout=120)
+        self.assertEqual(K.intervals(clip, "freeze", {**DEFAULTS, "ffmpeg_dir": str(Path(ffmpeg).parent)}), [])
+
     def test_still_url_time_zero_and_label(self):                               # note 12
         got = self.ask("?t=0.0&label=t%3D0%20%22a%20%3Cb%3E%22",
                        '[document.getElementById("still-label").textContent,'
                        ' document.getElementById("caption").textContent]')
-        self.assertEqual(got, ['t=0 "a <b>"', ""])
+        self.assertEqual(got, ['t=0 "a <b>"', "3freetools"])                   # the first phrase is there at 0
 
 
 if __name__ == "__main__":

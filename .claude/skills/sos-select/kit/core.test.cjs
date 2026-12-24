@@ -33,3 +33,15 @@ test("camera never rolls and pans at most 40 px", () => {
   const c = C.camera(10, { a: 0, b: 4, pan: 300 });
   assert.deepStrictEqual(c, { s: 1.05, x: 40, y: 0 });
 });
+
+test("the first phrase waits on screen before it is spoken", () => {
+  const ps = [P(["a", 2, 2.4])];
+  assert.strictEqual(C.activePhrase(ps, 0), 0);
+  assert.strictEqual(C.activePhrase([], 0), -1);
+});
+
+test("the dots drift slowly and wrap at their own spacing", () => {
+  assert.strictEqual(C.drift(0), 0);
+  assert.strictEqual(C.drift(1), -C.LOOK.driftPxPerS);
+  for (let t = 0; t < 30; t += 0.7) assert.ok(C.drift(t) <= 0 && C.drift(t) > -48);
+});

@@ -8,13 +8,16 @@ fix.json  : {"replace": {"chat gpt": "ChatGPT"}, "drop": ["um"], "glue": [["Note
 boxes.json: ["ChatGPT", "free tools"]  what gets the highlight box (max one box per phrase)
 Output    : {"phrases": [[{"w", "s", "e", "box"?}, ...], ...]}   "box" = how many words the box covers, from here
 A words.json of translated captions ("mode": "phrase") is read as lines without --phrases; --fix and --boxes do not
-work on whole lines, and a line longer than two caption lines is split at word boundaries. Bad input is one `words: ...` line on stderr and exit 2.
+work on whole lines, and a line longer than two caption lines is split at word boundaries
+(text without spaces: between characters). Bad input is one `words: ...` line on stderr and exit 2.
 """
-import argparse, json, sys, unicodedata
+import argparse, json, math, sys, unicodedata
 from pathlib import Path
 
 MAX_CHARS, MAX_WORDS, GAP_S = 22, 4, 0.35
 PHRASE_CHARS = 44            # a whole translated line: about two caption lines in the engine
+NO_LINE_END = "\u0e40\u0e41\u0e42\u0e43\u0e44\u0ec0\u0ec1\u0ec2\u0ec3\u0ec4\u200d"   # Thai, Lao vowels before their consonant
+NO_LINE_START = "\u0e30\u0e32\u0e33\u0e45\u0e46\u0eb0\u0eb2\u0eb3"                      # and the ones after it
 JOINERS = "\u200c\u200d"
 MID_SENTENCE = ",;:-\u2013\u2014\u060c\u3001\uff0c"           # a sentence end replaces these
 QUOTES = '"\''
@@ -193,18 +196,47 @@ def mark_boxes(phr, boxes):
     return phr
 
 
+def clusters(token):
+    """The token in the pieces it may be cut between: a letter keeps its marks, joiners and closing punctuation."""
+    out = []
+    for c in token:
+        cat = unicodedata.category(c)
+        if out and (cat[0] == "M" or cat in ("Cf", "Pe", "Pf", "Po") or c in NO_LINE_START
+                    or out[-1][-1] in NO_LINE_END or unicodedata.combining(out[-1][-1]) == 9):    # 9 = virama
+            out[-1] += c
+        else:
+            out.append(c)
+    return out
+
+
+def cut(token, limit):
+    """[token], or about equal pieces of at most `limit` visible characters for text written without spaces
+    (Chinese, Japanese, Thai) and very long words."""
+    total = visible_len(token)
+    if total <= limit:
+        return [token]
+    target = math.ceil(total / math.ceil(total / limit))
+    out = [""]
+    for c in clusters(token):
+        if out[-1] and visible_len(out[-1] + c) > target:
+            out.append("")
+        out[-1] += c
+    return out
+
+
 def split_line(text, limit=PHRASE_CHARS):
     """The line cut at word boundaries into pieces of at most `limit` visible characters, about equally long (no
-    single word left over). A word longer than that stays whole: the engine wraps and shrinks it."""
-    tokens = text.split()
+    single word left over). A word longer than that is cut inside (cut())."""
+    tokens = [(piece, i > 0) for token in text.split() for i, piece in enumerate(cut(token, limit))]
 
     def pack(size):
         out = []
-        for t in tokens:
-            if out and visible_len(out[-1] + " " + t) <= size:
-                out[-1] += " " + t
+        for piece, inside in tokens:                        # inside a word: no space when rejoined
+            joined = out[-1] + ("" if inside else " ") + piece if out else piece
+            if out and visible_len(joined) <= size:
+                out[-1] = joined
             else:
-                out.append(t)
+                out.append(piece)
         return out
 
     count = len(pack(limit))

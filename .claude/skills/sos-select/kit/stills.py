@@ -65,13 +65,13 @@ def scenes(video_dir):
 
 
 def on_screen(phrases, t):
-    """The phrase the engine shows at t, or None: the last one that has started, hidden again HOLD_AFTER_S after
-    its last word when the next one is more than HIDE_GAP_S away."""
+    """The phrase the engine shows at t, or None: the last one that has started (the first one before any has),
+    hidden again HOLD_AFTER_S after its last word when the next one is more than HIDE_GAP_S away."""
     phrases = [p for p in phrases if p]
     started = [i for i, p in enumerate(phrases) if p[0]["s"] <= t]
-    if not started:
+    if not phrases:
         return None
-    i = started[-1]
+    i = started[-1] if started else 0
     end = phrases[i][-1].get("e")                      # no end time: the engine keeps it on screen
     following = phrases[i + 1][0]["s"] if i + 1 < len(phrases) else math.inf
     if end is not None and following - end > HIDE_GAP_S and t > end + HOLD_AFTER_S:
