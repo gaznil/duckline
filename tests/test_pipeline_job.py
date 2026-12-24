@@ -679,5 +679,93 @@ class Lock(unittest.TestCase):
         self.assertFalse(self.lock.exists())
 
 
+STYLE_REG = dict(REG,
+                 storyboard={"reads": ["script"], "writes": ["storyboard"], "model": "sonnet",
+                             "critic_model": "opus", "max_rounds": 3, "gate": True},
+                 cover={"reads": ["video"], "writes": ["cover"], "model": "code", "max_rounds": 1})
+STYLE_WF = {"name": "v", "steps": ["script", "voice", "storyboard", "render", "cover", "release", "send"]}
+
+
+class SwitchStyle(unittest.TestCase):
+    """Task 2.5: switch_preset."""
+
+    def job(self, upto="storyboard"):
+        j = fresh(STYLE_WF, {"topic": "t", "preset": "calm", "camera": "faceless"}, max_calls=20)
+        outputs = {"script": {"script": "s"}, "voice": {"media": "m"}, "storyboard": {"storyboard": "sb"},
+                   "render": {"video": "v"}, "cover": {"cover": "c"}, "release": {"release": "r"},
+                   "send": {"sent": []}}
+        for agent in STYLE_WF["steps"]:
+            if agent == upto:
+                break
+            card = STYLE_REG[agent]
+            J.record(j, STYLE_REG, agent, outputs[agent], checks=OK if card.get("checks") else None,
+                     critic=crit(True) if card.get("critic_model") else None)
+            if card.get("gate"):
+                J.approve(j, STYLE_REG, agent, by="chat", yes_text="yes")
+        return j
+
+    def refused(self, j, words, name="bold", camera=None):
+        before = json.dumps(j, sort_keys=True)
+        with self.assertRaisesRegex(J.JobError, words):
+            J.switch_preset(j, STYLE_REG, name, camera=camera)
+        self.assertEqual(json.dumps(j, sort_keys=True), before)
+
+    def test_before_the_stills_only_the_style_changes(self):
+        j = self.job(upto="voice")
+        J.switch_preset(j, STYLE_REG, "bold", camera="facecam")
+        self.assertEqual((j["data"]["preset"], j["data"]["camera"], j["data"]["style_why"]),
+                         ("bold", "facecam", "asked"))
+        self.assertEqual((j["step"], j["max_calls"], j.get("rewinds", 0)), (1, 20, 0))
+        self.assertTrue(j["history"]["script"]["approved"])
+
+    def test_at_the_release_gate_it_rewinds_like_an_owner_reject(self):
+        j = self.job(upto="release")
+        J.record(j, STYLE_REG, "release", {"release": "r"})
+        calls, cap = j["calls"], j["max_calls"]
+        J.switch_preset(j, STYLE_REG, "bold")
+        self.assertEqual((J.current_agent(j), j["status"], j["rewinds"]), ("storyboard", "running", 1))
+        self.assertEqual((j["calls"], j["max_calls"]), (calls, cap + 2))       # storyboard maker + critic
+        self.assertEqual(sorted(j["data"]), ["camera", "media", "preset", "script", "style_why", "topic"])
+        for agent in ("storyboard", "render", "cover", "release"):
+            self.assertEqual(j["history"][agent]["rounds"], [])
+            self.assertNotIn("approved", j["history"][agent])
+        self.assertEqual(J.next_action(j, STYLE_REG)["feedback"],
+                         "edit style switched from calm to bold: plan new stills in the new style")
+
+    def test_the_camera_alone_is_a_switch(self):
+        j = self.job(upto="render")
+        J.switch_preset(j, STYLE_REG, "calm", camera="facecam")
+        self.assertEqual((j["data"]["camera"], J.current_agent(j)), ("facecam", "storyboard"))
+
+    def test_the_same_style_and_camera_is_refused(self):
+        for camera in (None, "faceless"):
+            self.refused(self.job(), "already", name="calm", camera=camera)
+
+    def test_a_workflow_without_stills_is_refused(self):
+        self.refused(fresh(), "this workflow makes no video")
+
+    def test_finished_jobs_are_refused(self):
+        for status in J.TERMINAL:
+            j = self.job()
+            j["status"] = status
+            self.refused(j, f"is {status}")
+
+    def test_anything_sent_refuses_the_switch(self):
+        for status in ("sending", "handed_off", "queued", "posted"):
+            j = self.job(upto="send")
+            j["data"]["sent"] = [{"target": "instagram.reel", "status": status}]
+            self.refused(j, "already sent")
+        j["data"]["sent"] = [{"target": "instagram.reel", "status": "failed"}]
+        J.switch_preset(j, STYLE_REG, "bold")
+
+    def test_the_new_style_survives_save_and_load(self):
+        j = self.job(upto="render")
+        J.switch_preset(j, STYLE_REG, "bold")
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "job1" / "job.json"
+            J.save(j, path)
+            self.assertEqual(J.load(path)["data"]["preset"], "bold")
+
+
 if __name__ == "__main__":
     unittest.main()

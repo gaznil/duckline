@@ -52,3 +52,12 @@ a variable that is unset or empty is an error.
 | `max_subagent_calls` | whole number, 1 or more | 8 | the budget per job |
 | `youtube_slot` | `{"cutoff","time"}` (HH:MM local) | `{"cutoff":"16:00","time":"18:00"}` | only with `youtube_plan`; merged key by key |
 | `defaults` | object merged into every new job's seed (your keys are added to these, not replacing them) | `{"preset":"select","camera":"faceless"}` | nothing |
+| `account_styles` | `{"<account id>": "<preset>"}`: the edit style of each account | `{}` | preset names from `presets` |
+
+## Edit style
+A style is a preset. A new video job takes, in this order: the preset named for it (`--seed preset=...`, or the
+one copied by `--from-job` for the same account); the account's style in `account_styles`; the only ready style
+that fits; `defaults.preset` for a job with no account. Otherwise `new` / `validate` create nothing, print
+`{"ask": "style", "reason", "choices"}` and exit 3. A style that is unknown or not ready is asked about too,
+never replaced silently. `style <job> <preset>` switches one reel until something is sent: the script and voice
+stay, the stills, render, cover and release yes are made again. It never changes `account_styles`.

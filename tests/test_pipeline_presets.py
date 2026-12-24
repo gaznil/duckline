@@ -3,7 +3,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from tools.pipeline.presets import check_camera, check_preset, kit_dir, load_presets
+from tools.pipeline.presets import NoStyle, check_camera, check_preset, kit_dir, load_presets, pick_style
 
 
 class PresetsTest(unittest.TestCase):
@@ -53,6 +53,72 @@ class PresetsTest(unittest.TestCase):
             bad.write_text(text, encoding="utf-8")
             with self.assertRaisesRegex(ValueError, "mine.json"):
                 load_presets(self.root, {"presets_file": str(bad)})
+
+
+class PickStyleTest(unittest.TestCase):
+    """Task 2.5: one test per rule of pick_style, then one per kind of doubt."""
+    STEPS = ["voice", "storyboard", "render"]
+    PRESETS = {"calm": {"skill": "s", "cameras": ["faceless"], "description": "slow"},
+               "bold": {"skill": "s", "cameras": ["faceless"], "description": "loud"},
+               "face": {"skill": "s", "cameras": ["facecam"], "description": "talking head"},
+               "old": {"skill": "s", "cameras": ["faceless"], "pipeline_ready": False}}
+
+    def pick(self, seed, presets=None, account_styles=None, **defaults):
+        cfg = {"defaults": {"preset": "calm", "camera": "faceless", **defaults},
+               "account_styles": account_styles or {}}
+        return pick_style(presets or self.PRESETS, cfg, seed, self.STEPS)
+
+    def asked(self, got, words):
+        self.assertEqual(sorted(got), ["ask", "choices", "reason"])
+        self.assertEqual(got["ask"], "style")
+        self.assertIn(words, got["reason"])
+        self.assertEqual(got["choices"], [{"name": "bold", "description": "loud"},
+                                          {"name": "calm", "description": "slow"}])
+
+    def test_rule_1_the_named_style_wins(self):
+        got = self.pick({"preset": "bold", "account": "ig-example"}, account_styles={"ig-example": "calm"})
+        self.assertEqual(got, {"preset": "bold", "why": "asked"})
+
+    def test_rule_2_the_account_style(self):
+        for seed, defaults in (({"account": "ig-example"}, {}), ({}, {"account": "ig-example"})):
+            got = self.pick(seed, account_styles={"ig-example": "bold"}, **defaults)
+            self.assertEqual(got, {"preset": "bold", "why": "account"})
+
+    def test_rule_3_only_one_ready_style_fits(self):
+        got = self.pick({"account": "ig-example", "camera": "facecam"})
+        self.assertEqual(got, {"preset": "face", "why": "only_one"})
+
+    def test_rule_4_no_account_takes_the_default(self):
+        self.assertEqual(self.pick({}), {"preset": "calm", "why": "default"})
+
+    def test_rule_5_an_account_without_a_style_is_asked(self):
+        self.asked(self.pick({"account": "ig-example"}), "ig-example")
+
+    def test_doubt_named_style_does_not_exist(self):
+        self.asked(self.pick({"preset": "nope"}), "unknown preset 'nope'")
+        self.asked(self.pick({"preset": ""}), "unknown preset")
+
+    def test_doubt_named_style_is_not_ready(self):
+        self.asked(self.pick({"preset": "old"}), "'old' is not pipeline-ready")
+
+    def test_doubt_account_style_is_not_ready_or_gone(self):
+        for style, words in (("old", "'old' is not pipeline-ready"), ("gone", "unknown preset 'gone'")):
+            self.asked(self.pick({"account": "ig-example"}, account_styles={"ig-example": style}), words)
+
+    def test_doubt_account_style_does_not_fit_the_camera(self):
+        self.asked(self.pick({"account": "ig-example"}, account_styles={"ig-example": "face"}), "no faceless mode")
+
+    def test_doubt_the_default_cannot_be_used(self):
+        self.asked(self.pick({}, preset="old"), "'old' is not pipeline-ready")
+
+    def test_named_style_with_the_wrong_camera_is_not_a_doubt(self):    # check_preset refuses it
+        self.assertEqual(self.pick({"preset": "face"}), {"preset": "face", "why": "asked"})
+
+    def test_no_ready_style_is_an_error_not_a_question(self):
+        only_old = {"old": self.PRESETS["old"]}
+        for seed in ({}, {"preset": "old"}, {"preset": "nope"}, {"account": "ig-example"}):
+            with self.subTest(seed=seed), self.assertRaisesRegex(NoStyle, "no ready style"):
+                self.pick(seed, presets=only_old)
 
 
 if __name__ == "__main__":

@@ -1,6 +1,8 @@
 """python -m tools.pipeline.cli <command> ...   Every command prints JSON. Every error (bad arguments too)
-prints {"error": "..."} on one line and exits 2. A change that was saved is never reported as failed: when the
-next step is refused, the result still prints, with "next": {"status": "error", "error": "..."}. JSON arguments (--output, --critic, --edits, --seed-json) take inline JSON
+prints {"error": "..."} on one line and exits 2. When it is not clear which edit style is meant, the command
+changes nothing, prints {"ask": "style", "reason", "choices"} on one line and exits 3: ask the owner.
+A change that was saved is never reported as failed: when the next step is refused, the result still prints,
+with "next": {"status": "error", "error": "..."}. JSON arguments (--output, --critic, --edits, --seed-json) take inline JSON
 or a file path. This CLI only tracks job state; Claude does the work.
 
 doctor                                  what is installed / missing
@@ -11,7 +13,8 @@ record <job> <agent> --output J [--critic J] [--tokens N]   (code checks come fr
 approve <job> <agent> --by chat|dashboard|cli --yes-text "owner's words" [--edits J]
 reject <job> <agent> --notes s [--to <earlier agent>]
 set <job> key=value...                  dashboard ids (scriptId, postId, briefId); step-owned keys refused
-fail <job> --reason s    cancel <job>    list [--due]    where <job>    presets
+style <job> <preset> [--camera faceless|facecam]   switch the edit style of this one reel
+fail <job> --reason s    cancel <job>    list [--due]    where <job>    presets (with "ready": true|false)
 Added by later tasks: check, video-prep, align, package, release, send-plan, sent, log, yt-slot, health,
 winners (Phase 3) and demo (Phase 7)."""
 import argparse
@@ -29,7 +32,7 @@ from pathlib import Path
 from tools.pipeline import doctor as D
 from tools.pipeline import job as J
 from tools.pipeline.config import ConfigError, default_config, load_config
-from tools.pipeline.presets import check_preset, kit_dir, load_presets
+from tools.pipeline.presets import NoStyle, check_preset, fitting, is_ready, kit_dir, load_presets, pick_style
 from tools.pipeline.workflow import load_json, load_registry, load_workflow, validate
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -45,11 +48,22 @@ def _message(e):
     return str(e) or e.__class__.__name__
 
 
+def _line(obj):
+    """One JSON line. Text that cannot be UTF-8 (a stray surrogate in an argument) is escaped."""
+    print(json.dumps(obj, ensure_ascii=False).encode("utf-8", "backslashreplace").decode("utf-8"))
+
+
 def _fail(e):
-    """The one error line. Text that cannot be UTF-8 (a stray surrogate in an argument) is escaped."""
-    text = _message(e).encode("utf-8", "backslashreplace").decode("utf-8")
-    print(json.dumps({"error": text}, ensure_ascii=False))
+    """The one error line."""
+    _line({"error": _message(e)})
     return 2
+
+
+class Ask(Exception):
+    """The owner has to choose: raised before anything is saved, printed by main with exit code 3."""
+    def __init__(self, answer):
+        super().__init__(answer["reason"])
+        self.answer = answer
 
 
 def _read_json(path, loader):
@@ -154,20 +168,34 @@ class Ctx:
         return [J.load(p) for p in self.job_files()]
 
 
-def _seed(args, ctx):
-    seed = dict(ctx.cfg.get("defaults", {}))
-    if args.from_job:
-        seed.update({k: v for k, v in ctx.open(args.from_job)["data"].items() if k not in RUN_KEYS})
-    seed.update(json_arg(args.seed_json) or {})
+def _carried(data, named, steps):
+    """What --from-job copies. The style counts as named only if it was picked for that job and the new job is
+    not for another account. The chosen hook stays unless the new workflow writes the hooks again."""
+    keep = {k: v for k, v in data.items() if k not in RUN_KEYS}
+    other = "account" in named and named["account"] != data.get("account")
+    if other or "style_why" not in data:
+        keep.pop("preset", None)
+    if "hook_index" in data and "script" not in steps and "hooks" not in steps:
+        keep["hook_index"] = data["hook_index"]
+    return keep
+
+
+def _seed(args, ctx, steps):
+    """(the job's seed, the part of it named for this job). Config defaults are only in the first, so a default
+    style is never taken for one that was asked for."""
+    defaults = dict(ctx.cfg.get("defaults", {}))
+    named = json_arg(args.seed_json) or {}
     for pair in args.seed or []:
         k, sep, v = pair.partition("=")
         if not sep or not k:
             raise ValueError(f"--seed needs key=value, got '{pair}'")
-        seed[k] = v
-    bad = sorted(set(seed) & set(RUN_KEYS))
+        named[k] = v
+    bad = sorted((set(defaults) | set(named)) & set(RUN_KEYS))
     if bad:
         raise ValueError(f"cannot seed {bad}: they belong to one run (pipeline steps or `set` write them)")
-    return seed
+    if args.from_job:
+        named = {**_carried(ctx.open(args.from_job)["data"], named, steps), **named}
+    return {**defaults, **named}, named
 
 
 def _new_id(ctx, name):
@@ -210,6 +238,8 @@ def build_parser():
     p = sub.add_parser("set")
     p.add_argument("job"); p.add_argument("pairs", nargs="+", metavar="key=value")
     sub.add_parser("presets")
+    p = sub.add_parser("style")
+    p.add_argument("job"); p.add_argument("preset"); p.add_argument("--camera", choices=("faceless", "facecam"))
     # PARSERS-END (Phase 3 tasks add their parsers above this line)
     return ap
 
@@ -295,21 +325,34 @@ def run(args, root, ctx=None):
     ctx = ctx or Ctx(root)
     if args.cmd in ("validate", "new"):
         wf = ctx.workflow(args.workflow)
-        seed = _seed(args, ctx)
+        steps = wf.get("steps") if isinstance(wf.get("steps"), list) else []    # validate reports a bad one
+        seed, named = _seed(args, ctx, steps)
         errors = validate(wf, ctx.registry, seed_keys=seed.keys())
         try:                                           # the name becomes part of the job id
             J.check_id(f"20000101-{wf['name']}-000000")
         except J.JobError:
             errors.append(f"workflow name '{wf['name']}' cannot be part of a job id: use letters, digits, "
                           "'.', '-', '_'")
-        steps = wf.get("steps") if isinstance(wf.get("steps"), list) else []    # validate reported a bad one
+        why = "asked" if named.get("preset") is not None else None
         if "render" in steps or "storyboard" in steps:
-            errors += check_preset(load_presets(ctx.root, ctx.cfg), seed.get("preset"), seed.get("camera"), steps)
+            presets = load_presets(ctx.root, ctx.cfg)
+            try:
+                style = pick_style(presets, ctx.cfg, named, steps)
+            except NoStyle as e:
+                errors += e.errors
+            else:
+                if "ask" not in style:
+                    seed["preset"], why = style["preset"], style["why"]
+                    errors += check_preset(presets, seed["preset"], seed.get("camera"), steps)
+                elif not errors:                        # a broken chain is reported before any question
+                    raise Ask(style)
         if errors or args.cmd == "validate":
             _out({"ok": not errors, "errors": errors})
             return 1 if errors else 0
         jid = _new_id(ctx, wf["name"])
         job = J.new_job(wf, seed, jid, max_calls=ctx.cfg["max_subagent_calls"], registry=ctx.registry)
+        if why:
+            job["data"]["style_why"] = why
         J.save(job, ctx.job_path(jid))
         _out({"id": jid, "path": str(ctx.job_path(jid)), "next": _next_saved(job, ctx)})
         return 0
@@ -318,7 +361,7 @@ def run(args, root, ctx=None):
         _out([r for r in rows if r])
         return 0
     elif args.cmd == "presets":
-        _out(load_presets(ctx.root, ctx.cfg))
+        _out({name: {**p, "ready": is_ready(p)} for name, p in load_presets(ctx.root, ctx.cfg).items()})
         return 0
     elif args.cmd == "next":
         _out(J.next_action(ctx.open(args.job), ctx.registry))
@@ -354,6 +397,20 @@ def run(args, root, ctx=None):
         return _mutate(ctx, args.job, lambda job: (J.fail(job, args.reason), {"status": job["status"]})[1])
     elif args.cmd == "cancel":
         return _mutate(ctx, args.job, lambda job: (J.cancel(job), {"status": job["status"]})[1])
+    elif args.cmd == "style":
+        def do(job):
+            J.ensure_can_switch(job)                    # a job that cannot switch is never asked about
+            camera = args.camera or job["data"].get("camera")
+            presets = load_presets(ctx.root, ctx.cfg)
+            style = pick_style(presets, ctx.cfg, {"preset": args.preset, "camera": camera}, job["steps"])
+            if "ask" in style:
+                raise Ask(style)
+            errors = check_preset(presets, args.preset, camera, job["steps"])
+            if errors:
+                raise ValueError(f"{'; '.join(errors)}. Ready styles: {fitting(presets, camera, job['steps'])}")
+            J.switch_preset(job, ctx.registry, args.preset, camera=args.camera)
+            return {"preset": args.preset, "status": job["status"]}
+        return _mutate(ctx, args.job, do)
     # COMMANDS-END (Phase 3 tasks add their elif branches above this line)
     else:
         raise ValueError(f"unknown command {args.cmd}")
@@ -367,6 +424,9 @@ def main(argv=None, root=None):
         return run(args, Path(root or ROOT))
     except SystemExit as e:                              # --help: argparse already printed the text
         return e.code or 0
+    except Ask as e:
+        _line(e.answer)
+        return 3
     except Exception as e:                               # every error is JSON, never a traceback
         return _fail(e)
 

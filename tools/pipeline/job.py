@@ -32,7 +32,7 @@ TERMINAL = ("done", "failed", "cancelled")
 STOPPED = ("failed", "cancelled")       # a done job still takes owner ids (set_data)
 OWNER_IDS = ("scriptId", "postId", "briefId")      # dashboard docs of one job; only `set` writes them
 RUN_KEYS = ("sent", "published_at", "published", "post", "release", "metrics", "log_id", "hook_index",
-            *OWNER_IDS)     # belong to one run: never seeded, never copied by --from-job
+            "style_why", *OWNER_IDS)     # belong to one run: never seeded or `set`; --from-job: see cli._carried
 LOCK_STALE_S = 600
 LOCK_WAIT_S = 2.0       # how long to retry a lock that is changing hands (not one that is simply held)
 DEVICE_NAMES = {"CON", "PRN", "AUX", "NUL", *(f"{p}{n}" for p in ("COM", "LPT") for n in range(1, 10))}
@@ -415,6 +415,15 @@ def approve(job, registry, agent, by, yes_text, edits=None, now=None):
     return _advance(job)
 
 
+def _refuse_sent(job, target):
+    """No rewind to `target` once something may be posted. Only a "failed" send is known to have posted nothing:
+    any other ledger entry would be sent a second time."""
+    live = [s.get("target") for s in job["data"].get("sent", []) if s.get("status") != "failed"]
+    if live and "send" in job["steps"] and job["steps"].index(target) <= job["steps"].index("send"):
+        raise JobError(f"cannot go back to '{target}': already sent, handed off or queued for {live}. "
+                       "Start a new job with --from-job instead")
+
+
 def reject(job, registry, agent, notes, to=None):
     """Plain reject: the current agent runs again with the notes. With to=<agent>: rewind to that earlier agent;
     it and every later agent lose their rounds (kept under 'rejected') and their writes."""
@@ -426,11 +435,7 @@ def reject(job, registry, agent, notes, to=None):
     if target not in job["steps"] or (cur is not None and job["steps"].index(target) > job["step"]):
         raise JobError(f"cannot rewind to '{target}': it is not at or before the current step")
     idx = job["steps"].index(target)
-    # Only a "failed" send is known to have posted nothing: any other ledger entry would be sent a second time.
-    live = [s.get("target") for s in job["data"].get("sent", []) if s.get("status") != "failed"]
-    if live and "send" in job["steps"] and idx <= job["steps"].index("send"):
-        raise JobError(f"cannot go back to '{target}': already sent, handed off or queued for {live}. "
-                       "Start a new job with --from-job instead")
+    _refuse_sent(job, target)
     end = job["step"] if cur is not None else len(job["steps"]) - 1
     job["max_calls"] = job.get("max_calls", 8) + sum(calls_per_round(registry[a]) for a in job["steps"][idx:end + 1]
                                                     if job["history"].get(a, {}).get("rounds"))
@@ -449,6 +454,31 @@ def reject(job, registry, agent, notes, to=None):
     job["step"] = idx
     job["status"] = "running"
     job["rewinds"] = job.get("rewinds", 0) + 1       # voids every check made before this reject
+
+
+def ensure_can_switch(job):
+    """Raise unless the edit style of this job may still change."""
+    _refuse(job)
+    if "storyboard" not in job["steps"]:
+        raise JobError("this workflow makes no video")
+    if job["step"] >= job["steps"].index("storyboard"):
+        _refuse_sent(job, "storyboard")
+
+
+def switch_preset(job, registry, name, camera=None):
+    """Change the edit style (= preset) of this one job. From the stills on it is an owner reject back to
+    `storyboard`: script, voice and words stay. The caller checks first that the preset is usable."""
+    ensure_can_switch(job)
+    old, old_camera = job["data"].get("preset"), job["data"].get("camera")
+    camera = camera or old_camera
+    if (name, camera) == (old, old_camera):
+        raise JobError(f"job {job['id']} already uses style '{name}' ({camera}): nothing changed")
+    if job["step"] >= job["steps"].index("storyboard"):
+        reject(job, registry, "storyboard",
+               f"edit style switched from {old} to {name}: plan new stills in the new style", to="storyboard")
+    job["data"].update(preset=name, style_why="asked")
+    if camera:
+        job["data"]["camera"] = camera
 
 
 def set_data(job, registry, updates):

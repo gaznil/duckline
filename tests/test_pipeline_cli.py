@@ -487,5 +487,199 @@ class ReviewOne(unittest.TestCase):
         self.assertEqual(run(["validate", "mini"], self.root)[0], 0)
 
 
+STYLE_AGENTS = {
+    "script": {"reads": ["topic"], "writes": ["script"], "model": "code", "gate": True},
+    "voice": {"reads": ["script"], "writes": ["media"], "model": "human"},
+    "align": {"reads": ["media"], "writes": ["words"], "model": "code"},
+    "storyboard": {"reads": ["words", "preset", "camera"], "writes": ["storyboard"], "model": "code", "gate": True},
+    "render": {"reads": ["storyboard", "preset"], "writes": ["video"], "model": "code"},
+    "cover": {"reads": ["video"], "writes": ["cover"], "model": "code"},
+    "release": {"reads": ["cover"], "writes": ["release"], "model": "code", "gate": True},
+}
+STYLES = {"calm": {"skill": "s", "cameras": ["faceless"], "description": "slow"},
+          "bold": {"skill": "s", "cameras": ["faceless"], "description": "loud"},
+          "face": {"skill": "s", "cameras": ["facecam"], "description": "talking head"},
+          "old": {"skill": "s", "cameras": ["faceless"], "pipeline_ready": False}}
+CHOICES = [{"name": "bold", "description": "loud"}, {"name": "calm", "description": "slow"}]
+
+
+class StyleCliTest(unittest.TestCase):
+    """Task 2.5: new / validate / style / presets, and --from-job."""
+    job_file, config = CliTest.job_file, CliTest.config
+    tearDown = CliTest.tearDown
+
+    def setUp(self):
+        CliTest.setUp(self)
+        (self.root / "pipeline" / "agents.json").write_text(json.dumps(STYLE_AGENTS))
+        (self.root / "pipeline" / "presets.json").write_text(json.dumps(STYLES))
+        self.workflow("video", list(STYLE_AGENTS))
+        self.workflow("text", ["script"])
+        self.config(defaults={"preset": "calm"})
+
+    def workflow(self, name, steps):
+        (self.root / "pipeline" / "workflows" / f"{name}.json").write_text(json.dumps({"steps": steps}))
+
+    def new(self, *extra, workflow="video"):
+        code, made = run(["new", workflow, "--seed", "topic=t", *extra], self.root)
+        self.assertEqual(code, 0, made)
+        return made["id"]
+
+    def data(self, jid):
+        return json.loads(self.job_file(jid).read_text(encoding="utf-8"))["data"]
+
+    def pair(self, jid):
+        data = self.data(jid)
+        return data.get("preset"), data.get("style_why")
+
+    def ask(self, argv, words):
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            code = cli.main(argv, root=self.root)
+        self.assertEqual(code, 3, buf.getvalue())
+        self.assertEqual(buf.getvalue().count(chr(10)), 1)
+        out = json.loads(buf.getvalue())
+        self.assertEqual((out["ask"], out["choices"]), ("style", CHOICES))
+        self.assertIn(words, out["reason"])
+
+    def unchanged(self, argv, code, words):
+        before = self.job_file(argv[1]).read_bytes()
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            got = cli.main(argv, root=self.root)
+        self.assertEqual(got, code, buf.getvalue())
+        out = json.loads(buf.getvalue())
+        self.assertIn(words, out.get("error") or out.get("reason"))
+        self.assertEqual(self.job_file(argv[1]).read_bytes(), before)
+
+    def test_new_asks_and_creates_no_job(self):
+        for cmd in ("new", "validate"):
+            self.ask([cmd, "video", "--seed", "topic=t", "--seed", "account=ig-example"], "ig-example")
+            self.ask([cmd, "video", "--seed", "topic=t", "--seed", "preset=nope"], "unknown preset")
+        self.assertFalse((self.root / "jobs").exists())
+
+    def test_new_stores_the_style_and_why(self):
+        self.assertEqual(self.pair(self.new()), ("calm", "default"))
+        self.assertEqual(self.pair(self.new("--seed", "preset=bold")), ("bold", "asked"))
+        self.assertEqual(self.pair(self.new("--seed-json", '{"preset": "bold"}')), ("bold", "asked"))
+        self.config(account_styles={"ig-example": "bold"})
+        self.assertEqual(self.pair(self.new("--seed", "account=ig-example")), ("bold", "account"))
+
+    def test_a_default_is_not_a_named_style(self):
+        self.ask(["new", "video", "--seed", "topic=t", "--seed", "account=ig-example"], "ig-example")
+        self.config(defaults={"preset": "calm", "account": "ig-example"})
+        self.ask(["new", "video", "--seed", "topic=t"], "ig-example")
+
+    def test_workflow_without_video_never_asks(self):
+        jid = self.new("--seed", "account=ig-example", "--seed", "preset=nope", workflow="text")
+        self.assertEqual(self.data(jid)["preset"], "nope")
+        self.assertIsNone(self.data(self.new("--seed", "account=ig-example", workflow="text")).get("style_why"))
+
+    def test_no_ready_style_is_an_error(self):
+        (self.root / "pipeline" / "presets.json").write_text(json.dumps({"calm": STYLES["old"]}))
+        for cmd in ("new", "validate"):
+            code, out = run([cmd, "video", "--seed", "topic=t", "--seed", "account=ig-example"], self.root)
+            self.assertEqual(code, 1, out)
+            self.assertIn("no ready style", out["errors"][-1])
+
+    def test_named_style_with_the_wrong_camera_is_refused(self):
+        code, out = run(["new", "video", "--seed", "topic=t", "--seed", "preset=face"], self.root)
+        self.assertEqual(code, 1, out)
+        self.assertIn("no faceless mode", out["errors"][0])
+
+    def test_style_why_is_protected(self):
+        jid = self.new()
+        for argv in (["set", jid, "style_why=account"], ["set", jid, "preset=bold"],
+                     ["new", "video", "--seed", "topic=t", "--seed", "style_why=account"],
+                     ["new", "video", "--seed-json", '{"style_why": "account"}']):
+            code, out = run(argv, self.root)
+            self.assertEqual(code, 2, (argv, out))
+
+    def test_from_job_keeps_the_style_for_the_same_account(self):
+        src = self.new("--seed", "account=ig-example", "--seed", "preset=bold")
+        for extra in ([], ["--seed", "account=ig-example"]):
+            jid = self.new("--from-job", src, *extra)
+            self.assertEqual(self.pair(jid), ("bold", "asked"))
+
+    def test_from_job_for_another_account_picks_again(self):
+        src = self.new("--seed", "account=ig-example", "--seed", "preset=bold")
+        self.ask(["new", "video", "--from-job", src, "--seed", "account=ig-second"], "ig-second")
+        self.config(account_styles={"ig-second": "calm"})
+        self.assertEqual(self.pair(self.new("--from-job", src, "--seed", "account=ig-second")), ("calm", "account"))
+
+    def test_from_job_does_not_name_an_unpicked_default(self):
+        src = self.new("--seed", "account=ig-example", workflow="text")        # holds only the default
+        self.ask(["new", "video", "--from-job", src], "ig-example")
+
+    def test_from_job_keeps_the_hook_only_if_it_is_not_written_again(self):
+        src = self.new("--seed", "preset=bold")
+        job = json.loads(self.job_file(src).read_text(encoding="utf-8"))
+        job["data"].update(script="s", hooks=["a", "b"], hook_index=1)
+        self.job_file(src).write_text(json.dumps(job), encoding="utf-8")
+        agents = dict(STYLE_AGENTS, hooks={"reads": ["script"], "writes": ["hooks"], "model": "code"})
+        (self.root / "pipeline" / "agents.json").write_text(json.dumps(agents))
+        self.workflow("again", ["voice"])
+        self.workflow("rehook", ["hooks"])
+        self.assertEqual(self.data(self.new("--from-job", src, workflow="again"))["hook_index"], 1)
+        for wf in ("text", "rehook", "video"):
+            self.assertNotIn("hook_index", self.data(self.new("--from-job", src, workflow=wf)), wf)
+        for argv in (["set", src, "hook_index=0"], ["new", "again", "--from-job", src, "--seed", "hook_index=0"]):
+            self.assertEqual(run(argv, self.root)[0], 2, argv)
+
+    def test_presets_shows_ready(self):
+        _, out = run(["presets"], self.root)
+        self.assertEqual({n: p["ready"] for n, p in out.items()},
+                         {"calm": True, "bold": True, "face": True, "old": False})
+
+    def test_style_refusals(self):
+        jid = self.new()
+        for name, words in (("nope", "unknown preset"), ("old", "not pipeline-ready")):
+            self.ask(["style", jid, name], words)
+            self.unchanged(["style", jid, name], 3, words)
+        self.unchanged(["style", jid, "face"], 2, "no faceless mode")
+        self.unchanged(["style", jid, "face"], 2, "['bold', 'calm']")
+        self.unchanged(["style", jid, "calm"], 2, "already")
+        self.unchanged(["style", jid, "bold", "--camera", "selfie"], 2, "invalid choice")
+        self.unchanged(["style", self.new(workflow="text"), "nope"], 2, "makes no video")
+        run(["cancel", jid], self.root)
+        self.unchanged(["style", jid, "nope"], 2, "is cancelled")
+
+    def test_style_with_a_camera(self):
+        jid = self.new()
+        code, res = run(["style", jid, "face", "--camera", "facecam"], self.root)
+        self.assertEqual((code, res["preset"], res["next"]["agent"]), (0, "face", "script"), res)
+        self.assertEqual(self.data(jid)["camera"], "facecam")
+
+    def test_switch_at_the_release_gate(self):
+        self.config(account_styles={"ig-example": "calm"})
+        jid = self.new("--seed", "account=ig-example")
+        outputs = {"script": {"script": "s"}, "voice": {"media": "m"}, "align": {"words": "w"},
+                   "storyboard": {"storyboard": "sb"}, "render": {"video": "v"}, "cover": {"cover": "c"},
+                   "release": {"release": "r"}}
+
+        def play(agents):
+            for agent in agents:
+                code, res = run(["record", jid, agent, "--output", json.dumps(outputs[agent])], self.root)
+                self.assertEqual(code, 0, res)
+                if STYLE_AGENTS[agent].get("gate") and agent != "release":
+                    run(["approve", jid, agent, "--by", "chat", "--yes-text", "yes"], self.root)
+
+        play(outputs)
+        self.assertEqual(run(["next", jid], self.root)[1]["for"], "approval")
+        code, res = run(["style", jid, "bold"], self.root)
+        self.assertEqual((code, res["next"]["agent"], res["next"]["inputs"]["preset"]), (0, "storyboard", "bold"))
+        self.assertEqual(self.pair(jid), ("bold", "asked"))
+        data = self.data(jid)
+        self.assertEqual((data["script"], data["media"], data["words"]), ("s", "m", "w"))
+        for key in ("storyboard", "video", "cover", "release"):
+            self.assertNotIn(key, data)
+        code, _ = run(["approve", jid, "release", "--by", "chat", "--yes-text", "y"], self.root)
+        self.assertEqual(code, 2)                                        # the old yes gate is gone
+        play(["storyboard", "render", "cover", "release"])
+        self.assertEqual(run(["next", jid], self.root)[1],
+                         {"status": "waiting", "agent": "release", "for": "approval", "reason": "gate"})
+        config = json.loads((self.root / "pipeline.config.json").read_text(encoding="utf-8"))
+        self.assertEqual(config["account_styles"], {"ig-example": "calm"})     # one reel only
+
+
 if __name__ == "__main__":
     unittest.main()

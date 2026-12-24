@@ -57,6 +57,7 @@ DEFAULTS = {
     "max_subagent_calls": 8,
     "youtube_slot": {"cutoff": "16:00", "time": "18:00"},
     "defaults": {"preset": "select", "camera": "faceless"},
+    "account_styles": {},
 }
 
 
@@ -122,6 +123,8 @@ CHECKS = {
                        'a workflow name or {"<account>": "<workflow>", "*": ...}'),
     "youtube_slot": (lambda v: isinstance(v, dict), 'an object like {"cutoff": "16:00", "time": "18:00"}'),
     "defaults": (lambda v: isinstance(v, dict), 'an object like {"preset": "select"}'),
+    "account_styles": (lambda v: isinstance(v, dict) and all(map(_text, v)) and all(map(_text, v.values())),
+                       'an object like {"<account id>": "<preset>"}'),
 }
 
 

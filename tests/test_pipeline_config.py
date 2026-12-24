@@ -225,5 +225,22 @@ class ConfigTest(unittest.TestCase):
             with self.subTest(key=key):
                 self.assertTrue(any(key in e for e in C.validate({**C.DEFAULTS, key: object()})))
 
+
+class AccountStylesTest(unittest.TestCase):
+    """Task 2.5: the account_styles key."""
+
+    def test_default_is_empty_and_a_map_is_accepted(self):
+        root = Path(__file__).resolve().parents[1]
+        self.assertEqual(C.default_config(root)["account_styles"], {})
+        got = C.default_config(root, account_styles={"ig-example": "bold"})
+        self.assertEqual(got["account_styles"], {"ig-example": "bold"})
+
+    def test_anything_but_account_to_name_is_refused(self):
+        for bad in (None, "bold", ["bold"], {"ig-example": ""}, {"ig-example": None}, {" ": "bold"},
+                    {"ig-example": ["bold"]}):
+            with self.subTest(bad=bad), self.assertRaisesRegex(C.ConfigError, "account_styles must be"):
+                C.default_config(Path("."), account_styles=bad)
+
+
 if __name__ == "__main__":
     unittest.main()
