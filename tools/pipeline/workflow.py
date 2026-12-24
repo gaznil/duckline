@@ -45,10 +45,13 @@ def first_pass_calls(workflow, registry):
 
 
 def validate(workflow, registry, seed_keys=()):
+    steps = workflow.get("steps") if isinstance(workflow, dict) else None
+    if not isinstance(steps, list) or not steps or not all(isinstance(a, str) for a in steps):
+        return ['"steps" must be a non-empty list of agent names']
     errors = []
     have = set(seed_keys)
     seen = set()
-    for i, agent in enumerate(workflow.get("steps", []), start=1):
+    for i, agent in enumerate(steps, start=1):
         if agent in seen:
             errors.append(f"step {i}: agent '{agent}' is already in this workflow (each agent once)")
             continue
@@ -64,7 +67,11 @@ def validate(workflow, registry, seed_keys=()):
                 errors.append(f"step {i} ({agent}) needs '{key}': put an agent that writes it earlier, "
                               f"or pass it with --seed {key}=...")
         wait_from = card.get("wait_from")
-        if card.get("wait_hours") and wait_from and wait_from not in have:
+        if card.get("wait_hours") and not wait_from:
+            errors.append(f"step {i} ({agent}) has wait_hours but no wait_from: name the time it counts from")
+        elif card.get("wait_hours") and wait_from not in have:
             errors.append(f"step {i} ({agent}) waits on '{wait_from}' but nothing earlier writes it")
+        if agent == "send" and not ("release" in steps[:i - 1] and registry.get("release", {}).get("gate")):
+            errors.append(f"step {i} (send) needs a gated 'release' step before it: nothing is sent without a yes")
         have.update(card.get("writes", []))
     return errors

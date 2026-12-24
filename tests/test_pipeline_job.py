@@ -1,8 +1,14 @@
 import json
+import os
+import subprocess
+import sys
 import tempfile
+import textwrap
+import time
 import unittest
 from datetime import datetime, timezone
 from pathlib import Path
+from unittest import mock
 
 from tools.pipeline import job as J
 
@@ -322,6 +328,348 @@ class Files(unittest.TestCase):
         self.assertEqual(J.where_line(j, REG), "job1 (t): step 1/4, running script (round 1)")
         J.record(j, REG, "script", {"script": "s"}, checks=OK, critic=crit(True))
         self.assertEqual(J.where_line(j, REG), "job1 (t): step 1/4, waiting for your yes on script")
+
+
+def state(j):
+    return json.dumps(j, sort_keys=True)
+
+
+def done_job():
+    j = fresh({"name": "t", "steps": ["log"]})
+    J.record(j, REG, "log", {"log_id": "x"})
+    return j
+
+
+class TerminalStatesStayTerminal(unittest.TestCase):
+    def at_gate(self, stop):
+        j = fresh()
+        J.record(j, REG, "script", {"script": "s"}, checks=OK, critic=crit(True))
+        stop(j)
+        return j
+
+    def test_cancelled_or_failed_job_refuses_every_change(self):
+        calls = {
+            "approve": lambda j: J.approve(j, REG, "script", by="chat", yes_text="yes"),
+            "reject": lambda j: J.reject(j, REG, "script", "again"),
+            "rewind": lambda j: J.reject(j, REG, "script", "again", to="script"),
+            "record": lambda j: J.record(j, REG, "script", {"script": "s2"}, checks=OK, critic=crit(True)),
+            "set_data": lambda j: J.set_data(j, REG, {"scriptId": "abc"}),
+            "cancel": J.cancel,
+            "fail": lambda j: J.fail(j, "other"),
+        }
+        for how, stop in (("cancelled", J.cancel), ("failed", lambda j: J.fail(j, "broke"))):
+            for name, call in calls.items():
+                with self.subTest(how=how, call=name):
+                    j = self.at_gate(stop)
+                    before = state(j)
+                    with self.assertRaisesRegex(J.JobError, how):
+                        call(j)
+                    self.assertEqual(state(j), before)
+                    self.assertEqual(J.next_action(j, REG)["status"], how)
+
+    def test_done_job_cannot_be_cancelled_or_failed_then_revived(self):
+        for name, call in (("cancel", J.cancel), ("fail", lambda j: J.fail(j, "x"))):
+            with self.subTest(name):
+                j = done_job()
+                with self.assertRaisesRegex(J.JobError, "done"):
+                    call(j)
+                self.assertEqual(j["status"], "done")
+                with self.assertRaises(J.JobError):
+                    J.reject(j, REG, "log", "again", to="log")
+
+    def test_advance_never_revives_a_terminal_job(self):
+        j = fresh()
+        J.cancel(j)
+        with self.assertRaises(J.JobError):
+            J._advance(j)
+        self.assertEqual((j["status"], j["step"]), ("cancelled", 0))
+
+
+class RewindKeepsTheSendLedger(unittest.TestCase):
+    STEPS = {"name": "t", "steps": ["render", "send", "log"]}
+
+    def at_send(self, ledger):
+        j = fresh(self.STEPS, seed={"script": "s"})
+        J.record(j, REG, "render", {"video": "v.mp4"}, checks=OK)
+        j["data"]["sent"] = ledger
+        return j
+
+    def test_any_status_but_failed_blocks_the_rewind_after_send(self):
+        for status in ("posted", "handed_off", "queued", "sending", "something_new", None):
+            with self.subTest(status=status):
+                ledger = [{"target": "youtube.hub", "status": "failed"}, {"target": "instagram.reel", "status": status}]
+                j = self.at_send(ledger)
+                J.record(j, REG, "send", {"sent": ledger})
+                before = state(j)
+                with self.assertRaisesRegex(J.JobError, "instagram.reel"):
+                    J.reject(j, REG, "log", "redo", to="render")
+                self.assertEqual(state(j), before)
+
+    def test_ledger_written_before_send_is_recorded_blocks_the_rewind(self):
+        for status in ("posted", "handed_off", "queued", "sending"):
+            for to in ("render", "send"):
+                with self.subTest(status=status, to=to):
+                    j = self.at_send([{"target": "instagram.reel", "status": status}])
+                    with self.assertRaises(J.JobError):
+                        J.reject(j, REG, "send", "redo", to=to)
+                    self.assertEqual(j["data"]["sent"][0]["status"], status)
+
+    def test_all_failed_ledger_allows_the_rewind(self):
+        ledger = [{"target": "instagram.reel", "status": "failed"}]
+        j = self.at_send(ledger)
+        J.record(j, REG, "send", {"sent": ledger})
+        J.reject(j, REG, "log", "redo", to="render")
+        self.assertEqual(j["step"], 0)
+
+
+class CallCap(unittest.TestCase):
+    REG = {**REG, "cover": {"reads": ["script"], "writes": ["cover"], "model": "sonnet", "critic_model": "opus",
+                            "max_rounds": 2}}
+    WF = {"name": "big-reel", "steps": ["script", "cover"]}
+
+    def test_new_job_over_the_cap_is_refused_and_named(self):
+        with self.assertRaises(J.JobError) as e:
+            J.new_job(self.WF, {"topic": "t"}, "j1", max_calls=3, registry=self.REG)
+        for part in ("big-reel", "4", "3"):
+            self.assertIn(part, str(e.exception))
+        self.assertEqual(J.new_job(self.WF, {"topic": "t"}, "j1", max_calls=4, registry=self.REG)["max_calls"], 4)
+
+    def test_llm_round_over_the_cap_is_refused_before_it_runs(self):
+        j = fresh(max_calls=1)                                   # a job created without the registry check
+        with self.assertRaisesRegex(J.JobError, "cap"):
+            J.next_action(j, REG)
+        with self.assertRaisesRegex(J.JobError, "cap"):
+            J.record(j, REG, "script", {"script": "s"}, checks=OK, critic=crit(True))
+        self.assertEqual((j["calls"], j["history"]), (0, {}))
+        self.assertIn("cap", J.where_line(j, REG))
+
+    def test_code_steps_run_with_the_cap_used_up(self):
+        j = fresh({"name": "t", "steps": ["log"]}, max_calls=0)
+        self.assertEqual(J.next_action(j, REG)["status"], "run")
+
+    def test_owner_reject_still_raises_the_budget(self):
+        j = fresh(max_calls=2)
+        J.record(j, REG, "script", {"script": "s"}, checks=OK, critic=crit(True))
+        J.reject(j, REG, "script", "again")
+        self.assertEqual((j["max_calls"], J.next_action(j, REG)["status"]), (4, "run"))
+
+
+class StrictVerdicts(unittest.TestCase):
+    def refused(self, checks=OK, critic=None, agent_reg=REG):
+        j = fresh()
+        with self.assertRaises(J.JobError):
+            J.record(j, agent_reg, "script", {"script": "s"}, checks=checks,
+                     critic=crit(True) if critic is None else critic)
+        self.assertEqual((j["history"], j["calls"]), ({}, 0))
+
+    def test_string_booleans_are_refused(self):
+        self.refused(critic={"lines": [{"line": "hook", "pass": "false"}]})
+        self.refused(critic={"lines": [{"line": "hook", "pass": 1}]})
+        self.refused(checks={"ok": "false", "failures": []})
+
+    def test_bad_shapes_raise_job_error(self):
+        for checks in ({}, {"failures": []}, [], "ok", {"ok": False, "failures": "bad"},
+                       {"ok": False, "failures": [1]}):
+            with self.subTest(checks=checks):
+                self.refused(checks=checks)
+        for critic in ({}, [], "PASS", {"lines": []}, {"lines": "PASS"}, {"lines": ["PASS"]},
+                       {"lines": [{"line": "hook"}]}):
+            with self.subTest(critic=critic):
+                self.refused(critic=critic)
+
+    def test_empty_checks_refused_even_when_the_card_lists_none(self):
+        j = fresh({"name": "t", "steps": ["log"]})
+        with self.assertRaises(J.JobError):
+            J.record(j, REG, "log", {"log_id": "x"}, checks={})
+        self.assertEqual(J.record(j, REG, "log", {"log_id": "x"}), "done")
+
+
+class Budget(unittest.TestCase):
+    def test_reject_adds_nothing_for_a_step_with_no_rounds(self):
+        j = fresh()
+        J.record(j, REG, "script", {"script": "s"}, checks=OK, critic=crit(True))
+        J.reject(j, REG, "script", "again")
+        self.assertEqual(j["max_calls"], 10)
+        J.reject(j, REG, "script", "and shorter")                # nothing has run since
+        self.assertEqual(j["max_calls"], 10)
+
+
+class OwnerNotes(unittest.TestCase):
+    def rejected(self):
+        j = fresh()
+        J.record(j, REG, "script", {"script": "s"}, checks=OK, critic=crit(True))
+        J.reject(j, REG, "script", "not my voice")
+        return j
+
+    def test_notes_stay_after_the_next_failed_rounds(self):
+        j = self.rejected()
+        for _ in range(2):
+            J.record(j, REG, "script", {"script": "v"}, checks=BAD)
+            feedback = J.next_action(j, REG)["feedback"]
+            self.assertIn("not my voice", feedback)
+            self.assertIn("140 words", feedback)
+
+    def test_notes_go_once_the_step_passes(self):
+        j = self.rejected()
+        J.record(j, REG, "script", {"script": "v"}, checks=OK, critic=crit(True))
+        self.assertNotIn("feedback", j["history"]["script"])
+
+    def test_new_notes_replace_old_ones(self):
+        j = self.rejected()
+        J.reject(j, REG, "script", "shorter")
+        self.assertEqual(J.next_action(j, REG)["feedback"], "shorter")
+
+
+class JobIds(unittest.TestCase):
+    BAD_IDS = ["", ".", "..", ".hidden", "a..b", "../x", "a/b", "a\\b", "a b", "a:b", "caf\u00e9", "a\n", None, 7]
+
+    def test_new_job_refuses_bad_ids(self):
+        for bad in self.BAD_IDS:
+            with self.subTest(bad=bad):
+                with self.assertRaises(J.JobError):
+                    J.new_job(WF, {"topic": "t"}, bad)
+        for good in ("job1", "20261220-daily-reel-a1b2c3", "A_b.c-1"):
+            self.assertEqual(J.new_job(WF, {"topic": "t"}, good)["id"], good)
+            self.assertEqual(J.check_id(good), good)
+
+    def test_load_refuses_a_bad_stored_id(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "job.json"
+            for text in ('{"id": "../x"}', '{}', '[]'):
+                with self.subTest(text=text):
+                    p.write_text(text, encoding="utf-8")
+                    with self.assertRaises(J.JobError):
+                        J.load(p)
+
+
+class Lock(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.path = Path(tmp.name) / "job.json"
+        self.lock = self.path.with_suffix(".lock")
+
+    def take(self):
+        cm = J.locked(self.path)
+        cm.__enter__()
+        return cm
+
+    def make_stale(self):
+        old = time.time() - J.LOCK_STALE_S - 5
+        os.utime(self.lock, (old, old))
+
+    def assert_held(self):
+        with self.assertRaisesRegex(J.JobError, "busy"):
+            self.take()
+
+    def test_old_holder_does_not_delete_the_new_owners_lock(self):
+        a = self.take()
+        self.make_stale()
+        b = self.take()
+        a.__exit__(None, None, None)
+        self.assertTrue(self.lock.exists())
+        self.assert_held()
+        b.__exit__(None, None, None)
+        self.assertFalse(self.lock.exists())
+
+    def test_only_one_of_two_contenders_takes_a_stale_lock(self):
+        dead = self.take()
+        self.make_stale()
+        real_stat, winners, losers = Path.stat, [], []
+
+        def contend():
+            try:
+                winners.append(self.take())
+            except J.JobError:
+                losers.append(1)
+
+        def stat_then_rival(p, *a, **kw):
+            result = real_stat(p, *a, **kw)
+            if p == self.lock and not winners and not losers and time.time() - result.st_mtime > J.LOCK_STALE_S:
+                losers.append(0)                                  # inject once
+                contend()                                         # a rival runs between our check and our takeover
+            return result
+
+        with mock.patch.object(Path, "stat", stat_then_rival), mock.patch.object(J, "LOCK_WAIT_S", 0.1, create=True):
+            contend()
+        self.assertEqual(len(winners), 1, "the stale lock was taken over twice or not at all")
+        winners[0].__exit__(None, None, None)
+        self.assertFalse(self.lock.exists())
+
+    def test_windows_permission_error_on_create_is_retried(self):
+        real, calls = os.open, []
+
+        def flaky(p, *a, **kw):
+            if str(p) == str(self.lock) and not calls:
+                calls.append(1)
+                raise PermissionError("delete pending")
+            return real(p, *a, **kw)
+
+        with mock.patch.object(J.os, "open", flaky):
+            with J.locked(self.path):
+                self.assertTrue(self.lock.exists())
+        self.assertEqual(calls, [1])
+
+    def test_lock_vanishing_before_stat_is_retried(self):
+        self.lock.write_text("another command")
+        real_stat, calls = Path.stat, []
+
+        def released_just_now(p, *a, **kw):
+            if p == self.lock and not calls:
+                calls.append(1)
+                os.unlink(p)
+                raise FileNotFoundError(str(p))
+            return real_stat(p, *a, **kw)
+
+        with mock.patch.object(Path, "exists", lambda p: False), mock.patch.object(Path, "stat", released_just_now):
+            with J.locked(self.path):
+                self.assertTrue(os.path.exists(self.lock))
+        self.assertEqual(calls, [1])
+
+    def test_a_lock_that_can_never_be_created_is_a_job_error(self):
+        real = os.open
+
+        def denied(p, *a, **kw):
+            if str(p) == str(self.lock):
+                raise PermissionError("denied")
+            return real(p, *a, **kw)
+
+        with mock.patch.object(J.os, "open", denied), mock.patch.object(J, "LOCK_WAIT_S", 0.1, create=True):
+            with self.assertRaises(J.JobError):
+                with J.locked(self.path):
+                    pass
+
+    def test_two_processes_never_lose_an_update(self):
+        counter = self.path.with_name("count.txt")
+        counter.write_text("0")
+        self.lock.write_text("a dead command")
+        self.make_stale()
+        child = textwrap.dedent("""
+            import sys, time
+            from pathlib import Path
+            from tools.pipeline import job as J
+            path, counter = Path(sys.argv[1]), Path(sys.argv[2])
+            end = time.monotonic() + 30
+            for _ in range(25):
+                while True:
+                    try:
+                        with J.locked(path):
+                            n = int(counter.read_text())
+                            time.sleep(0.002)
+                            counter.write_text(str(n + 1))
+                        break
+                    except J.JobError:
+                        assert time.monotonic() < end, "starved"
+                        time.sleep(0.001)
+            """)
+        root = Path(__file__).resolve().parent.parent
+        procs = [subprocess.Popen([sys.executable, "-c", child, str(self.path), str(counter)], cwd=root,
+                                  stderr=subprocess.PIPE, text=True) for _ in range(2)]
+        for p in procs:
+            err = p.communicate(timeout=60)[1]
+            self.assertEqual(p.returncode, 0, err)
+        self.assertEqual(counter.read_text(), "50")
+        self.assertFalse(self.lock.exists())
 
 
 if __name__ == "__main__":

@@ -50,5 +50,32 @@ class ValidateTest(unittest.TestCase):
             self.assertEqual(workflow.load_workflow(p)["name"], "w")
 
 
+class StrictWorkflowTest(unittest.TestCase):
+    REG = {
+        "release": {"reads": ["video"], "writes": ["release"], "model": "code", "gate": True},
+        "send": {"reads": ["video"], "writes": ["sent"], "model": "code"},
+        "results": {"reads": ["video"], "writes": ["metrics"], "model": "code", "wait_hours": 24},
+    }
+
+    def errors(self, wf, reg=None):
+        return workflow.validate(wf, reg or self.REG, seed_keys=["video"])
+
+    def test_wait_hours_needs_wait_from(self):
+        self.assertIn("wait_from", self.errors({"steps": ["results"]})[0])
+
+    def test_empty_or_malformed_steps_fail(self):
+        for wf in ({}, {"steps": []}, {"steps": "log"}, {"steps": [1]}, {"steps": None}, []):
+            with self.subTest(wf=wf):
+                self.assertIn("steps", self.errors(wf)[0])
+
+    def test_send_needs_a_gated_release_before_it(self):
+        self.assertEqual(self.errors({"steps": ["release", "send"]}), [])
+        for steps in (["send"], ["send", "release"]):
+            with self.subTest(steps=steps):
+                self.assertIn("release", self.errors({"steps": steps})[0])
+        ungated = {**self.REG, "release": {**self.REG["release"], "gate": False}}
+        self.assertIn("release", self.errors({"steps": ["release", "send"]}, ungated)[0])
+
+
 if __name__ == "__main__":
     unittest.main()
