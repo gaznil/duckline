@@ -20,26 +20,12 @@ G1-G4 are in `private/pipeline/2026-12-21-review-r3.md` (earlier rounds: D1-D17 
 subagent-driven. Test reels come after the build. Work happens in the worktree `.worktrees/agent-pipeline` (branch
 `agent-pipeline`); progress ledger there: `.superpowers/sdd/2026-12-20-agent-pipeline/progress.md` + `git log`. Topic research for the test account is in the private repo (`research/2026-12-24-*`).
 
-**Progress (24 Dec):** Phase 1 built and reviewed on branch `agent-pipeline` (not merged, not pushed): leak test + scrub,
-CI file, config with strict validation, tool finder + doctor, safer `yt_upload` (no past dates, no duplicates, whole
-batch checked first). Open in Phase 1: Task 1.1 Step 4. Next: Phase 2 (Tasks 2.1-2.4). Settings to make before the
-merge and before the next dashboard publish: `private/pipeline/facts.md`.
+**Progress (24 Dec):** Phase 1 is complete and Phase 2 (jobs, workflows, edit styles, command line) is built on branch
+`agent-pipeline` (not merged, not pushed). Edit styles: each account has its own, switchable per reel, and the agent asks
+the owner when in doubt. Next: Phase 3 (Tasks 3.1 on). Settings to make before the merge and before the next dashboard
+publish: `private/pipeline/facts.md`.
 
-**Still needs the owner's yes when reached:** Task 0.1 (one unpublished IG container) and Task 1.1 Step 4 (move owner
-status files out of the public repo).
-
-## Decisions (owner, 20 Dec 2026)
-- Lives in this PUBLIC repo as a full pipeline that others can install, and also works mix-and-match (any subset of
-  agents).
-- First real test runs on a NEW Instagram account (the owner picks the niche and handle).
-- v3 shape (D1-D17):
-  - runs locally only;
-  - three gates (script, stills, release); v4 adds E1-E26 (Posting Hub owns YouTube, crash-safe send, guard hook); v5 adds F1-F8 (pipeline-ready presets,
-    safe demo, no double post); v6 adds G1-G4 (no past YouTube slot, cloud-safe double-post guard);
-  - code checks before any critic; at most 8 subagent calls per daily reel;
-  - send only after the release yes, with a ledger;
-  - the public `sos-select` preset diverges from the owner's private kit.
-- A/B trial reels, improve-system and a facecam preset are deferred, with triggers (plan "Later").
+**Still needs the owner:** a free Composio project API key for PC uploads (fact 0.1), before the first real post.
 
 ## Facts (checked 20 Dec 2026)
 - Instagram trial reels through the API: `trial_params` `{"graduation_strategy": "MANUAL"|"SS_PERFORMANCE"}` on a
