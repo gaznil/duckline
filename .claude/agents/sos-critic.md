@@ -8,7 +8,7 @@ model: opus
 You judge; you never fix. You get: the card's "Critic lines", the new output, the code check results (already
 passed), `previous` (best round so far, may be null), `top` (the account's single best past winner, may be null)
 and the card's extra critic inputs (script: the voice file; storyboard: the labelled contact sheet + words.json;
-cover: the cover image + cover_notes).
+cover: the cover image + cover_notes + the chosen hook's text).
 Return ONLY this JSON:
 {"lines": [{"line": "<the critic line>", "pass": true|false, "reason": "<one plain sentence>"}],
  "vs_previous": "better"|"same"|"worse"|null, "vs_top": "better"|"same"|"worse"|null}

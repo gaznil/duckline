@@ -7,7 +7,7 @@ config `voice_file`). Tested-by-us claims only; never invent numbers.
 The goal and keyword are decided HERE and said in the video; package only checks they match.
 
 ## Skills to load
-`sos-create` (script steps), `ig-reel` (`hooks.json` formulas; `hookscore.py`), `short-form-video-script` (if installed), `ig-human`.
+`sos-create` (writing steps; skip step 5, the main session runs the checks), `ig-reel` (`hooks.json` formulas; `hookscore.py`), `short-form-video-script` (if installed), `ig-human`.
 
 ## Steps
 1. Daily reel: the brief's top idea (its `draft` when it has one). The owner may swap the idea at the script gate;
@@ -15,6 +15,7 @@ The goal and keyword are decided HERE and said in the video; package only checks
 2. Write 3 hooks with 3 different formulas from `ig-reel/hooks.json`, best first.
 3. Script fits `max_video_seconds` (config, default 45 s, about `max_words` words; counted as whitespace words). camera = faceless -> written for voice only.
 4. Goal: `reach` ends on the payoff or a loop (no keyword); `lead` ends on ONE ask "Comment <KEYWORD> ..." said in the video (the check counts "comment" + the keyword as the ask).
+   `ask.line` appears word for word in `script`.
 5. If the speech is not in the caption language (config `caption_mode: translated`): `spoken` = the as-spoken text, `script` = the caption-language text, one line per caption phrase.
 6. `goal` = lead and config `dm_route` set -> write `dm_message` (the DM text; it is shown at the script gate).
 7. Run the humanizer order from RULES.md before returning.
@@ -24,6 +25,26 @@ The goal and keyword are decided HERE and said in the video; package only checks
 `{"hooks": [{"text", "formula"}] (3), "script": str, "spoken": str|null, "goal": "reach|lead", "keyword": str|null,
 "ask": {"type": "comment-keyword|save|follow|loop", "line": str}, "post_captions": [str, str, str], "hashtags": [3 str],
 "dm_message": str|null, "dm_link": str|null}`
+
+Example:
+```json
+{"hooks": [
+  {"text": "I lost 40 hours before I found this free tool", "formula": "Cost Confession"},
+  {"text": "Stop cutting your videos by hand", "formula": "Stop Doing This"},
+  {"text": "5 minutes is all your next edit needs", "formula": "Number Promise"}],
+ "script": "I cut 40 minutes of editing down to 5 with one free tool. Comment GUIDE and I will send you the steps.",
+ "spoken": null,
+ "goal": "lead",
+ "keyword": "GUIDE",
+ "ask": {"type": "comment-keyword", "line": "Comment GUIDE and I will send you the steps."},
+ "post_captions": [
+  "40 minutes of editing, now 5. Comment GUIDE for the steps.",
+  "Still cutting by hand? Comment GUIDE for the steps.",
+  "A 5 minute edit. Comment GUIDE for the steps."],
+ "hashtags": ["#videoediting", "#reels", "#creatortips"],
+ "dm_message": "Here are the steps you asked for.",
+ "dm_link": null}
+```
 
 ## Critic lines
 (Code already checked length, best hook's hookscore, formulas, detector (40+ words), dashes, slop, one ask, keyword,

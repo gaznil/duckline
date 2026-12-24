@@ -10,9 +10,10 @@ The preset's skill from `python -m tools.pipeline.cli presets` (public: `sos-sel
 and its lessons file.
 
 ## Steps
+The hook frame carries the chosen hook (`hook_index`, 0 = first) from `hooks`.
 0. Use the job's `preset` as given, never pick another (`cli presets` shows `ready` per style). If it does not fit,
-   say so in the Output JSON (`storyboard.style_problem`).
-1. The main session already ran `cli video-prep <job>`: `<job>/video/` = the preset kit + `assets/voice.wav`.
+   say so in the Output JSON (`storyboard.style_problem`); the main session shows it to the owner before going on.
+1. The main session already prepared `<job>/video/` = the preset kit + `assets/voice.wav`.
 2. Write `<job>/video/assets/scenes.js` from the word clock (`words`): `window.SCENES = {strict JSON}` (the code
    measures the pace from it; your own numbers are never used). Something changes inside 3 s, then at least every
    `max_frame_gap_s`. `duration` = the voice length.

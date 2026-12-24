@@ -6,7 +6,7 @@ The owner films the approved script and sends the ORIGINAL phone file (cable, cl
 None.
 
 ## Steps
-1. Teleprompter block in chat (the chosen hook first) + 3 tips: ONE clean continuous take with that hook; a mistake =
+1. Teleprompter block in chat (the chosen hook (`hook_index`, 0 = first) first) + 3 tips: ONE clean continuous take with that hook; a mistake =
    start the take again (v1 never cuts takes together); vertical 1080x1920 or more.
 2. Newest file in config `inbox_dir` after the script approval, or a path the owner gives.
 3. `cli check <job> record --output '{"media": {"path": "...", "kind": "camera", "ai": false}}'`, then

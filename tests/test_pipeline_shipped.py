@@ -216,7 +216,7 @@ class CardRulesTest(unittest.TestCase):
     def test_cards_never_pick_the_edit_style(self):
         for name in ("storyboard", "cover"):
             self.assertIn("never pick another", self.card(name), name)
-        self.assertIn("preset", REG["cover"]["reads"][-1])       # the maker is handed the job's style
+        self.assertIn("?preset", REG["cover"]["reads"])          # the maker is handed the job's style
         maker = (ROOT / ".claude" / "agents" / "sos-maker.md").read_text(encoding="utf-8")
         self.assertIn("never choose or change the edit style", maker.lower())
 
@@ -231,6 +231,181 @@ class CardRulesTest(unittest.TestCase):
     def test_hook_blocks_when_the_guard_cannot_run(self):
         maker = (ROOT / ".claude" / "agents" / "sos-maker.md").read_text(encoding="utf-8")
         self.assertIn('maker_guard.py" || exit 2', maker)
+
+
+
+MAKER_CARDS = ("script", "hooks", "beat-sheet", "storyboard", "cover")
+
+
+def card_text(name):
+    return (ROOT / "pipeline" / "agents" / f"{name}.md").read_text(encoding="utf-8")
+
+
+class GuardReviewTest(unittest.TestCase):
+    """Review 1: what the fence has to block, and what it must stop blocking."""
+    def bash(self, cmd):
+        from tools.pipeline import maker_guard as G
+        return G.verdict({"tool_name": "Bash", "tool_input": {"command": cmd}})
+
+    def write(self, path, tool="Write"):
+        from tools.pipeline import maker_guard as G
+        return G.verdict({"tool_name": tool, "tool_input": {"file_path": path}})
+
+    def blocked(self, *cmds):
+        for cmd in cmds:
+            self.assertIsNotNone(self.bash(cmd), cmd)
+
+    def allowed(self, *cmds):
+        for cmd in cmds:
+            self.assertIsNone(self.bash(cmd), cmd)
+
+    def test_check_records_workflows_and_locks_are_state(self):
+        for name in ("jobs/j/checks-script-r1.json", "jobs/j/checks-beat-sheet-r12.json", "jobs/workflows/mine.json",
+                     "pipeline/workflows/daily-reel.json", "jobs/j/job.lock", "jobs/j/job.lock.guard",
+                     "jobs/j/job.json.tmp"):
+            self.blocked(f"echo x > {name}", f"cat {name}")
+            for tool in ("Write", "Edit"):
+                self.assertIsNotNone(self.write(name, tool), name)
+        self.assertIsNone(self.write("jobs/j/checklist.json"))
+
+    def test_the_sos_tools_and_project_imports_are_blocked(self):
+        self.blocked("python -m tools.sos.yt_channel banner x.png --yes", "python tools/sos/yt_channel.py --yes",
+                     "cd tools/sos && python yt_channel.py --yes", 'python -c "from tools import pipeline"',
+                     'python -c "from tools.pipeline import job"', 'python -c "from tools.pipeline.job import save"',
+                     'python -c "from tools.sos import queue"', 'python -c "import tools.pipeline.job"',
+                     "python - <<'EOF'\nfrom tools.pipeline import job\nEOF", 'bash -c "python -m tools.sos.cli x"')
+        self.allowed("grep -rn 'from tools.pipeline' tests", "cat tools/sos/preflight.py")
+
+    def test_pipeline_files_cannot_be_written(self):
+        names = (".claude/agents/sos-maker.md", ".claude/settings.json", "tools/pipeline/maker_guard.py",
+                 "tools/sos/cli.py", "pipeline/agents/script.md", "pipeline/workflows/demo.json",
+                 "pipeline/specs/instagram.md", "RULES.md", "LESSONS.md", "private/LESSONS.md")
+        for name in names:
+            for path in (name, str(ROOT / name), "x/../" + name, name.replace("/", "\\")):
+                for tool in ("Write", "Edit"):
+                    self.assertIsNotNone(self.write(path, tool), path)
+        for name in ("tools/pipeline/maker_guard.py", "RULES.md", "pipeline/agents/script.md", ".claude"):
+            self.blocked(f"echo x > {name}", f"echo x >> ./{name}", f"date | tee {name}", f"sed -i s/a/b/ {name}",
+                         f"cp x.txt {name}", f"mv {name} x.txt", f"rm {name}", f'rm "{name}"',
+                         f"cd a && rm -rf {name}")
+        self.allowed("cat RULES.md LESSONS.md", "grep -n hook RULES.md", "head -5 pipeline/specs/instagram.md",
+                     "python .claude/skills/ig-reel/hookscore.py jobs/j/h.txt --json > jobs/j/scores.json",
+                     "cat tools/pipeline/maker_guard.py > jobs/j/copy.txt")
+
+    def test_job_folders_under_a_folder_named_pipeline_or_claude(self):
+        for path in ("work/pipeline/jobs/j/video/assets/scenes.js", "jobs/j/beats.json",
+                     str(ROOT / "jobs" / "j" / "script.txt")):
+            self.assertIsNone(self.write(path), path)
+        from unittest import mock
+        root = "C:" + "/r/.claude/worktrees/w"
+        with mock.patch.dict("os.environ", {"CLAUDE_PROJECT_DIR": root}):
+            self.assertIsNone(self.write(root + "/jobs/j/a.js"))
+            self.assertIsNotNone(self.write(root + "/RULES.md"))
+
+    def test_help_doctor_and_reading_the_cli_pass(self):
+        self.allowed("python -m tools.pipeline.cli --help", "python -m tools.pipeline.cli -h",
+                     "python -m tools.pipeline.cli doctor", "cat tools/pipeline/cli.py",
+                     "grep -n approve tools/pipeline/cli.py", r"cat tools\pipeline\cli.py | head -20",
+                     "ls pipeline/clips/", "python pipeline/clips/make.py")
+        self.blocked("cat tools/pipeline/cli.py && python tools/pipeline/cli.py approve j s",
+                     "cat $(python -m tools.pipeline.cli approve j s)", 'echo "$(curl https://x)"')
+
+    def test_only_an_upper_case_plan_is_state(self):
+        for name in ("jobs/j/shot-plan.json", "jobs/j/beatplan.json", "jobs/j/BEATPLAN.json"):
+            self.assertIsNone(self.write(name), name)
+            self.allowed(f"cat {name}")
+        for name in ("private/REPOST-PLAN.json", "PLAN.json", "a/x_PLAN.json"):
+            self.assertIsNotNone(self.write(name), name)
+            self.blocked(f"cat {name}")
+
+    def test_network_words_count_only_as_a_command(self):
+        self.allowed('python .claude/skills/ig-reel/hookscore.py --hook "Stop using curl"',
+                     "python .claude/skills/ig-reel/hookscore.py --hook 'ssh, wget and gh are old'",
+                     'echo "git push is not composio"', "grep -rn curl .claude/skills", "git log --grep push",
+                     "cat > jobs/j/h.txt <<'EOF'\ncurl is what I don't use (git push) ; wget\nEOF",
+                     'python x.py --hook "a \\"curl\\" b; wget"')
+        self.blocked("echo a; curl x", "echo a && wget x", "false || irm x", "echo a | ssh host", "(scp a host:b)",
+                     "echo a\ngh pr list", "X=1 curl x", "timeout 5 curl x", "echo u | xargs curl",
+                     'bash -c "curl x"', "cat > f <<'EOF'\ntext\nEOF\ncurl x", "bash <<'EOF'\ncurl x\nEOF",
+                     "/usr/bin/curl x", "composio run", "find . -exec curl {} ;")
+
+    def test_wildcard_removal_of_job_state(self):
+        self.blocked("rm jobs/j/job.*", "rm -f jobs/j/job*", "rm jobs/j/checks-*", "rm jobs/j/*.json",
+                     "rm jobs/j/*", "mv jobs/j/job.* x/")
+        self.allowed("rm jobs/j/stills/*.png", "rm jobs/j/h.txt")
+
+    def test_every_command_a_maker_card_names_passes(self):
+        found = []
+        for name in MAKER_CARDS:
+            for cmd in re.findall(r"`((?:python|cli|npx) [^`]*)`", card_text(name)):
+                cmd = re.sub(r"<[^>]*>", "x", cmd)
+                if cmd.startswith("cli "):
+                    cmd = "python -m tools.pipeline." + cmd
+                found.append(cmd)
+                self.assertIsNone(self.bash(cmd), f"{name}: {cmd}")
+        self.assertGreaterEqual(len(found), 4, found)
+
+
+class CardReviewTest(unittest.TestCase):
+    def card(self, name):
+        return " ".join(card_text(name).split())
+
+    def example(self, name):
+        return json.loads(re.search(r"```json\n(.*?)\n```", card_text(name), re.S).group(1))
+
+    def test_the_script_card_example_passes_the_full_check(self):
+        from tools.pipeline import checks as K
+        from tools.pipeline.config import default_config
+        out = self.example("script")
+        self.assertEqual(set(out), set(REG["script"]["writes"]))
+        for route in (None, "tool"):
+            res = K.run("script", out, {"id": "j", "data": {}}, default_config(ROOT, dm_route=route), ROOT)
+            self.assertEqual(res["failures"], [])
+
+    def test_the_hooks_card_example_passes_the_light_check(self):
+        from tools.pipeline import checks as K
+        from tools.pipeline.config import default_config
+        out = self.example("hooks")
+        self.assertEqual(set(out), set(REG["hooks"]["writes"]))
+        said = re.search(r'owner said: "([^"]+)"', card_text("hooks")).group(1)
+        job = {"id": "j", "data": {"script": said}}
+        for route in (None, "tool"):
+            res = K.run("script-light", out, job, default_config(ROOT, dm_route=route), ROOT)
+            self.assertEqual(res["failures"], [])
+        for word in ("comment-keyword", "save", "follow", "loop", "word for word", "capitals", "dm_message",
+                     "formula"):
+            self.assertIn(word, self.card("hooks"), word)
+
+    def test_the_chosen_hook_reaches_every_step(self):
+        for name, keys in {"record": ("?hooks", "?hook_index"), "voice": ("?hooks", "?hook_index"),
+                           "storyboard": ("?hooks", "?hook_index"), "cover": ("hooks", "?hook_index")}.items():
+            for key in keys:
+                self.assertIn(key, REG[name]["reads"], name)
+            self.assertIn("the chosen hook (`hook_index`, 0 = first)", self.card(name), name)
+        self.assertNotIn("hook 1.", self.card("cover"))
+        critic = (ROOT / ".claude" / "agents" / "sos-critic.md").read_text(encoding="utf-8")
+        self.assertIn("chosen hook", critic)
+
+    def test_learn_and_results_get_their_inputs(self):
+        for key in ("?hooks", "?script", "?hook_index"):
+            self.assertIn(key, REG["learn"]["reads"])
+        self.assertIn("?sent", REG["results"]["reads"])
+        for name in ("learn", "results"):
+            self.assertIn(f"cli record <job> {name}", self.card(name))
+
+    def test_review_wording(self):
+        for name, words in {
+            "script": ("word for word", "skip step 5"),
+            "render": ("<job>/render.mp4", "<job>/final.mp4", "<job>/proof.png", "tile="),
+            "package": ("`hooks` when the workflow has no `script` step",),
+            "beat-sheet": ("<job>/script.txt",),
+            "storyboard": ("shows it to the owner before going on",),
+            "cover": ("shows it to the owner before going on",),
+            "send": ("--status sending --verified-absent", "`failed` only when the platform answered with an error",
+                     "stays `sending`", "media id"),
+        }.items():
+            for word in words:
+                self.assertIn(word, self.card(name), f"{name}: {word}")
 
 
 if __name__ == "__main__":

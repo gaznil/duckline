@@ -1,28 +1,219 @@
 """PreToolUse hook of the sos-maker subagent (E9). Claude Code sends the tool call as JSON on stdin; exit 2 blocks
 it and stderr tells the maker why. Standalone on purpose (no package imports): the hook runs it by file path.
-Makers make files; only the main session moves the job, posts, or edits the pipeline's own state.
+Makers make files; only the main session moves the job, posts, or edits the pipeline's own state and files.
 
 It fails closed: any other exit code would let the call through, so input it cannot read is blocked too.
-The pipeline CLI is an allow list. Matching ignores case, quotes and both slash kinds.
+The pipeline CLI is an allow list. Matching ignores quotes and slash kinds, and case except for `PLAN.json`.
+Network and posting programs are matched as the command of a shell segment, never inside a quoted text.
 This is a fence against mistakes, not a sandbox: a command can be written so that no text match sees it."""
 import json
+import os
+import posixpath
 import re
 import sys
+from fnmatch import fnmatch
+from pathlib import Path
 
-ALLOWED_CLI = ("presets", "where", "check", "winners")
-# every mention of the pipeline CLI that is not directly followed by an allowed subcommand
-CLI_DENY = re.compile(r"pipeline[./]+cli(?!(?:\.py)?[ \t]+(?:%s)(?![\w.=-]))" % "|".join(ALLOWED_CLI))
-STATE = r"job\.json|job\.lock|agents\.json|presets\.json|pipeline\.config|plan\.json|results\.jsonl"
-PATH_DENY = re.compile(STATE)
-BASH_DENY = re.compile(STATE + r"|yt_upload|tools[./]+sos[./]+cli|\bcurl\b|\bwget\b|invoke-webrequest|"
-                       r"invoke-restmethod|(?<![\w.-])(?:iwr|irm)(?![\w.-])|composio|\bgit\b[^;&|\n]*?\bpush\b|"
-                       r"(?<![\w.-])gh(?:\.exe)?(?=[ \t])")
+ALLOWED_CLI = ("presets", "where", "check", "winners", "doctor", "--help", "-h")
+# the CLI being run (module or file), not directly followed by an allowed word
+CLI_DENY = re.compile(r"pipeline(?:\.cli(?![\w-])|/cli\.py(?![\w-]))(?![ \t]+(?:%s)(?![\w.=-]))"
+                      % "|".join(ALLOWED_CLI))
+CODE_DENY = re.compile(r"tools[./]+sos(?![\w-])|yt_upload|from\s+tools(?:\s+import|\.(?:pipeline|sos)\b)|"
+                       r"import\s+tools\.")
+# the pipeline's state: never named in a shell command, never written
+STATE = re.compile(r"(?i:job\.json|job\.lock|agents\.json|presets\.json|pipeline\.config|results\.jsonl|"
+                   r"checks-[\w*?-]+-r[\d*?]+\.json|workflows/[^\s;&|<>]*\.json)|"
+                   r"(?<![A-Za-z0-9])PLAN\.(?i:json)")
+# the pipeline's own files: readable, never written
+PROTECTED = re.compile(r"(?:^|/)(?:\.claude|tools/pipeline|tools/sos|pipeline/agents|pipeline/workflows|"
+                       r"pipeline/specs)(?:/|$)|(?:^|/)(?:rules|lessons)\.md$")
+
+NETWORK = {"curl", "wget", "invoke-webrequest", "invoke-restmethod", "iwr", "irm", "composio", "gh", "ssh", "scp"}
+READERS = {"cat", "grep", "egrep", "fgrep", "rg", "head", "tail", "wc", "ls", "less", "more", "diff", "type", "git"}
+WRITERS = {"tee", "cp", "mv", "rm", "rmdir", "del", "copy", "move", "install", "ln", "truncate", "dd", "rsync",
+           "touch", "remove-item"}
+SHELLS = {"bash", "sh", "zsh", "cmd", "powershell", "pwsh", "eval"}
+PREFIXES = {"{", "!", "then", "do", "else", "elif", "if", "while", "until", "sudo", "env", "time", "nohup",
+            "command", "exec", "xargs", "timeout", "nice"}
+HEREDOC = re.compile(r"(?<!<)<<(?!<)-?[ \t]*\\?([\"']?)([A-Za-z_]\w*)\1")
 
 
-def _plain(text):
-    """Lower case, line continuations joined, quotes dropped, every slash a forward slash."""
-    text = re.sub(r"\\\r?\n", " ", text)
-    return re.sub(r"[\"'`]", "", text).replace("\\", "/").lower()
+def _flat(text):
+    """Quotes dropped, every slash a forward slash."""
+    return re.sub(r"[\"'`]", "", text).replace("\\", "/")
+
+
+def _protected(path):
+    """Is this one of the pipeline's own files? Judged inside the project folder, so a checkout that itself sits
+    under `.claude/` or `pipeline/` does not block its job folders."""
+    def clean(p):
+        p = posixpath.normpath(p.replace("\\", "/")).lower()
+        return re.sub(r"^/([a-z])/", r"\1:/", p)
+    root = clean(os.environ.get("CLAUDE_PROJECT_DIR") or str(Path(__file__).resolve().parents[2]))
+    path = clean(path)
+    if path.startswith(root + "/"):
+        path = path[len(root) + 1:]
+    return bool(PROTECTED.search(path))
+
+
+def _segments(command):
+    """[(words, redirect targets)] of a shell command: split outside quotes, quotes removed, `\\` read as `/`."""
+    out, words, targets, word = [], [], [], []
+    quote, started, redirect, i = None, False, False, 0
+
+    def end_word():
+        nonlocal started, redirect
+        if started:
+            (targets if redirect else words).append("".join(word))
+            word.clear()
+            started = redirect = False
+
+    def end_segment():
+        nonlocal redirect
+        end_word()
+        if words or targets:
+            out.append((words[:], targets[:]))
+        words.clear()
+        targets.clear()
+        redirect = False
+
+    while i < len(command):
+        c = command[i]
+        if c == "\\" and quote != "'":
+            nxt = command[i + 1:i + 2]
+            word.append(nxt if nxt in ("\"", "'") else "/")
+            started, i = True, i + (2 if nxt in ("\"", "'") else 1)
+            continue
+        if quote:
+            if c == quote:
+                quote = None
+            else:
+                word.append("/" if c == "\\" else c)
+        elif c in "\"'":
+            quote, started = c, True
+        elif c in " \t\r":
+            end_word()
+        elif c in "&|" and redirect and not started:
+            pass                                    # 2>&1, >|
+        elif c in ";&|()\n`":
+            end_segment()
+        elif c in "<>":
+            if started and "".join(word).isdigit():
+                word.clear()
+                started = False
+            end_word()
+            redirect = c == ">"
+        else:
+            word.append(c)
+            started = True
+        i += 1
+    end_segment()
+    return out
+
+
+def _split_heredocs(command):
+    """(the command without heredoc bodies, [(the line that opens one, its body)])."""
+    lines, kept, docs, i = command.split("\n"), [], [], 0
+    while i < len(lines):
+        line = lines[i]
+        tags = [m.group(2) for m in HEREDOC.finditer(line)]
+        kept.append(HEREDOC.sub(" ", line))
+        i += 1
+        for tag in tags:
+            body = []
+            while i < len(lines) and lines[i].strip() != tag:
+                body.append(lines[i])
+                i += 1
+            i += 1
+            docs.append((line, "\n".join(body)))
+    return "\n".join(kept), docs
+
+
+def _code(text):
+    """Running the pipeline CLI or the project's own code."""
+    text = text.lower()
+    if CLI_DENY.search(text):
+        return (f"blocked for makers: the pipeline CLI allows only {', '.join(ALLOWED_CLI)}, written right after "
+                "`cli` (the main session does the rest)")
+    hit = CODE_DENY.search(text)
+    return f"blocked for makers: `{hit.group(0)}` (the main session does this)" if hit else None
+
+
+def _segment(words, targets):
+    for t in targets:
+        if _protected(t):
+            return f"blocked for makers: {t} is a pipeline file (the main session changes it)"
+    i, prefixed = 0, False
+    while i < len(words):
+        w = words[i]
+        if w.lower() in PREFIXES:
+            prefixed = True
+        elif not (re.match(r"\w+=", w) or (prefixed and (w.startswith("-") or w[:1].isdigit() or w == "{}"))):
+            break
+        i += 1
+    if i >= len(words):
+        return None
+    cmd = re.sub(r"\.exe$", "", words[i].rsplit("/", 1)[-1].lower())
+    args = words[i + 1:]
+    low = [a.lower() for a in args]
+    if cmd in NETWORK:
+        return f"blocked for makers: `{cmd}` (the main session does this)"
+    if cmd == "git":
+        rest = list(args)
+        while rest and rest[0].startswith("-"):
+            del rest[:2 if rest[0] in ("-C", "-c") else 1]
+        if rest and rest[0].lower() == "push":
+            return "blocked for makers: `git push` (the main session does this)"
+    if cmd in SHELLS:
+        if cmd == "eval":
+            return _scan(" ".join(args))
+        for n, a in enumerate(low):
+            if a in ("-c", "-lc", "-command", "/c", "//c"):
+                return _scan(" ".join(args[n + 1:]) if cmd in ("cmd", "powershell", "pwsh") else
+                             "".join(args[n + 1:n + 2]))
+    if cmd == "find":
+        for n, a in enumerate(low):
+            if a in ("-exec", "-execdir"):
+                why = _segment(args[n + 1:], [])
+                if why:
+                    return why
+    edits = cmd == "sed" and any(a.startswith(("-i", "--in-place")) for a in low)
+    if cmd in WRITERS or edits:
+        for a in args:
+            path = re.sub(r"^of=", "", a)
+            if _protected(path):
+                return f"blocked for makers: `{cmd}` on {path}, a pipeline file (reading it is fine)"
+            name = path.rsplit("/", 1)[-1].lower()
+            if re.search(r"[*?\[]", name) and (name.startswith(("job.", "job*", "checks-", "checks*")) or any(
+                    fnmatch(n, name) for n in ("job.json", "job.lock", "checks-x-r1.json"))):
+                return f"blocked for makers: `{cmd} {path}` would hit the job's state files"
+    if cmd in READERS or (cmd == "sed" and not edits):
+        return None
+    return _code(" ".join(words[i:]))
+
+
+def _scan(command):
+    """None = allowed. Heredoc bodies are data, except when a shell or an interpreter reads them."""
+    command = re.sub(r"\\\r?\n", " ", command)
+    command, docs = _split_heredocs(command)
+    for line, body in docs:
+        if re.search(r"(?<![\w.-])(?:ba|z)?sh(?![\w.-])", line):
+            why = _scan(body)
+        elif re.search(r"(?<![\w.-])(?:python[\d.]*|py)(?![\w-])", line):
+            why = _code(_flat(body))
+        else:
+            why = None
+        if why:
+            return why
+    for words, targets in _segments(command):
+        why = _segment(words, targets)
+        if why:
+            return why
+    for inner in re.findall(r"\$\(([^()]*)\)|`([^`]*)`", command):     # they run inside double quotes too
+        why = _scan(inner[0] or inner[1])
+        if why:
+            return why
+    return None
 
 
 def verdict(event):
@@ -32,19 +223,16 @@ def verdict(event):
         command = args["command"]
         if not command.strip():
             return "blocked for makers: empty command"
-        text = _plain(command)
-        if CLI_DENY.search(text):
-            return (f"blocked for makers: the pipeline CLI allows only {', '.join(ALLOWED_CLI)}, written right after "
-                    "`cli` (the main session does the rest)")
-        hit = BASH_DENY.search(text)
+        hit = STATE.search(_flat(command))
         if hit:
-            return f"blocked for makers: `{hit.group(0)}` (the main session does this)"
-    elif tool in ("Write", "Edit"):
+            return f"blocked for makers: `{hit.group(0)}` is pipeline state (the main session handles it)"
+        return _scan(command)
+    if tool in ("Write", "Edit"):
         path = args["file_path"]
         if not path.strip():
             return "blocked for makers: empty file path"
-        if PATH_DENY.search(_plain(path)):
-            return f"blocked for makers: {path} is pipeline state (the main session changes it)"
+        if STATE.search(_flat(path)) or _protected(path):
+            return f"blocked for makers: {path} belongs to the pipeline (the main session changes it)"
     return None
 
 
