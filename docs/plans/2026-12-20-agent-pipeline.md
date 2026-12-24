@@ -2886,6 +2886,36 @@ if __name__ == "__main__":
 
 ---
 
+### Task 2.5: Switchable edit style (owner's request, 24 Dec 2026)
+**Files:** Modify `tools/pipeline/job.py`, `tools/pipeline/cli.py`, `tests/test_pipeline_job.py`,
+`tests/test_pipeline_cli.py`.
+
+An edit style = a preset. The owner can switch the style of a reel at any time until something is sent; the script,
+the voice and the word clock stay.
+
+**Interfaces:**
+- `job.switch_preset(job, registry, name, camera=None)`:
+  - the workflow has no `storyboard` step -> `JobError` ("this workflow makes no video");
+  - same preset and camera as now -> `JobError` that says so, nothing changes;
+  - before `storyboard`: only `data["preset"]` (and `data["camera"]`) change;
+  - at or after `storyboard`: change them, then the same rewind as an owner reject to `storyboard` with the note
+    "edit style switched from <old> to <new>: plan new stills in the new style". So the later steps lose their rounds and
+    approvals, the call budget grows like any owner reject, and a sent, handed-off or queued post refuses the switch;
+  - done, failed and cancelled jobs refuse. A refused switch leaves the job exactly as it was.
+- `cli style <job> <preset> [--camera faceless|facecam]`: runs `check_preset` for the job's workflow first (unknown style,
+  not `pipeline_ready`, wrong camera are refused with the list of ready styles), then `switch_preset` under the lock, and
+  prints the usual next action.
+- `cli presets` adds `"ready": true|false` to every style, so Claude can offer only the ones that work.
+
+**Follow-ups in later tasks:** `video-prep` (3.1/4.2) empties the old kit out of `<job>/video/` before copying the new one,
+keeping `assets/voice.wav`; the stills gate message in `sos-pipeline` (6.1) names the current style and the other ready
+styles, and "switch to <style>" or "try <style>" in chat runs `cli style`.
+
+- [ ] Step 1: Tests first: every bullet above, plus: the new style survives save and load; the old storyboard approval is
+  gone after a switch; a switch at the release gate makes a new render, cover and release yes necessary.
+- [ ] Step 2: Implement, reusing `reject` for the rewind (no second copy of that logic).
+- [ ] Step 3: Commit `"Pipeline: switch the edit style of a reel without losing script or voice"`.
+
 ## Phase 3: measured checks and tools (D5, D10, D11, E2-E5, E8, E10, E15-E17, E25)
 
 ### Task 3.1: Public specs, the probe schema, `checks.py`, the video folder
