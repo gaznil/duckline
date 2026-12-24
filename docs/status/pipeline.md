@@ -20,21 +20,12 @@ G1-G4 are in `private/pipeline/2026-12-21-review-r3.md` (earlier rounds: D1-D17 
 subagent-driven. Test reels come after the build. Work happens in the worktree `.worktrees/agent-pipeline` (branch
 `agent-pipeline`); progress ledger there: `.superpowers/sdd/2026-12-20-agent-pipeline/progress.md` + `git log`. Topic research for the test account is in the private repo (`research/2026-12-24-*`).
 
-**Still needs the owner's yes when reached:** Task 0.1 (one unpublished IG container) and Task 1.1 Step 4 (move owner
-status files out of the public repo).
+**Progress (24 Dec):** Phase 1 is complete and Phase 2 (jobs, workflows, edit styles, command line) is built on branch
+`agent-pipeline` (not merged, not pushed). Edit styles: each account has its own, switchable per reel, and the agent asks
+the owner when in doubt. Next: Phase 3 (Tasks 3.1 on). Settings to make before the merge and before the next dashboard
+publish: `private/pipeline/facts.md`.
 
-## Decisions (owner, 20 Dec 2026)
-- Lives in this PUBLIC repo as a full pipeline that others can install, and also works mix-and-match (any subset of
-  agents).
-- First real test runs on a NEW Instagram account (the owner picks the niche and handle).
-- v3 shape (D1-D17):
-  - runs locally only;
-  - three gates (script, stills, release); v4 adds E1-E26 (Posting Hub owns YouTube, crash-safe send, guard hook); v5 adds F1-F8 (pipeline-ready presets,
-    safe demo, no double post); v6 adds G1-G4 (no past YouTube slot, cloud-safe double-post guard);
-  - code checks before any critic; at most 8 subagent calls per daily reel;
-  - send only after the release yes, with a ledger;
-  - the public `sos-select` preset diverges from the owner's private kit.
-- A/B trial reels, improve-system and a facecam preset are deferred, with triggers (plan "Later").
+**Still needs the owner:** a free Composio project API key for PC uploads (fact 0.1), before the first real post.
 
 ## Facts (checked 20 Dec 2026)
 - Instagram trial reels through the API: `trial_params` `{"graduation_strategy": "MANUAL"|"SS_PERFORMANCE"}` on a
@@ -49,8 +40,12 @@ status files out of the public repo).
   scripts pass.
 
 ## Facts (Phase 0, checked 24 Dec 2026)
-- **0.1 Instagram local file:** the Composio tool `INSTAGRAM_POST_IG_USER_MEDIA` takes `video_file` (a staged local
-  file) as well as `video_url`, by its schema. NOT proven by a real container yet: that test needs the owner's yes.
+- **0.1 Instagram staged file: WORKS** (24 Dec, one hidden container, never published). `INSTAGRAM_POST_IG_USER_MEDIA`
+  with `video_file` `{name, mimetype, s3key}` reached `FINISHED` within a few minutes; read the status with
+  `INSTAGRAM_GET_POST_STATUS` (`creation_id`; `INSTAGRAM_GET_IG_MEDIA` refuses unpublished containers).
+  NOT proven yet: getting a file from the PC to an `s3key`. The test clip was made and staged inside the Composio
+  sandbox (`upload_local_file`). The documented PC route is `POST /api/v3.1/files/upload/request` with a Composio
+  project API key, then `PUT` the file. Open question: does the connected session accept an `s3key` made that way?
 - **0.2 Word clock:** Scribe takes `model_id`, `timestamps_granularity: "word"`, `language_code` (null = auto-detect).
   The reply has `text` + `words`, no segments. `scribe_v2` and the newer `scribe_v3` both cost $0.20 per audio hour
   (v3: 27% fewer errors by their own page). The plan keeps `scribe_v2`; v3 is a one-line config change after a test.
@@ -70,7 +65,7 @@ status files out of the public repo).
 **0.5 Publish routes**
 | Target | Free official route | Config value |
 |---|---|---|
-| `instagram.reel` | `INSTAGRAM_POST_IG_USER_MEDIA` + `..._PUBLISH` | `composio` once 0.1 is proven, else `manual` |
+| `instagram.reel` | `INSTAGRAM_POST_IG_USER_MEDIA` + `..._PUBLISH` | `manual` until the PC upload in 0.1 is proven, then `composio` |
 | `instagram.story` | same tools, `media_type: STORIES` | `manual` until tested |
 | `threads.video` | `THREADS_CREATE_POST` (no account connected) | `manual` |
 | `linkedin.video` | `LINKEDIN_CREATE_VIDEO_POST` | `manual` until tested |
