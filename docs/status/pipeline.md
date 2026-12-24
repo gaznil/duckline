@@ -20,9 +20,10 @@ G1-G4 are in `private/pipeline/2026-12-21-review-r3.md` (earlier rounds: D1-D17 
 subagent-driven. Test reels come after the build. Work happens in the worktree `.worktrees/agent-pipeline` (branch
 `agent-pipeline`); progress ledger there: `.superpowers/sdd/2026-12-20-agent-pipeline/progress.md` + `git log`. Topic research for the test account is in the private repo (`research/2026-12-24-*`).
 
-**Progress (24 Dec):** Phase 1 is complete and Phase 2 (jobs, workflows, edit styles, command line) is built on branch
-`agent-pipeline` (not merged, not pushed). Edit styles: each account has its own, switchable per reel, and the agent asks
-the owner when in doubt. Next: Phase 3 (Tasks 3.1 on). Settings to make before the merge and before the next dashboard
+**Progress (24 Dec):** Phases 1-3 are complete and reviewed on branch `agent-pipeline` (not merged, not pushed): foundation, jobs,
+edit styles (each account has its own, switchable per reel, the agent asks when in doubt), measured checks, word timing for
+every script, the double-post guard and health numbers. Phase 4: agents, cards, workflows and the maker guard are built (Task
+4.1 in its fix round); next is Task 4.2 (the commands). Settings to make before the merge and before the next dashboard
 publish: `private/pipeline/facts.md`.
 
 **Still needs the owner:** a free Composio project API key for PC uploads (fact 0.1), before the first real post.
