@@ -16,7 +16,9 @@ G1-G4 are in `private/pipeline/2026-12-21-review-r3.md` (earlier rounds: D1-D17 
 - Source: a reference reel showing a 7-agent workflow. Transcript and frames were made with
   `python -m tools.sos.deepdive` (needs real ffmpeg on PATH; see Gotchas).
 
-**Next:** build from Phase 0 (new chat, subagent-driven). Task 0.1 creates an unpublished IG container
+**24 Dec 2026:** order changed: the first 3 test reels run the roles + 3 gates by hand in chat, then only the parts that proved needed get built. Topic research is in the private repo (`research/2026-12-24-*`).
+
+**Next (after those reels):** build from Phase 0 (new chat, subagent-driven). Task 0.1 creates an unpublished IG container
 and needs the owner's yes first. Task 1.1 Step 4 moves owner status files out of the public repo and also needs
 his yes.
 
