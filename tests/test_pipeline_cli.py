@@ -194,9 +194,9 @@ class CliTest(unittest.TestCase):
 
     def test_new_reports_the_saved_job_when_next_refuses(self):
         (self.root / "pipeline" / "agents.json").write_text(json.dumps(
-            {"results": {"writes": ["m"], "model": "code", "wait_hours": 24, "wait_from": "published_at"}}))
+            {"results": {"writes": ["m"], "model": "code", "wait_hours": 24, "wait_from": "seen_at"}}))
         (self.root / "pipeline" / "workflows" / "wait.json").write_text(json.dumps({"steps": ["results"]}))
-        code, made = run(["new", "wait", "--seed", "published_at=soon"], self.root)
+        code, made = run(["new", "wait", "--seed", "seen_at=soon"], self.root)
         self.assertEqual((code, made["next"]["status"]), (0, "error"))
         self.assertTrue(self.job_file(made["id"]).exists())
 
@@ -302,6 +302,189 @@ class CliTest(unittest.TestCase):
                              capture_output=True, cwd=Path(__file__).resolve().parents[1], timeout=60)
         self.assertEqual((out.returncode, out.stderr), (2, b""))
         self.assertIn(bad, json.loads(out.stdout.decode("utf-8"))["error"])
+
+
+class ReviewOne(unittest.TestCase):
+    """Review 1 of Tasks 2.3 + 2.4: one test per probe."""
+    setUp, tearDown, new, job_file = CliTest.setUp, CliTest.tearDown, CliTest.new, CliTest.job_file
+
+    def render_flow(self):
+        agents = {"script": {"writes": ["script"], "model": "code", "checks": "script", "max_rounds": 3},
+                  "render": {"reads": ["script"], "writes": ["video"], "model": "code", "checks": "render",
+                             "max_rounds": 3},
+                  "log": {"reads": ["video"], "writes": ["log_id"], "edits": ["post"], "model": "code",
+                          "max_rounds": 1}}
+        (self.root / "pipeline" / "agents.json").write_text(json.dumps(agents))
+        (self.root / "pipeline" / "workflows" / "mini.json").write_text(json.dumps(
+            {"steps": ["script", "render", "log"]}))
+        (self.root / "pipeline" / "presets.json").write_text(json.dumps(
+            {"select": {"skill": "s", "cameras": ["faceless"]}}))
+        code, made = run(["new", "mini"], self.root)
+        self.assertEqual(code, 0, made)
+        return made["id"]
+
+    def check(self, jid, agent, output):
+        """What Task 4.2's `check` command writes."""
+        ctx = cli.Ctx(self.root)
+        job = ctx.open(jid)
+        res = {"ok": True, "failures": [], **cli.check_stamp(job, output)}
+        ctx.checks_path(jid, agent, job).write_text(json.dumps(res), encoding="utf-8")
+
+    def rec(self, jid, agent, output):
+        return run(["record", jid, agent, "--output", json.dumps(output)], self.root)
+
+    def to_render(self):
+        jid = self.render_flow()
+        self.check(jid, "script", {"script": "s"})
+        self.assertEqual(self.rec(jid, "script", {"script": "s"})[0], 0)
+        video = self.root / "final.mp4"
+        video.write_bytes(b"first render")
+        return jid, {"video": str(video)}, video
+
+    def assert_refused(self, jid, agent, output, words):
+        before = self.job_file(jid).read_bytes()
+        code, out = self.rec(jid, agent, output)
+        self.assertEqual(code, 2, out)
+        self.assertIn(words, out["error"])
+        self.assertEqual(self.job_file(jid).read_bytes(), before)
+
+    def reject_probe(self, to):
+        jid, out, _ = self.to_render()
+        self.check(jid, "render", out)
+        self.assertEqual(self.rec(jid, "render", out)[0], 0)
+        if to:
+            run(["reject", jid, "render", "--notes", "n", "--to", "script"], self.root)
+            self.check(jid, "script", {"script": "s2"})
+            self.assertEqual(self.rec(jid, "script", {"script": "s2"})[0], 0)
+        else:                                   # the job is on `log` now: rewind to render itself
+            run(["reject", jid, "render", "--notes", "n", "--to", "render"], self.root)
+        self.assert_refused(jid, "render", out, "check")
+
+    def test_old_check_is_dead_after_a_reject_to_an_earlier_step(self):        # 1
+        self.reject_probe(to=True)
+
+    def test_old_check_is_dead_after_a_reject_of_the_same_step(self):          # 1
+        self.reject_probe(to=False)
+
+    def test_unrecorded_check_is_dead_after_a_reject(self):                    # 1
+        jid, out, _ = self.to_render()
+        self.check(jid, "render", out)
+        run(["reject", jid, "render", "--notes", "n"], self.root)
+        self.assert_refused(jid, "render", out, "check")
+
+    def test_file_changed_or_gone_after_check_is_refused(self):                # 1
+        jid, out, video = self.to_render()
+        self.check(jid, "render", out)
+        video.write_bytes(b"a second, different render")
+        self.assert_refused(jid, "render", out, "changed after `check`")
+        video.unlink()
+        self.assert_refused(jid, "render", out, "does not exist")
+        self.check(jid, "render", out)                       # checked while missing: still refused
+        self.assert_refused(jid, "render", out, "does not exist")
+
+    def test_files_inside_a_named_folder_are_covered(self):                    # 1
+        jid = self.to_render()[0]
+        (self.root / "sb").mkdir()
+        scenes = self.root / "sb" / "scenes.js"
+        scenes.write_text("a")
+        out = {"video": str(self.root / "final.mp4"), "storyboard": {"dir": str(self.root / "sb")}}
+        self.check(jid, "render", out)
+        scenes.write_text("changed")
+        self.assert_refused(jid, "render", out, "changed after `check`")
+
+    def test_set_refuses_keys_of_later_steps(self):                            # 2
+        jid = self.render_flow()
+        for key in ("video", "post", "release", "metrics", "log_id", "hook_index", "sent", "published_at"):
+            code, out = run(["set", jid, f"{key}=x"], self.root)
+            self.assertEqual(code, 2, key)
+            self.assertIn("cannot set", out["error"])
+        self.assertEqual(run(["set", jid, "scriptId=a", "postId=b", "briefId=c"], self.root)[0], 0)
+
+    def test_from_job_drops_dashboard_ids(self):                               # 3
+        jid = self.new()
+        run(["set", jid, "scriptId=a", "postId=b", "briefId=c"], self.root)
+        job = json.loads(self.job_file(jid).read_text(encoding="utf-8"))
+        job["data"].update(log_id="l", hook_index=2, angle="keep")
+        self.job_file(jid).write_text(json.dumps(job), encoding="utf-8")
+        code, made = run(["new", "mini", "--from-job", jid], self.root)
+        self.assertEqual(code, 0, made)
+        data = json.loads(self.job_file(made["id"]).read_text(encoding="utf-8"))["data"]
+        self.assertEqual(sorted(data), ["angle", "camera", "preset", "topic"])
+        self.assertEqual(run(["set", made["id"], "scriptId=new"], self.root)[0], 0)
+
+    def test_copied_job_folder_is_refused_and_listed_as_broken(self):          # 4
+        jid = self.new()
+        (self.root / "jobs" / "copy").mkdir()
+        self.job_file("copy").write_bytes(self.job_file(jid).read_bytes())
+        before = self.job_file(jid).read_bytes()
+        for argv in (["next", "copy"], ["cancel", "copy"]):
+            code, out = run(argv, self.root)
+            self.assertEqual(code, 2, argv)
+            self.assertIn("folder", out["error"])
+        rows = {r["id"]: r for r in run(["list"], self.root)[1]}
+        self.assertEqual(sorted(rows), sorted(["copy", jid]))
+        self.assertIn("folder", rows["copy"]["error"])
+        self.assertEqual(self.job_file(jid).read_bytes(), before)
+
+    def test_run_keys_cannot_be_seeded(self):                                  # 5
+        for extra in (["--seed", "sent=x"], ["--seed", "published_at=x"], ["--seed-json", '{"post": {}}'],
+                      ["--seed", "scriptId=x"]):
+            for cmd in ("new", "validate"):
+                code, out = run([cmd, "mini", "--seed", "topic=t", *extra], self.root)
+                self.assertEqual(code, 2, (cmd, extra))
+                self.assertIn("cannot seed", out["error"])
+        self.assertFalse((self.root / "jobs").exists())
+
+    def test_output_must_be_an_object(self):                                   # 6
+        jid = self.new()
+        before = self.job_file(jid).read_bytes()
+        for bad in ('["script"]', '[{"script": "s"}]'):
+            code, out = run(["record", jid, "script", "--output", bad, "--critic", PASS], self.root)
+            self.assertEqual(code, 2)
+            self.assertIn("must be a JSON object", out["error"])
+        self.assertEqual(self.job_file(jid).read_bytes(), before)
+
+    def test_record_checks_state_and_agent_before_looking_for_checks(self):    # 7
+        jid = self.render_flow()
+        for agent in ("render", "nope"):
+            code, out = self.rec(jid, agent, {"video": "v"})
+            self.assertIn("cannot record", out["error"], agent)
+        run(["cancel", jid], self.root)
+        code, out = self.rec(jid, "script", {"script": "s"})
+        self.assertEqual(code, 2)
+        self.assertIn("is cancelled", out["error"])
+
+    def test_bad_workflow_shows_validate_errors(self):                         # 8
+        for text in ("{}", '{"steps": 5}'):
+            (self.root / "pipeline" / "workflows" / "mini.json").write_text(text)
+            for cmd in ("new", "validate"):
+                code, out = run([cmd, "mini"], self.root)
+                self.assertEqual(code, 1, (cmd, text, out))
+                self.assertIn('"steps" must be', out["errors"][0])
+
+    def test_workflow_name_that_cannot_be_a_job_id(self):                      # 9
+        (self.root / "pipeline" / "workflows" / "my flow.json").write_text(json.dumps({"steps": ["script"]}))
+        for cmd in ("new", "validate"):
+            code, out = run([cmd, "my flow", "--seed", "topic=t"], self.root)
+            self.assertEqual(code, 1, (cmd, out))
+            self.assertIn("workflow name 'my flow'", out["errors"][0])
+        self.assertFalse((self.root / "jobs").exists())
+
+    def test_preset_flags_and_kit_are_validated(self):                         # 10, 11
+        self.render_flow()
+        cases = (({"skill": "s", "pipeline_ready": "false"}, "true or false"),
+                 ({"skill": "s", "pipeline_ready": 0}, "true or false"),
+                 ({"skill": "s", "pipeline_ready": None}, "true or false"),
+                 ({"skill": None}, "no kit"), ({}, "no kit"))
+        for preset, words in cases:
+            (self.root / "pipeline" / "presets.json").write_text(json.dumps(
+                {"select": {"cameras": ["faceless"], **preset}}))
+            code, out = run(["validate", "mini"], self.root)
+            self.assertEqual(code, 1, (preset, out))
+            self.assertIn(words, out["errors"][0])
+        (self.root / "pipeline" / "presets.json").write_text(json.dumps(
+            {"select": {"cameras": ["faceless"], "skill": None, "kit": "k", "pipeline_ready": True}}))
+        self.assertEqual(run(["validate", "mini"], self.root)[0], 0)
 
 
 if __name__ == "__main__":

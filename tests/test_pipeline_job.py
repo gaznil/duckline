@@ -300,11 +300,11 @@ class Timer(unittest.TestCase):
 class Files(unittest.TestCase):
     def test_atomic_save_and_bom_load(self):
         with tempfile.TemporaryDirectory() as d:
-            p = Path(d) / "j" / "job.json"
+            p = Path(d) / "job1" / "job.json"           # the folder is the job id
             J.save(fresh(), p)
             p.write_text("\ufeff" + p.read_text(encoding="utf-8"), encoding="utf-8")
             self.assertEqual(J.load(p)["id"], "job1")
-            self.assertFalse((Path(d) / "j" / "job.json.tmp").exists())
+            self.assertFalse((Path(d) / "job1" / "job.json.tmp").exists())
 
     def test_bad_json_is_a_job_error(self):
         with tempfile.TemporaryDirectory() as d:

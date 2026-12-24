@@ -19,6 +19,7 @@ import contextlib
 import hashlib
 import io
 import json
+import os
 import secrets
 import sys
 import tempfile
@@ -81,12 +82,48 @@ def json_arg(value):
         raise ValueError(f"{path.name} is not valid JSON: {e}") from None
 
 
-RUN_KEYS = ("sent", "published_at", "published", "post", "release", "metrics")   # never copied by --from-job
+RUN_KEYS = J.RUN_KEYS                          # never seeded, never copied by --from-job
+FILE_KEYS = ("path", "file", "dir", "video", "png", "html", "sheet", "contact", "words")   # output keys naming files
 
 
 def output_sha(output):
     """Fingerprint of a maker output: `check` stores it, `record` refuses a different output (E7)."""
     return hashlib.sha256(json.dumps(output, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()[:16]
+
+
+def _stamp(path):
+    """[size, mtime_ns] of a file, {name: stamp} of every file in a folder, None when it is not there."""
+    if os.path.isdir(path):
+        return {f.relative_to(path).as_posix(): _stamp(f) for f in sorted(Path(path).rglob("*"))
+                if f.is_file() and "__pycache__" not in f.parts}
+    if not os.path.isfile(path):
+        return None
+    s = os.stat(path)
+    return [s.st_size, s.st_mtime_ns]
+
+
+def file_stamps(value, key=None, found=None):
+    """Every local file or folder a maker output names: the strings under FILE_KEYS, plus any other string that
+    is an existing file. A named one that is missing stamps as None."""
+    found = {} if found is None else found
+    if isinstance(value, dict):
+        for k, v in value.items():
+            file_stamps(v, k, found)
+    elif isinstance(value, list):
+        for v in value:
+            file_stamps(v, key, found)
+    elif isinstance(value, str):
+        if key in FILE_KEYS:
+            found[value] = _stamp(value) if value.strip() else None
+        elif os.path.isfile(value):
+            found[value] = _stamp(value)
+    return found
+
+
+def check_stamp(job, output):
+    """What `check` adds to its result (after the checks ran, they may write files) and `record` compares: the
+    output, the files it names and how often the job was rejected."""
+    return {"output_sha": output_sha(output), "files": file_stamps(output), "rewinds": job.get("rewinds", 0)}
 
 
 class Ctx:
@@ -108,8 +145,7 @@ class Ctx:
         return J.load(self.job_path(jid))
 
     def checks_path(self, jid, agent, job):
-        n = len(job["history"].get(agent, {}).get("rounds", [])) + 1
-        return self.job_path(jid).parent / f"checks-{agent}-r{n}.json"
+        return self.job_path(jid).parent / f"checks-{agent}-r{J.check_number(job, agent)}.json"
 
     def job_files(self):
         return sorted(Path(self.cfg["jobs_dir"]).glob("*/job.json"))
@@ -128,6 +164,9 @@ def _seed(args, ctx):
         if not sep or not k:
             raise ValueError(f"--seed needs key=value, got '{pair}'")
         seed[k] = v
+    bad = sorted(set(seed) & set(RUN_KEYS))
+    if bad:
+        raise ValueError(f"cannot seed {bad}: they belong to one run (pipeline steps or `set` write them)")
     return seed
 
 
@@ -211,15 +250,25 @@ def _mutate(ctx, jid, fn):
 
 
 def _checks_for(ctx, job, agent, output):
-    """The checks file `check` wrote for this round; refuses a missing file or a changed output (E7)."""
-    if not ctx.registry[agent].get("checks"):
-        return None
+    """The checks file `check` wrote for this round; refuses a missing one, a changed output, a changed or
+    missing file and a check made before a reject (E7)."""
+    J.ensure_can_record(job, ctx.registry, agent)          # a wrong step or state is said first
+    if not ctx.registry[agent].get("checks") or not isinstance(output, dict):
+        return None                                        # J.record refuses a non-object itself
     path = ctx.checks_path(job["id"], agent, job)
     if not path.exists():
         raise ValueError(f"{agent} needs its code checks first: run `check {job['id']} {agent} --output <file>`")
     res = load_json(path)
     if res.get("output_sha") != output_sha(output):
         raise ValueError(f"the output changed after `check` ({path.name}): run check again on this output")
+    if res.get("rewinds", 0) != job.get("rewinds", 0):
+        raise ValueError(f"{path.name} is from before a reject: run check again")
+    files = file_stamps(output)
+    gone = sorted(name for name, stamp in files.items() if stamp is None)
+    if gone:
+        raise ValueError(f"{agent} output names a file that does not exist: {gone}. Make it, then run check again")
+    if res.get("files", {}) != files:
+        raise ValueError(f"a file named in the output changed after `check` ({path.name}): run check again")
     return res
 
 
@@ -248,8 +297,14 @@ def run(args, root, ctx=None):
         wf = ctx.workflow(args.workflow)
         seed = _seed(args, ctx)
         errors = validate(wf, ctx.registry, seed_keys=seed.keys())
-        if "render" in wf["steps"] or "storyboard" in wf["steps"]:
-            errors += check_preset(load_presets(ctx.root, ctx.cfg), seed.get("preset"), seed.get("camera"), wf["steps"])
+        try:                                           # the name becomes part of the job id
+            J.check_id(f"20000101-{wf['name']}-000000")
+        except J.JobError:
+            errors.append(f"workflow name '{wf['name']}' cannot be part of a job id: use letters, digits, "
+                          "'.', '-', '_'")
+        steps = wf.get("steps") if isinstance(wf.get("steps"), list) else []    # validate reported a bad one
+        if "render" in steps or "storyboard" in steps:
+            errors += check_preset(load_presets(ctx.root, ctx.cfg), seed.get("preset"), seed.get("camera"), steps)
         if errors or args.cmd == "validate":
             _out({"ok": not errors, "errors": errors})
             return 1 if errors else 0

@@ -30,6 +30,9 @@ VERDICTS = ("better", "same", "worse", None)
 APPROVERS = ("chat", "dashboard", "cli")
 TERMINAL = ("done", "failed", "cancelled")
 STOPPED = ("failed", "cancelled")       # a done job still takes owner ids (set_data)
+OWNER_IDS = ("scriptId", "postId", "briefId")      # dashboard docs of one job; only `set` writes them
+RUN_KEYS = ("sent", "published_at", "published", "post", "release", "metrics", "log_id", "hook_index",
+            *OWNER_IDS)     # belong to one run: never seeded, never copied by --from-job
 LOCK_STALE_S = 600
 LOCK_WAIT_S = 2.0       # how long to retry a lock that is changing hands (not one that is simply held)
 DEVICE_NAMES = {"CON", "PRN", "AUX", "NUL", *(f"{p}{n}" for p in ("COM", "LPT") for n in range(1, 10))}
@@ -85,6 +88,10 @@ def load(path):
     except json.JSONDecodeError as e:
         raise JobError(f"{path} is not valid JSON: {e}") from None
     check_id(job.get("id") if isinstance(job, dict) else None)
+    folder = Path(path).parent.name
+    if Path(path).name == "job.json" and folder != job["id"]:
+        raise JobError(f"{path}: the folder '{folder}' does not match the stored id '{job['id']}' (a copied or "
+                       "renamed job folder). Rename the folder to the id, or remove the copy")
     return job
 
 
@@ -199,6 +206,13 @@ def current_agent(job):
     return job["steps"][job["step"]] if job["step"] < len(job["steps"]) else None
 
 
+def check_number(job, agent):
+    """The number of the next checks file of an agent. Rejected rounds count, so a number with a recorded
+    round is never used again."""
+    h = job["history"].get(agent, {})
+    return len(h.get("rounds", [])) + len(h.get("rejected", [])) + 1
+
+
 def _inputs(card, data):
     keys = required(card) + [k for k in optional(card) if k in data]
     return {k: data[k] for k in keys}
@@ -287,6 +301,12 @@ def _check_record_allowed(job, registry, agent, now):
                        f"{' for ' + act['for'] if act.get('for') else ''} on '{act.get('agent')}'")
 
 
+def ensure_can_record(job, registry, agent, now=None):
+    """Raise unless a round of this agent may be recorded now (job state first, then the step)."""
+    _refuse(job, STOPPED)
+    _check_record_allowed(job, registry, agent, now)
+
+
 def _checked(job, card, agent, checks):
     """The code checks in a strict shape; the default only for an agent that has no checks."""
     if checks is None:
@@ -315,9 +335,10 @@ def _critic_lines(critic):
 
 
 def record(job, registry, agent, output, checks=None, critic=None, tokens=None, now=None):
-    _refuse(job, STOPPED)
-    _check_record_allowed(job, registry, agent, now)
+    ensure_can_record(job, registry, agent, now)
     card = registry[agent]
+    if not isinstance(output, dict):
+        raise JobError(f"{agent} output must be a JSON object, got {type(output).__name__}")
     missing = [k for k in card.get("writes", []) if k not in output]
     if missing:
         raise JobError(f"{agent} output is missing {missing}")
@@ -427,15 +448,16 @@ def reject(job, registry, agent, notes, to=None):
     job["history"].setdefault(target, {"rounds": []})["feedback"] = notes
     job["step"] = idx
     job["status"] = "running"
+    job["rewinds"] = job.get("rewinds", 0) + 1       # voids every check made before this reject
 
 
 def set_data(job, registry, updates):
-    """Owner/dashboard keys (scriptId, postId, briefId...) set from outside a round (E13). Keys written by a
-    finished step, keys of the current step, the seed and the send ledger are refused."""
+    """Owner/dashboard keys (scriptId, postId, briefId...) set from outside a round (E13). Keys any step of
+    the job writes or edits (done or still to come), run keys and the seed are refused."""
     _refuse(job, STOPPED)
-    owned = {"sent", "published_at", "published"}
-    for name in job["steps"][:job["step"] + 1]:
-        owned |= set(registry[name].get("writes", []))
+    owned = set(RUN_KEYS) - set(OWNER_IDS)
+    for name in job["steps"]:
+        owned |= set(registry[name].get("writes", [])) | set(registry[name].get("edits", []))
     bad = sorted(k for k in updates if k in owned or k in job.get("seed", []))
     if bad:
         raise JobError(f"cannot set {bad}: they belong to pipeline steps or the seed")

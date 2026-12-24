@@ -40,12 +40,17 @@ def check_preset(presets, name, camera, steps):
     if errs:
         return errs
     p = presets[name]
-    if p.get("pipeline_ready") is False:
+    ready = p.get("pipeline_ready", True)
+    if not isinstance(ready, bool):
+        errs.append(f"preset '{name}': pipeline_ready must be true or false, got {ready!r}")
+    elif not ready:
         errs.append(f"preset '{name}' is not pipeline-ready (pipeline_ready: false): port its kit to the kit "
                     f"contract (pipeline/README.md) and set pipeline_ready true, or use another preset")
     if "record" in steps and "facecam" not in p.get("cameras", []):
         errs.append(f"this workflow films you (record step) but preset '{name}' has no facecam mode: use "
                     f"faceless-reel, or a preset with \"facecam\" in cameras")
+    if not isinstance(p.get("kit") or p.get("skill"), str):
+        errs.append(f"preset '{name}' has no kit: give it \"kit\" (a folder) or \"skill\" (its kit is inside)")
     return errs
 
 
