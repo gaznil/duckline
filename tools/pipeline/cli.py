@@ -2,8 +2,8 @@
 prints {"error": "..."} on one line and exits 2. When it is not clear which edit style is meant, the command
 changes nothing, prints {"ask": "style", "reason", "choices"} on one line and exits 3: ask the owner.
 A change that was saved is never reported as failed: when the next step is refused, the result still prints,
-with "next": {"status": "error", "error": "..."}. JSON arguments (--output, --critic, --edits, --seed-json) take inline JSON
-or a file path. This CLI only tracks job state; Claude does the work.
+with "next": {"status": "error", "error": "..."}. JSON arguments (--output, --critic, --edits, --seed-json)
+take inline JSON or a file path. This CLI only tracks job state; Claude does the work.
 
 doctor                                  what is installed / missing
 validate <workflow> [--seed k=v]...     is the chain complete with these seeds?
@@ -168,16 +168,26 @@ class Ctx:
         return [J.load(p) for p in self.job_files()]
 
 
-def _carried(data, named, steps):
-    """What --from-job copies. The style counts as named only if it was picked for that job and the new job is
-    not for another account. The chosen hook stays unless the new workflow writes the hooks again."""
+def _carried(data, named, steps, registry):
+    """What --from-job copies: (keys that count as named for the new job, keys that are only copied).
+    The style counts as named only if the owner asked for it (--seed or `style`) and the new job is not for
+    another account: a style that was picked for the old job is picked again. A job without video only copies it,
+    so its steps can still read it. The chosen hook stays unless the new workflow writes the hooks again."""
     keep = {k: v for k, v in data.items() if k not in RUN_KEYS}
+    copied = {}
     other = "account" in named and named["account"] != data.get("account")
-    if other or "style_why" not in data:
-        keep.pop("preset", None)
-    if "hook_index" in data and "script" not in steps and "hooks" not in steps:
+    if "preset" in keep and (other or data.get("style_why") != "asked"):
+        style = keep.pop("preset")
+        if not other and not _makes_video(steps):
+            copied["preset"] = style
+    writes = [registry.get(a, {}).get("writes", []) for a in steps if isinstance(a, str)]
+    if "hook_index" in data and not any("hooks" in w for w in writes):
         keep["hook_index"] = data["hook_index"]
-    return keep
+    return keep, copied
+
+
+def _makes_video(steps):
+    return "render" in steps or "storyboard" in steps
 
 
 def _seed(args, ctx, steps):
@@ -193,9 +203,11 @@ def _seed(args, ctx, steps):
     bad = sorted((set(defaults) | set(named)) & set(RUN_KEYS))
     if bad:
         raise ValueError(f"cannot seed {bad}: they belong to one run (pipeline steps or `set` write them)")
+    copied = {}
     if args.from_job:
-        named = {**_carried(ctx.open(args.from_job)["data"], named, steps), **named}
-    return {**defaults, **named}, named
+        keep, copied = _carried(ctx.open(args.from_job)["data"], named, steps, ctx.registry)
+        named = {**keep, **named}
+    return {**defaults, **copied, **named}, named
 
 
 def _new_id(ctx, name):
@@ -334,7 +346,7 @@ def run(args, root, ctx=None):
             errors.append(f"workflow name '{wf['name']}' cannot be part of a job id: use letters, digits, "
                           "'.', '-', '_'")
         why = "asked" if named.get("preset") is not None else None
-        if "render" in steps or "storyboard" in steps:
+        if _makes_video(steps):
             presets = load_presets(ctx.root, ctx.cfg)
             try:
                 style = pick_style(presets, ctx.cfg, named, steps)
@@ -407,7 +419,8 @@ def run(args, root, ctx=None):
                 raise Ask(style)
             errors = check_preset(presets, args.preset, camera, job["steps"])
             if errors:
-                raise ValueError(f"{'; '.join(errors)}. Ready styles: {fitting(presets, camera, job['steps'])}")
+                raise ValueError(f"{'; '.join(errors)}. Ready styles: "
+                                 f"{', '.join(fitting(presets, camera, job['steps']))}")
             J.switch_preset(job, ctx.registry, args.preset, camera=args.camera)
             return {"preset": args.preset, "status": job["status"]}
         return _mutate(ctx, args.job, do)

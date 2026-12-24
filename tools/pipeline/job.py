@@ -474,8 +474,9 @@ def switch_preset(job, registry, name, camera=None):
     if (name, camera) == (old, old_camera):
         raise JobError(f"job {job['id']} already uses style '{name}' ({camera}): nothing changed")
     if job["step"] >= job["steps"].index("storyboard"):
-        reject(job, registry, "storyboard",
-               f"edit style switched from {old} to {name}: plan new stills in the new style", to="storyboard")
+        notes = (f"camera switched from {old_camera} to {camera}: plan new stills for the new camera"
+                 if name == old else f"edit style switched from {old} to {name}: plan new stills in the new style")
+        reject(job, registry, "storyboard", notes, to="storyboard")
     job["data"].update(preset=name, style_why="asked")
     if camera:
         job["data"]["camera"] = camera

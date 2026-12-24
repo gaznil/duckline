@@ -409,7 +409,7 @@ class ReviewOne(unittest.TestCase):
         code, made = run(["new", "mini", "--from-job", jid], self.root)
         self.assertEqual(code, 0, made)
         data = json.loads(self.job_file(made["id"]).read_text(encoding="utf-8"))["data"]
-        self.assertEqual(sorted(data), ["angle", "camera", "preset", "topic"])
+        self.assertEqual(sorted(data), ["angle", "camera", "hook_index", "preset", "topic"])    # no step writes hooks
         self.assertEqual(run(["set", made["id"], "scriptId=new"], self.root)[0], 0)
 
     def test_copied_job_folder_is_refused_and_listed_as_broken(self):          # 4
@@ -610,18 +610,62 @@ class StyleCliTest(unittest.TestCase):
         src = self.new("--seed", "account=ig-example", workflow="text")        # holds only the default
         self.ask(["new", "video", "--from-job", src], "ig-example")
 
+    def presets(self, *names):
+        (self.root / "pipeline" / "presets.json").write_text(json.dumps({n: STYLES[n] for n in names}))
+
+    def test_from_job_picks_again_when_the_account_style_changed(self):
+        self.config(account_styles={"ig-example": "calm"})
+        src = self.new("--seed", "account=ig-example")
+        self.assertEqual(self.pair(src), ("calm", "account"))
+        self.config(account_styles={"ig-example": "bold"})
+        self.assertEqual(self.pair(self.new("--from-job", src)), ("bold", "account"))
+
+    def test_from_job_picks_again_after_only_one(self):
+        self.presets("calm", "face")
+        src = self.new("--seed", "account=ig-example")
+        self.assertEqual(self.pair(src), ("calm", "only_one"))
+        self.presets("calm", "face", "bold")
+        self.ask(["new", "video", "--from-job", src], "ig-example")
+
+    def test_from_job_picks_again_after_a_default(self):
+        src = self.new()
+        self.assertEqual(self.pair(src), ("calm", "default"))
+        self.config(defaults={"preset": "bold"})
+        self.assertEqual(self.pair(self.new("--from-job", src)), ("bold", "default"))
+        self.ask(["new", "video", "--from-job", src, "--seed", "account=ig-example"], "ig-example")
+
+    def test_from_job_keeps_a_switched_style(self):
+        self.config(account_styles={"ig-example": "calm"})
+        src = self.new("--seed", "account=ig-example")
+        self.assertEqual(run(["style", src, "bold"], self.root)[0], 0)
+        self.assertEqual(self.pair(self.new("--from-job", src)), ("bold", "asked"))
+
+    def test_a_job_without_video_does_not_turn_a_picked_style_into_an_asked_one(self):
+        self.config(account_styles={"ig-example": "calm"})
+        src = self.new("--seed", "account=ig-example")
+        text = self.new("--from-job", src, workflow="text")
+        self.assertEqual(self.pair(text), ("calm", None))              # still there for the steps to read
+        self.config(account_styles={"ig-example": "bold"})
+        self.assertEqual(self.pair(self.new("--from-job", text)), ("bold", "account"))
+
     def test_from_job_keeps_the_hook_only_if_it_is_not_written_again(self):
         src = self.new("--seed", "preset=bold")
         job = json.loads(self.job_file(src).read_text(encoding="utf-8"))
         job["data"].update(script="s", hooks=["a", "b"], hook_index=1)
         self.job_file(src).write_text(json.dumps(job), encoding="utf-8")
-        agents = dict(STYLE_AGENTS, hooks={"reads": ["script"], "writes": ["hooks"], "model": "code"})
+        agents = dict(STYLE_AGENTS, hooks={"reads": ["script"], "writes": ["hooks"], "model": "code"},
+                      script=dict(STYLE_AGENTS["script"], writes=["script", "hooks"]),
+                      draft={"reads": ["topic"], "writes": ["hooks"], "model": "code"})
         (self.root / "pipeline" / "agents.json").write_text(json.dumps(agents))
         self.workflow("again", ["voice"])
         self.workflow("rehook", ["hooks"])
         self.assertEqual(self.data(self.new("--from-job", src, workflow="again"))["hook_index"], 1)
-        for wf in ("text", "rehook", "video"):
+        self.workflow("redraft", ["draft"])                    # decided by what a step writes, not its name
+        for wf in ("text", "rehook", "redraft", "video"):
             self.assertNotIn("hook_index", self.data(self.new("--from-job", src, workflow=wf)), wf)
+        agents["script"] = STYLE_AGENTS["script"]              # a "script" step that writes no hooks
+        (self.root / "pipeline" / "agents.json").write_text(json.dumps(agents))
+        self.assertEqual(self.data(self.new("--from-job", src, workflow="text"))["hook_index"], 1)
         for argv in (["set", src, "hook_index=0"], ["new", "again", "--from-job", src, "--seed", "hook_index=0"]):
             self.assertEqual(run(argv, self.root)[0], 2, argv)
 
@@ -636,7 +680,7 @@ class StyleCliTest(unittest.TestCase):
             self.ask(["style", jid, name], words)
             self.unchanged(["style", jid, name], 3, words)
         self.unchanged(["style", jid, "face"], 2, "no faceless mode")
-        self.unchanged(["style", jid, "face"], 2, "['bold', 'calm']")
+        self.unchanged(["style", jid, "face"], 2, "Ready styles: bold, calm")
         self.unchanged(["style", jid, "calm"], 2, "already")
         self.unchanged(["style", jid, "bold", "--camera", "selfie"], 2, "invalid choice")
         self.unchanged(["style", self.new(workflow="text"), "nope"], 2, "makes no video")

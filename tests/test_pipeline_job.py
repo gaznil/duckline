@@ -736,6 +736,8 @@ class SwitchStyle(unittest.TestCase):
         j = self.job(upto="render")
         J.switch_preset(j, STYLE_REG, "calm", camera="facecam")
         self.assertEqual((j["data"]["camera"], J.current_agent(j)), ("facecam", "storyboard"))
+        self.assertEqual(J.next_action(j, STYLE_REG)["feedback"],
+                         "camera switched from faceless to facecam: plan new stills for the new camera")
 
     def test_the_same_style_and_camera_is_refused(self):
         for camera in (None, "faceless"):
