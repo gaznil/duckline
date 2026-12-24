@@ -54,8 +54,12 @@ status files out of the public repo).
   scripts pass.
 
 ## Facts (Phase 0, checked 24 Dec 2026)
-- **0.1 Instagram local file:** the Composio tool `INSTAGRAM_POST_IG_USER_MEDIA` takes `video_file` (a staged local
-  file) as well as `video_url`, by its schema. NOT proven by a real container yet: that test needs the owner's yes.
+- **0.1 Instagram staged file: WORKS** (24 Dec, one hidden container, never published). `INSTAGRAM_POST_IG_USER_MEDIA`
+  with `video_file` `{name, mimetype, s3key}` reached `FINISHED` within a few minutes; read the status with
+  `INSTAGRAM_GET_POST_STATUS` (`creation_id`; `INSTAGRAM_GET_IG_MEDIA` refuses unpublished containers).
+  NOT proven yet: getting a file from the PC to an `s3key`. The test clip was made and staged inside the Composio
+  sandbox (`upload_local_file`). The documented PC route is `POST /api/v3.1/files/upload/request` with a Composio
+  project API key, then `PUT` the file. Open question: does the connected session accept an `s3key` made that way?
 - **0.2 Word clock:** Scribe takes `model_id`, `timestamps_granularity: "word"`, `language_code` (null = auto-detect).
   The reply has `text` + `words`, no segments. `scribe_v2` and the newer `scribe_v3` both cost $0.20 per audio hour
   (v3: 27% fewer errors by their own page). The plan keeps `scribe_v2`; v3 is a one-line config change after a test.
@@ -75,7 +79,7 @@ status files out of the public repo).
 **0.5 Publish routes**
 | Target | Free official route | Config value |
 |---|---|---|
-| `instagram.reel` | `INSTAGRAM_POST_IG_USER_MEDIA` + `..._PUBLISH` | `composio` once 0.1 is proven, else `manual` |
+| `instagram.reel` | `INSTAGRAM_POST_IG_USER_MEDIA` + `..._PUBLISH` | `manual` until the PC upload in 0.1 is proven, then `composio` |
 | `instagram.story` | same tools, `media_type: STORIES` | `manual` until tested |
 | `threads.video` | `THREADS_CREATE_POST` (no account connected) | `manual` |
 | `linkedin.video` | `LINKEDIN_CREATE_VIDEO_POST` | `manual` until tested |
