@@ -106,6 +106,17 @@ class Video(unittest.TestCase):
             self.assertEqual((Path(d) / "video" / ".style").read_text(encoding="utf-8"), "calm")
             self.assertEqual(sorted(p.name for p in Path(d).iterdir()), ["bin", "kit", "video"])
 
+    def test_a_crash_between_the_renames_gives_the_work_back(self):
+        with tempfile.TemporaryDirectory() as d:
+            kit, cfg = fake_kit(d), fake_ffmpeg(d)
+            V.prepare(d, kit, "voice.m4a", cfg, run=no_run, style="calm")
+            video = Path(d) / "video"
+            (video / "scenes.js").write_text("edited", encoding="utf-8")
+            video.rename(Path(d) / "video.old")                  # died before video.new was renamed in
+            V.prepare(d, kit, "voice.m4a", cfg, run=no_run, style="calm")
+            self.assertEqual((video / "scenes.js").read_text(encoding="utf-8"), "edited")
+            self.assertEqual(sorted(p.name for p in Path(d).iterdir()), ["bin", "kit", "video"])
+
     def test_missing_ffmpeg_is_a_machine_error_and_touches_nothing(self):
         with tempfile.TemporaryDirectory() as d:
             with self.assertRaises(env.ToolMissing):

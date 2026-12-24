@@ -8,12 +8,15 @@ import importlib.util
 import json
 import re
 import subprocess
+from html import unescape
 from pathlib import Path
 
 from tools.pipeline import env
 
-CTA = re.compile(r"\b(comment|follow (?:me|us|for)|save this|subscribe|link in (?:bio|description)|dm me|"
-                 r"share this|tag (?:a|your|someone))\b", re.I)
+# "comment" asks only as an instruction: "I read every comment" is not one
+COMMENT_ASK = r"comment(?=[\s:]+(?:[\"'“‘]|(?:below|down|the word|your)\b|(?-i:[A-Z0-9]{2,20})\b))"
+CTA = re.compile(r"\b(" + COMMENT_ASK + r"|follow (?:me|us|for)|save this|subscribe|link in (?:bio|description)|"
+                 r"dm me|share this|tag (?:a|your|someone))\b", re.I)
 WORD = re.compile(r"[\w'’-]+", re.U)
 ASK_TYPES = ("comment-keyword", "save", "follow", "loop")
 KEYWORD = re.compile(r"^[A-Z0-9]{2,20}$")
@@ -51,7 +54,7 @@ def parse_probe(items):
 def parse_scenes(js_text):
     """scenes.js = `window.SCENES = <JSON>;` (JSON on purpose, so code can measure it, E8)."""
     body = js_text.strip()
-    body = re.sub(r"^(/\*.*?\*/\s*)*", "", body, flags=re.S)
+    body = re.sub(r"^(?:(?:/\*.*?\*/|//[^\n]*\n)\s*)*", "", body, flags=re.S)
     m = re.match(r"window\.SCENES\s*=\s*(\{.*\})\s*;?\s*$", body, re.S)
     if not m:
         raise ValueError("scenes.js must be `window.SCENES = {...JSON...};`")
@@ -87,6 +90,10 @@ def parse_ffprobe(obj):
     def kbps(s):
         return round(int(s["bit_rate"]) / 1000) if s and s.get("bit_rate") else None
 
+    container = kbps(fmt)                   # webm / mkv store no per-stream rate
+    if container is None and fmt.get("size") and float(fmt.get("duration") or 0) > 0:
+        container = round(int(fmt["size"]) * 8 / float(fmt["duration"]) / 1000)
+
     fps = None
     if v and v.get("avg_frame_rate", "0/0") != "0/0":
         n, d = v["avg_frame_rate"].split("/")
@@ -94,7 +101,7 @@ def parse_ffprobe(obj):
     tags = {**(fmt.get("tags") or {}), **((v or {}).get("tags") or {})}
     return {"width": v and v.get("width"), "height": v and v.get("height"), "fps": fps,
             "duration": float(fmt["duration"]) if fmt.get("duration") else None,
-            "video_kbps": kbps(v), "audio_kbps": kbps(a) or (kbps(fmt) if not v else None),
+            "video_kbps": v and (kbps(v) or container), "audio_kbps": a and (kbps(a) or container),
             "creation_time": tags.get("creation_time"), "has_video": v is not None, "has_audio": a is not None}
 
 
@@ -171,7 +178,7 @@ def check_script(out, cfg, corpus, hook_score, human_verdict, lex, light=False):
     if goal == "lead":
         if not kw or not KEYWORD.match(kw):
             f.append("lead post needs a keyword: one word, capitals")
-        elif ask.get("type") != "comment-keyword" or kw.lower() not in script.lower():
+        elif ask.get("type") != "comment-keyword" or not re.search(rf"\b{kw}\b", script, re.I):
             f.append(f"keyword {kw} must be the ask and be said in the video")
         if cfg.get("dm_route") and not (out.get("dm_message") or "").strip():
             f.append("lead post with a DM tool needs dm_message (it is shown at the script gate)")
@@ -207,23 +214,25 @@ def check_beats(out, cfg, hook_window=3.0, onscreen_max_words=6):
 
 def check_media(facts, kind, cfg):
     """Original phone files only: recompressed chat-app copies lose bitrate, size and the creation time."""
-    f = []
+    f, rate = [], None                      # rate None = not known: that one rule is skipped
     if kind == "camera":
         short = min(facts.get("width") or 0, facts.get("height") or 0)
         if short < 1080:
             f.append(f"video is {facts.get('width')}x{facts.get('height')}: send the original file (1080p or more)")
-        if (facts.get("video_kbps") or 0) < cfg["min_video_kbps"]:
-            f.append(f"video bitrate {facts.get('video_kbps')} kbps is a recompressed copy: send the original file")
+        rate = facts.get("video_kbps")
+        if rate is not None and rate < cfg["min_video_kbps"]:
+            f.append(f"video bitrate {rate} kbps is a recompressed copy: send the original file")
         if not facts.get("creation_time"):
             f.append("no creation time in the file: looks like a forwarded copy, send the original")
     elif kind == "voice":
+        rate = facts.get("audio_kbps")
         if not facts.get("has_audio"):
             f.append("no audio stream")
-        elif (facts.get("audio_kbps") or 0) < cfg["min_audio_kbps"]:
-            f.append(f"audio {facts.get('audio_kbps')} kbps is a voice-note copy: export the original file")
+        elif rate is not None and rate < cfg["min_audio_kbps"]:
+            f.append(f"audio {rate} kbps is a voice-note copy: export the original file")
     else:
         f.append(f"media kind must be camera or voice, got {kind!r}")
-    return result(f, **facts)
+    return result(f, **facts, bitrate=rate)
 
 
 def check_align(res, gaps, peak_db, cfg):
@@ -254,7 +263,7 @@ def check_storyboard(rects_by_t, changes, duration, safe, cfg, hook_window=3.0, 
         f.append(f"nothing changes in the first {hook_window:.0f} s")
     if gaps and max(gaps) > cfg["max_frame_gap_s"]:
         f.append(f"the frame holds {max(gaps)} s without a change (max {cfg['max_frame_gap_s']})")
-    return result(f, probes=len(rects_by_t or {}), boxes_measured=rects_by_t is not None,
+    return result(f, probes=len(rects_by_t or {}), boxes_measured=bool(rects_by_t),
                   max_gap=max(gaps) if gaps else None)
 
 
@@ -277,7 +286,9 @@ def check_render(facts, loud, ssims, freezes, blacks, cfg, fps):
     if low:
         f.append(f"frames differ from the approved stills at {sorted(low)} s (SSIM under {cfg['min_ssim']})")
     for s, e in freezes:
-        if e is None or e - s >= cfg["max_freeze_s"]:
+        e = facts.get("duration") if e is None else e          # no end = frozen to the last frame
+        # 0.1 s of grace: a hold planned at exactly the limit passed the storyboard
+        if e is None or e - s > cfg["max_freeze_s"] + 0.1:
             f.append(f"frozen picture from {s} s")
     for s, e in blacks:
         f.append(f"black frames from {s} s")
@@ -341,17 +352,23 @@ def have(tool, cfg=None):
 
 def ffprobe(path, cfg=None):
     out = subprocess.run([env.tool("ffprobe", cfg), "-v", "error", "-print_format", "json", "-show_format",
-                          "-show_streams", str(path)], capture_output=True, text=True, encoding="utf-8", check=True)
+                          "-show_streams", str(path)], capture_output=True, text=True, encoding="utf-8",
+                         errors="replace")
+    _check_exit("ffprobe", out)
     return parse_ffprobe(json.loads(out.stdout))
+
+
+def _check_exit(tool, done):
+    if done.returncode != 0:
+        last = (done.stderr.strip().splitlines() or ["no output"])[-1]
+        raise OSError(f"{tool} failed (exit {done.returncode}): {last}")
 
 
 def _ffmpeg_stderr(args, cfg=None):
     """A failed run is an error: its empty output would read as "no freeze, no black, no silence"."""
     done = subprocess.run([env.tool("ffmpeg", cfg), "-hide_banner", "-nostats"] + args,
                           capture_output=True, text=True, encoding="utf-8", errors="replace")
-    if done.returncode != 0:
-        last = (done.stderr.strip().splitlines() or ["no output"])[-1]
-        raise OSError(f"ffmpeg failed (exit {done.returncode}): {last}")
+    _check_exit("ffmpeg", done)
     return done.stderr
 
 
@@ -385,7 +402,7 @@ def chrome_rects(chrome, html, t):
     m = re.search(r'<pre id="probe">(.*?)</pre>', dom or "", re.S)
     if not m:
         raise ValueError(f"no probe output from {html} at t={t}: does the page support ?probe=1?")
-    return parse_probe(json.loads(m.group(1).replace("&quot;", '"').replace("&amp;", "&")))
+    return parse_probe(json.loads(unescape(m.group(1))))
 
 
 def skill_module(root, rel):
@@ -411,10 +428,10 @@ def corpus(cfg, jobs, exclude_id, now, days=30):
     return texts
 
 
-def probe_on(root, cfg, job):
-    """The job preset's `probe` (missing = true): false = boxes not measured, pace only (E2, F6)."""
+def job_preset(root, cfg, job):
+    """The job's preset entry ({} when unknown). Its `probe` (missing = true): false = pace only (E2, F6)."""
     from tools.pipeline.presets import load_presets
-    return load_presets(root, cfg).get(job["data"].get("preset"), {}).get("probe", True)
+    return load_presets(root, cfg).get(job["data"].get("preset"), {})
 
 
 def storyboard_inputs(sb_dir, data, cfg):
@@ -430,6 +447,18 @@ def storyboard_inputs(sb_dir, data, cfg):
     if duration is None:
         raise ValueError("no voice length: the job needs media or a words.json with word end times")
     return scenes, duration
+
+
+def approved_stills(job):
+    """The stills the render is compared with. Without them nothing is compared, so that is an error in the job's
+    data (ValueError), never a passed or failed render."""
+    stills = (job["data"].get("storyboard") or {}).get("stills")
+    if not stills:
+        raise ValueError("no approved stills to compare the render with: run the storyboard step again")
+    for s in stills:
+        if not s.get("png") or not Path(s["png"]).is_file():
+            raise ValueError(f"approved still {s.get('png') or 'without a png'} is missing: run the storyboard step again")
+    return stills
 
 
 def run(name, output, job, cfg, root, jobs=(), now=None):
@@ -448,23 +477,24 @@ def run(name, output, job, cfg, root, jobs=(), now=None):
         media = output["media"]
         return check_media(ffprobe(media["path"], cfg), media.get("kind"), cfg)
     if name in ("storyboard", "cover"):
-        probe = probe_on(root, cfg, job)
+        probe = job_preset(root, cfg, job).get("probe", True)
         chrome = env.chrome(cfg) if probe else None
         spec = Path(cfg["specs_file"]).read_text(encoding="utf-8-sig")
         if name == "storyboard":
             sb = output["storyboard"]
             scenes, duration = storyboard_inputs(sb["dir"], job["data"], cfg)
             html = Path(sb["dir"]) / "index.html"
-            rects = {str(s["t"]): chrome_rects(chrome, html, s["t"]) for s in sb["stills"]} if probe else None
-            return check_storyboard(rects, scene_changes(scenes), duration, parse_box(spec, "SAFE BOX"), cfg,
-                                    scenes_duration=scenes["duration"])
+            stills = sb.get("stills") or []
+            rects = {str(s["t"]): chrome_rects(chrome, html, s["t"]) for s in stills} if probe else None
+            res = check_storyboard(rects, scene_changes(scenes), duration, parse_box(spec, "SAFE BOX"), cfg,
+                                   scenes_duration=scenes["duration"])
+            return res if stills else result(res["failures"] + ["no stills to check"], **res["facts"])
         cover = output["cover"]
         return check_cover(chrome_rects(chrome, cover["html"], 0) if probe else None, parse_box(spec, "3:4"), cfg)
     if name == "render":
-        from tools.pipeline.presets import load_presets
         video = output["video"]
-        fps = load_presets(root, cfg).get(job["data"].get("preset"), {}).get("fps", 30)
-        stills = (job["data"].get("storyboard") or {}).get("stills", [])
+        fps = job_preset(root, cfg, job).get("fps", 30)
+        stills = approved_stills(job)
         facts = ffprobe(video, cfg)
         loud = loudness(video, cfg) if facts["has_audio"] else None
         ssims = {s["t"]: ssim_at(video, s["t"], s["png"], cfg) for s in stills}

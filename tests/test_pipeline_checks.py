@@ -100,6 +100,91 @@ class ScriptChecks(unittest.TestCase):
         self.assertNotIn("the ask line is not in the script", res["failures"])
 
 
+class ReviewFixes(unittest.TestCase):
+    def job(self, **data):
+        return {"id": "j", "workflow": "faceless-reel", "data": {"preset": "select", **data}}
+
+    def test_storyboard_without_stills_fails_unmeasured(self):
+        for stills in ([], None, "missing"):
+            sb = {"dir": "video"} if stills == "missing" else {"dir": "video", "stills": stills}
+            for probe in (True, False):
+                with mock.patch.object(K, "job_preset", return_value={"probe": probe}), \
+                        mock.patch.object(K.env, "chrome", return_value="chrome"), \
+                        mock.patch.object(K, "storyboard_inputs", return_value=({"duration": 3}, 3)):
+                    res = K.run("storyboard", {"storyboard": sb}, self.job(), CFG, ROOT)
+                self.assertIn("no stills to check", res["failures"])
+                self.assertFalse(res["ok"])
+                self.assertFalse(res["facts"]["boxes_measured"])
+
+    def test_render_without_approved_stills_is_an_error(self):
+        for data in ({}, {"storyboard": None}, {"storyboard": {}}, {"storyboard": {"stills": []}},
+                     {"storyboard": {"stills": None}}):
+            with self.assertRaisesRegex(ValueError, "storyboard step"):
+                K.run("render", {"video": "r.mp4"}, self.job(**data), CFG, ROOT)
+        for still in ({"t": 1.0, "png": "gone-still.png"}, {"t": 1.0}):
+            with self.assertRaisesRegex(ValueError, "gone-still.png" if "png" in still else "storyboard step"):
+                K.run("render", {"video": "r.mp4"}, self.job(storyboard={"stills": [still]}), CFG, ROOT)
+
+    def test_a_hold_at_the_limit_does_not_fail_the_render(self):
+        facts = {"width": 1080, "height": 1920, "fps": 30.0, "duration": 20.0}
+        loud = {"I": -14.0, "TP": -1.5}
+        def fails(freezes):
+            return K.check_render(facts, loud, {}, freezes, [], CFG, 30)["failures"]
+        self.assertEqual(fails([(3.0, 7.0), (16.0, None)]), [])
+        self.assertEqual(fails([(3.0, 7.3)]), ["frozen picture from 3.0 s"])
+        self.assertEqual(fails([(15.7, None)]), ["frozen picture from 15.7 s"])
+
+    def test_chrome_probe_text_is_fully_unescaped(self):
+        item = {"id": "a<b>&'c", "kind": "text", "x": 0, "y": 0, "w": 1, "h": 1, "font_px": 1}
+        dom = '<pre id="probe">' + json.dumps([item]).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;") + "</pre>"
+        with mock.patch.object(K.subprocess, "run", return_value=mock.Mock(stdout=dom)):
+            self.assertEqual(K.chrome_rects("chrome", "index.html", 0), [item])
+
+    def test_a_failed_ffprobe_run_carries_its_last_line(self):
+        done = mock.Mock(returncode=1, stdout="", stderr="banner\nx.mp4: Invalid data found\n")
+        with mock.patch.object(K.env, "tool", return_value="ffprobe"), \
+                mock.patch.object(K.subprocess, "run", return_value=done):
+            with self.assertRaisesRegex(OSError, "Invalid data found"):
+                K.ffprobe("x.mp4")
+
+    def test_bitrate_falls_back_to_the_container_then_skips_the_rule(self):
+        video = {"codec_type": "video", "width": 1080, "height": 1920, "avg_frame_rate": "30/1"}
+        def facts(**fmt):
+            return K.parse_ffprobe({"streams": [video, {"codec_type": "audio"}],
+                                    "format": {"tags": {"creation_time": "2026-12-20T09:00:00Z"}, **fmt}})
+        self.assertEqual(facts(bit_rate="16000000")["video_kbps"], 16000)
+        sized = facts(size="20000000", duration="10")
+        self.assertEqual((sized["video_kbps"], sized["audio_kbps"]), (16000, 16000))
+        self.assertIn("recompressed", K.check_media(facts(size="1000000", duration="10"), "camera", CFG)["failures"][0])
+        for kind in ("camera", "voice"):
+            res = K.check_media(facts(), kind, CFG)
+            self.assertEqual(res["failures"], [], kind)
+            self.assertIsNone(res["facts"]["bitrate"])
+        self.assertEqual(K.check_media(sized, "camera", CFG)["facts"]["bitrate"], 16000)
+
+    def test_scenes_may_start_with_line_comments(self):
+        js = '// made by hand\r\n/* block */\n// second\nwindow.SCENES = {"duration": 2, "note": "// kept"};\n'
+        self.assertEqual(K.parse_scenes(js), {"duration": 2, "note": "// kept"})
+
+    def test_only_an_instruction_to_comment_is_an_ask(self):
+        def asks(text):
+            out = script(script=text, ask={"type": "comment-keyword", "line": text})
+            return [f for f in run_script(out)["failures"] if "asks in the script" in f]
+        self.assertEqual(asks("I read every comment. Comment PDF and I'll send it."), [])
+        self.assertEqual(asks("The comment section was wild. Comment PDF and I'll send it."), [])
+        for second in ('Comment "pdf" now.', "Comment 'pdf' now.", "Comment below.", "Comment down there.",
+                       "Comment the word pdf.", "comment your pick.", "Comment: PDF."):
+            self.assertEqual(len(asks("Comment PDF and I'll send it. " + second)), 1, second)
+
+    def test_keyword_must_be_a_whole_word(self):
+        out = script(keyword="AI", script="I said it saves a day. Comment below and I send the list.",
+                     ask={"type": "comment-keyword", "line": "Comment below and I send the list."})
+        self.assertIn("keyword AI must be the ask and be said in the video", run_script(out)["failures"])
+        ok = script(keyword="AI", script="This ai tool saves a day. Comment AI and I send the list.",
+                    ask={"type": "comment-keyword", "line": "Comment AI and I send the list."})
+        self.assertEqual(run_script(ok)["failures"], [])
+
+
 class OtherChecks(unittest.TestCase):
     def test_parse_boxes_from_specs(self):
         self.assertEqual(K.parse_box(SPEC, "SAFE BOX"), {"x0": 65, "x1": 1015, "y0": 269, "y1": 1248})

@@ -51,6 +51,9 @@ def prepare(job_dir, kit_dir, media_path, cfg, run=subprocess.run, style=""):
     work) while the style is the same; another style replaces it. `video/.style` holds the style it was copied for."""
     ffmpeg = env.tool("ffmpeg", cfg)                     # missing tool: stop before any folder changes
     video = Path(job_dir) / "video"
+    old = video.with_name("video.old")
+    if not video.exists() and old.exists():              # a crash between the two renames: give the work back
+        old.rename(video)
     mark = video / ".style"
     held = mark.read_text(encoding="utf-8-sig") if mark.exists() else None
     if not video.exists() or (style and held != style):
