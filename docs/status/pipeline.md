@@ -20,6 +20,11 @@ G1-G4 are in `private/pipeline/2026-12-21-review-r3.md` (earlier rounds: D1-D17 
 subagent-driven. Test reels come after the build. Work happens in the worktree `.worktrees/agent-pipeline` (branch
 `agent-pipeline`); progress ledger there: `.superpowers/sdd/2026-12-20-agent-pipeline/progress.md` + `git log`. Topic research for the test account is in the private repo (`research/2026-12-24-*`).
 
+**Progress (24 Dec):** Phase 1 built and reviewed on branch `agent-pipeline` (not merged, not pushed): leak test + scrub,
+CI file, config with strict validation, tool finder + doctor, safer `yt_upload` (no past dates, no duplicates, whole
+batch checked first). Open in Phase 1: Task 1.1 Step 4. Next: Phase 2 (Tasks 2.1-2.4). Settings to make before the
+merge and before the next dashboard publish: `private/pipeline/facts.md`.
+
 **Still needs the owner's yes when reached:** Task 0.1 (one unpublished IG container) and Task 1.1 Step 4 (move owner
 status files out of the public repo).
 
