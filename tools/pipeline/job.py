@@ -1,0 +1,329 @@
+"""One pipeline job = one JSON dict. Code (not the model) decides retry / pass / keep-best / wait / sleep / rewind.
+
+Round decision (per agent with checks and/or a critic):
+  passed  = checks ok AND (no critic OR every critic line PASS and vs_top != "worse")
+  critic  = skipped (None) when the checks failed; that round costs only the maker call (E1)
+  score   = 0 when checks fail, else 10 * passed lines / lines (10 when there is no critic)
+  best    = the new round replaces the best-so-far when its score is higher, or equal and the critic did not
+            call it "worse" than the best-so-far (ties go to the newer round)
+  not passed + rounds left + budget left -> "retry"; else -> "kept_best" (job waits for the owner).
+  budget left = calls + one more round + the first-pass calls of every later step <= max_calls (E6); an owner
+  reject raises max_calls by the cost of the steps it re-runs."""
+import json
+import os
+import time
+from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+from tools.pipeline.workflow import calls_per_round, maker_calls, optional, required
+
+VERDICTS = ("better", "same", "worse", None)
+APPROVERS = ("chat", "dashboard", "cli")
+LOCK_STALE_S = 600
+
+
+class JobError(ValueError):
+    pass
+
+
+def _iso(dt):
+    return dt.isoformat(timespec="seconds")
+
+
+def _now(now):
+    return now or datetime.now(timezone.utc)
+
+
+def parse_dt(value):
+    """ISO string -> aware datetime; a naive time is read as UTC."""
+    dt = datetime.fromisoformat(value)
+    return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+
+
+def new_job(workflow, seed, job_id, max_calls=8, now=None):
+    return {"id": job_id, "workflow": workflow["name"], "steps": list(workflow["steps"]), "seed": sorted(seed),
+            "status": "running", "step": 0, "created": _iso(_now(now)), "data": dict(seed), "history": {},
+            "calls": 0, "max_calls": max_calls}
+
+
+# ---------- files ----------
+def load(path):
+    try:
+        return json.loads(Path(path).read_text(encoding="utf-8-sig"))
+    except FileNotFoundError:
+        raise JobError(f"no job file at {path}") from None
+    except json.JSONDecodeError as e:
+        raise JobError(f"{path} is not valid JSON: {e}") from None
+
+
+def save(job, path):
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(job, ensure_ascii=False, indent=2), encoding="utf-8")
+    replace(tmp, path)
+
+
+def replace(src, dst, tries=10, wait_s=0.05):
+    """os.replace that retries while Windows (antivirus, an open editor) briefly holds the file (E11)."""
+    for i in range(tries):
+        try:
+            return os.replace(src, dst)
+        except PermissionError:
+            if i == tries - 1:
+                raise
+            time.sleep(wait_s)
+
+
+@contextmanager
+def locked(path):
+    """A .lock file next to job.json while a command changes it. A lock older than 10 min is stale and removed."""
+    lock = Path(path).with_suffix(".lock")
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    if lock.exists() and time.time() - lock.stat().st_mtime > LOCK_STALE_S:
+        lock.unlink()
+    try:
+        fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+    except FileExistsError:
+        age = int(time.time() - lock.stat().st_mtime)
+        raise JobError(f"job is busy: {lock} is held by another command (for {age} s). It is freed when that "
+                       f"command ends, or taken over as stale after {LOCK_STALE_S - age} more s") from None
+    try:
+        os.write(fd, str(os.getpid()).encode())
+        os.close(fd)
+        yield
+    finally:
+        lock.unlink(missing_ok=True)
+
+
+# ---------- reading state ----------
+def current_agent(job):
+    return job["steps"][job["step"]] if job["step"] < len(job["steps"]) else None
+
+
+def _inputs(card, data):
+    keys = required(card) + [k for k in optional(card) if k in data]
+    return {k: data[k] for k in keys}
+
+
+def _feedback(h):
+    rounds = h.get("rounds", [])
+    if not rounds:
+        return h.get("feedback")
+    last = rounds[-1]
+    notes = list((last.get("checks") or {}).get("failures", []))
+    for ln in (last.get("critic") or {}).get("lines", []):
+        if not ln.get("pass"):
+            notes.append(f"{ln.get('line')}: {ln.get('reason')}")
+    return "; ".join(notes) or h.get("feedback")
+
+
+def next_action(job, registry, now=None):
+    if job["status"] in ("done", "failed", "cancelled"):
+        return {"status": job["status"], **({"reason": job["reason"]} if job.get("reason") else {})}
+    agent = current_agent(job)
+    if agent is None:
+        return {"status": "done"}
+    card = registry[agent]
+    h = job["history"].get(agent, {})
+    if h.get("awaiting_approval"):
+        return {"status": "waiting", "agent": agent, "for": "approval", "reason": h.get("waiting_reason", "gate")}
+    if card.get("wait_hours"):
+        key = card["wait_from"]
+        if job["data"].get(key) is None:
+            return {"status": "waiting", "agent": agent, "for": "data", "key": key}
+        until = parse_dt(job["data"][key]) + timedelta(hours=card["wait_hours"])
+        if _now(now) < until:
+            return {"status": "sleeping", "agent": agent, "until": _iso(until)}
+    rounds = h.get("rounds", [])
+    action = {"status": "run", "agent": agent, "round": len(rounds) + 1, "inputs": _inputs(card, job["data"]),
+              "card": f"pipeline/agents/{agent}.md", "model": card.get("model"),
+              "critic_model": card.get("critic_model"), "checks": card.get("checks"), "feedback": _feedback(h),
+              "previous": rounds[h["best"]]["output"] if rounds and "best" in h else None}
+    if card.get("model") == "human":
+        action.update(status="waiting", **{"for": "human"})
+    return action
+
+
+# ---------- changing state ----------
+def _advance(job):
+    job["step"] += 1
+    job["status"] = "done" if job["step"] >= len(job["steps"]) else "running"
+    return job["status"]
+
+
+def _drop_writes(job, registry, agent):
+    for key in registry[agent].get("writes", []):
+        if key not in job.get("seed", []):
+            job["data"].pop(key, None)
+
+
+def _wait(job, h, reason):
+    h["awaiting_approval"] = True
+    h["waiting_reason"] = reason
+    job["status"] = "waiting"
+
+
+def _check_record_allowed(job, registry, agent, now):
+    act = next_action(job, registry, now)
+    ok = act.get("agent") == agent and (act["status"] == "run" or (act["status"] == "waiting" and act["for"] == "human"))
+    if not ok:
+        raise JobError(f"cannot record '{agent}' now: next action is {act['status']}"
+                       f"{' for ' + act['for'] if act.get('for') else ''} on '{act.get('agent')}'")
+
+
+def record(job, registry, agent, output, checks=None, critic=None, tokens=None, now=None):
+    _check_record_allowed(job, registry, agent, now)
+    card = registry[agent]
+    missing = [k for k in card.get("writes", []) if k not in output]
+    if missing:
+        raise JobError(f"{agent} output is missing {missing}")
+    if card.get("checks") and checks is None:
+        raise JobError(f"{agent} needs its code checks first: run `check {job['id']} {agent} --output <file>`")
+    checks = dict(checks or {"ok": True, "failures": []})
+    checks["failures"] = list(checks.get("failures", []))
+    if card.get("critic_model") and critic is None and checks["ok"]:
+        raise JobError(f"{agent} passed its checks and needs a critic verdict (--critic)")
+    lines = (critic or {}).get("lines", [])
+    if critic is not None:
+        if not lines:
+            raise JobError("critic verdict needs at least one line")
+        for k in ("vs_previous", "vs_top"):
+            if critic.get(k) not in VERDICTS:
+                raise JobError(f"critic {k} must be one of {VERDICTS[:3]} or null")
+    passed_lines = sum(1 for ln in lines if ln.get("pass"))
+    score = 0.0 if not checks["ok"] else (round(10 * passed_lines / len(lines), 1) if lines else 10.0)
+    passed = checks["ok"] and (critic is None or (passed_lines == len(lines) and critic.get("vs_top") != "worse"))
+
+    h = job["history"].setdefault(agent, {"rounds": []})
+    h["rounds"].append({"output": output, "checks": checks, "critic": critic, "score": score, "passed": passed,
+                        "tokens": tokens, "at": _iso(_now(now))})
+    skipped = card.get("critic_model") and critic is None
+    job["calls"] = job.get("calls", 0) + (maker_calls(card) if skipped else calls_per_round(card))
+    i = len(h["rounds"]) - 1
+    if "best" not in h:
+        h["best"] = i
+    else:
+        best = h["rounds"][h["best"]]
+        worse = (critic or {}).get("vs_previous") == "worse"
+        if score > best["score"] or (score == best["score"] and not worse):
+            h["best"] = i
+
+    if passed:
+        h["result"], out = "pass", output
+    else:
+        budget = job.get("calls", 0) + calls_per_round(card) + later_calls(job, registry) <= job.get("max_calls", 8)
+        if len(h["rounds"]) < card.get("max_rounds", 1) and budget:
+            return "retry"
+        h["result"], out = "kept_best", h["rounds"][h["best"]]["output"]
+        if not budget and len(h["rounds"]) < card.get("max_rounds", 1):
+            h["budget_hit"] = True
+    job["data"].update({k: out[k] for k in card.get("writes", [])})
+    if h["result"] == "kept_best":
+        _wait(job, h, "kept_best")
+        return "kept_best"
+    if card.get("gate") or out.get("needs_yes"):
+        _wait(job, h, "gate" if card.get("gate") else "needs_yes")
+        return "wait"
+    return "done" if _advance(job) == "done" else "pass"
+
+
+def later_calls(job, registry):
+    """First-pass calls still needed by the steps after the current one (they must stay affordable)."""
+    return sum(calls_per_round(registry[a]) for a in job["steps"][job["step"] + 1:])
+
+
+def editable(card):
+    """Keys an approval may change: the card's writes, its extra `edits` (release -> post) and hook_index."""
+    return set(card.get("writes", [])) | set(card.get("edits", [])) | {"hook_index"}
+
+
+def approve(job, registry, agent, by, yes_text, edits=None, now=None):
+    h = job["history"].get(agent, {})
+    if current_agent(job) != agent or not h.get("awaiting_approval"):
+        raise JobError(f"'{agent}' is not waiting for approval")
+    if by not in APPROVERS:
+        raise JobError(f"--by must be one of {APPROVERS}")
+    if not (yes_text or "").strip():
+        raise JobError("--yes-text must hold the owner's exact words")
+    if edits:
+        bad = sorted(set(edits) - editable(registry[agent]))
+        if bad:
+            raise JobError(f"{agent} approval cannot change {bad}; allowed: {sorted(editable(registry[agent]))}")
+        job["data"].update(edits)
+    h.update(awaiting_approval=False, approved=True, approved_by=by, approved_at=_iso(_now(now)),
+             yes_text=yes_text.strip())
+    h.pop("waiting_reason", None)
+    return _advance(job)
+
+
+def reject(job, registry, agent, notes, to=None):
+    """Plain reject: the current agent runs again with the notes. With to=<agent>: rewind to that earlier agent;
+    it and every later agent lose their rounds (kept under 'rejected') and their writes."""
+    cur = current_agent(job)
+    target = to or agent
+    if job["status"] == "done":
+        raise JobError("the job is done; start a new one with `new <workflow> --from-job <id>`")
+    if to is None and agent != cur:
+        raise JobError(f"job is on '{cur}', not '{agent}': use --to {agent} to go back to it")
+    if target not in job["steps"] or (cur is not None and job["steps"].index(target) > job["step"]):
+        raise JobError(f"cannot rewind to '{target}': it is not at or before the current step")
+    idx = job["steps"].index(target)
+    posted = [s for s in job["data"].get("sent", []) if s["status"] in ("posted", "sending")]
+    if posted and "send" in job["steps"] and idx <= job["steps"].index("send"):
+        raise JobError(f"cannot go back to '{target}': already sent to {[s['target'] for s in posted]}. "
+                       "Start a new job with --from-job instead")
+    end = job["step"] if cur is not None else len(job["steps"]) - 1
+    job["max_calls"] = job.get("max_calls", 8) + sum(calls_per_round(registry[a]) for a in job["steps"][idx:end + 1])
+    for name in job["steps"][idx:]:
+        h = job["history"].get(name)
+        if not h:
+            continue
+        last = h["rounds"][h["best"]] if h.get("rounds") and "best" in h else None
+        kept = {"rejected": h.get("rejected", []) + h.get("rounds", []),
+                "rejects": h.get("rejects", 0) + (1 if name == target else 0),
+                "overruled": h.get("overruled", 0) + (1 if name == target and last and last["passed"]
+                                                      and last.get("critic") is not None else 0)}
+        job["history"][name] = {"rounds": [], **kept}
+        _drop_writes(job, registry, name)
+    job["history"].setdefault(target, {"rounds": []})["feedback"] = notes
+    job["step"] = idx
+    job["status"] = "running"
+
+
+def set_data(job, registry, updates):
+    """Owner/dashboard keys (scriptId, postId, briefId...) set from outside a round (E13). Keys written by a
+    finished step, keys of the current step, the seed and the send ledger are refused."""
+    owned = {"sent", "published_at", "published"}
+    for name in job["steps"][:job["step"] + 1]:
+        owned |= set(registry[name].get("writes", []))
+    bad = sorted(k for k in updates if k in owned or k in job.get("seed", []))
+    if bad:
+        raise JobError(f"cannot set {bad}: they belong to pipeline steps or the seed")
+    job["data"].update(updates)
+
+
+def fail(job, reason):
+    job["status"], job["reason"] = "failed", reason
+
+
+def cancel(job, reason="cancelled by the owner"):
+    job["status"], job["reason"] = "cancelled", reason
+
+
+def where_line(job, registry, now=None):
+    act = next_action(job, registry, now)
+    n = len(job["steps"])
+    pos = f"step {min(job['step'] + 1, n)}/{n}"
+    if act["status"] == "run":
+        what = f"running {act['agent']} (round {act['round']})"
+    elif act["status"] == "waiting":
+        what = {"approval": f"waiting for your yes on {act['agent']}",
+                "human": f"waiting for you: {act['agent']}",
+                "data": f"{act['agent']} waits for '{act.get('key')}'"}[act["for"]]
+    elif act["status"] == "sleeping":
+        what = f"{act['agent']} sleeps until {act['until']}"
+    else:
+        what = act["status"]
+    return f"{job['id']} ({job['workflow']}): {pos}, {what}"
