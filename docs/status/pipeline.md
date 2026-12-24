@@ -16,11 +16,12 @@ G1-G4 are in `private/pipeline/2026-12-21-review-r3.md` (earlier rounds: D1-D17 
 - Source: a reference reel showing a 7-agent workflow. Transcript and frames were made with
   `python -m tools.sos.deepdive` (needs real ffmpeg on PATH; see Gotchas).
 
-**24 Dec 2026:** order changed: the first 3 test reels run the roles + 3 gates by hand in chat, then only the parts that proved needed get built. Topic research is in the private repo (`research/2026-12-24-*`).
+**24 Dec 2026 (owner's decision, replaces the "3 reels by hand first" order):** build the whole plan now, Phase 0 to 8,
+subagent-driven. Test reels come after the build. Work happens in the worktree `.worktrees/agent-pipeline` (branch
+`agent-pipeline`); progress ledger there: `.superpowers/sdd/2026-12-20-agent-pipeline/progress.md` + `git log`. Topic research for the test account is in the private repo (`research/2026-12-24-*`).
 
-**Next (after those reels):** build from Phase 0 (new chat, subagent-driven). Task 0.1 creates an unpublished IG container
-and needs the owner's yes first. Task 1.1 Step 4 moves owner status files out of the public repo and also needs
-his yes.
+**Still needs the owner's yes when reached:** Task 0.1 (one unpublished IG container) and Task 1.1 Step 4 (move owner
+status files out of the public repo).
 
 ## Decisions (owner, 20 Dec 2026)
 - Lives in this PUBLIC repo as a full pipeline that others can install, and also works mix-and-match (any subset of
@@ -47,8 +48,33 @@ his yes.
 - `ig-human/detect.py` scores texts under about 40 words as "too short to judge" (REVIEW). Real 60-110 word
   scripts pass.
 
-## Facts (Phase 0)
-(empty until Phase 0 runs)
+## Facts (Phase 0, checked 24 Dec 2026)
+- **0.1 Instagram local file:** the Composio tool `INSTAGRAM_POST_IG_USER_MEDIA` takes `video_file` (a staged local
+  file) as well as `video_url`, by its schema. NOT proven by a real container yet: that test needs the owner's yes.
+- **0.2 Word clock:** Scribe takes `model_id`, `timestamps_granularity: "word"`, `language_code` (null = auto-detect).
+  The reply has `text` + `words`, no segments. `scribe_v2` and the newer `scribe_v3` both cost $0.20 per audio hour
+  (v3: 27% fewer errors by their own page). The plan keeps `scribe_v2`; v3 is a one-line config change after a test.
+  Forced alignment: price not found on the API or price page, so it is not used; `align.py` does the job.
+- **0.3 DM automation:** created after publish (needs the post id): yes. The tool also has a `NEXT_POST` target, but
+  the post id is safer, so the plan's "after publish" stays.
+- **0.4 HyperFrames:** 0.10.68, Apache-2.0, Node 24. Doctor is green with the real FFmpeg 9.1 folder on PATH (with the
+  shell shims it fails). Kit render + stills test (steps 2-3) runs after Task 5.2.
+- **0.6 AI label:** Instagram `is_ai_generated` works on containers. YouTube `status.containsSyntheticMedia` is
+  writable on `videos.insert` and `videos.update` (not returned by `videos.list`), so Task 1.5 keeps that line.
+- **0.6 Subagent fences:** `disallowedTools` accepts `mcp__*`; subagent `hooks:` with PreToolUse + exit code 2 block a
+  call; `CLAUDE_PROJECT_DIR` is set for hooks; hook commands run in Git Bash on Windows (PowerShell if it is missing).
+  Two limits: `hooks` are ignored for subagents shipped inside a plugin, and in a worktree `CLAUDE_PROJECT_DIR` stays
+  the folder the session started in.
+- **0.6 step 4** (`dup-check` in the cloud run): open, needs Task 4.2 merged first.
+
+**0.5 Publish routes**
+| Target | Free official route | Config value |
+|---|---|---|
+| `instagram.reel` | `INSTAGRAM_POST_IG_USER_MEDIA` + `..._PUBLISH` | `composio` once 0.1 is proven, else `manual` |
+| `instagram.story` | same tools, `media_type: STORIES` | `manual` until tested |
+| `threads.video` | `THREADS_CREATE_POST` (no account connected) | `manual` |
+| `linkedin.video` | `LINKEDIN_CREATE_VIDEO_POST` | `manual` until tested |
+| `x.video` | tool exists, but no free API tier | `manual` |
 
 ## Gotchas
 - `tools.sos.deepdive` fails with WinError 2 when `ffmpeg`/`ffprobe` on PATH are shell shims that Python cannot run.
