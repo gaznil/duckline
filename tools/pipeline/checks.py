@@ -104,7 +104,7 @@ def parse_ffprobe(obj):
     tags = {**(fmt.get("tags") or {}), **((v or {}).get("tags") or {})}
     return {"width": v and v.get("width"), "height": v and v.get("height"), "fps": fps,
             "duration": float(fmt["duration"]) if fmt.get("duration") else None,
-            "video_kbps": v and (kbps(v) or container), 
+            "video_kbps": v and (kbps(v) or container),
             # a video's container rate includes the picture: never the audio's rate
             "audio_kbps": a and (kbps(a) or (None if moving else container)),
             "creation_time": tags.get("creation_time"), "has_video": v is not None, "has_audio": a is not None}

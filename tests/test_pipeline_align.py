@@ -73,6 +73,15 @@ class ReviewFixes(unittest.TestCase):
             self.assertEqual(times(got), want, script)
             positive_and_in_order(self, got)
 
+    def test_a_tiny_gap_shares_the_neighbour(self):                        # 20 ms would flash
+        got = align_words("a um b", stt(("a", 0, 1), ("b", 1.02, 2)), 0.5)
+        self.assertEqual(times(got), [(0.0, 0.51), (0.51, 1.02), (1.02, 2.0)])
+        positive_and_in_order(self, got)
+
+    def test_a_gap_of_the_minimum_is_used(self):
+        got = align_words("a um b", stt(("a", 0, 1), ("b", 1.06, 2)), 0.5)
+        self.assertEqual(times(got), [(0.0, 1.0), (1.0, 1.06), (1.06, 2.0)])
+
     def test_zero_length_stt_word_gets_time(self):
         got = align_words("a b c", stt(("a", 0, 1), ("b", 1, 1), ("c", 2, 3)), 0.5)
         positive_and_in_order(self, got)

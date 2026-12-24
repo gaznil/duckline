@@ -137,6 +137,16 @@ class ReviewFixes(unittest.TestCase):
         self.assertIs(fresh_of(plan, None, "new.mp4"), plan[0])
         self.assertIsNone(fresh_of(plan, None))
 
+    def test_same_file_for_two_different_jobs_is_an_error(self):           # else the second video never goes out
+        plan = []
+        slot = datetime(2026, 12, 21, 18, 0, tzinfo=TZ)
+        add_fresh(plan, {"file": "new.mp4", "title": "New", "job": "j1"}, slot, TZ)
+        before = [dict(p) for p in plan]
+        with self.assertRaisesRegex(ValueError, "j1.*j2|j2.*j1"):
+            add_fresh(plan, {"file": "new.mp4", "title": "New", "job": "j2"}, slot + timedelta(days=1), TZ)
+        self.assertEqual(add_fresh(plan, {"file": "new.mp4", "title": "New"}, slot, TZ), [])   # no job: already added
+        self.assertEqual(plan, before)
+
     def test_bad_publish_time_names_the_file(self):
         for bad in ({}, {"publishAt": None}, {"publishAt": ""}, {"publishAt": "tomorrow"}, {"publishAt": 5}):
             with self.assertRaisesRegex(ValueError, r"clip\.mp4.*2026-01-31T12:30:00Z"):

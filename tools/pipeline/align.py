@@ -7,6 +7,8 @@ import difflib
 
 from tools.pipeline.text import norm, words
 
+MIN_WORD_MS = 60        # an unmatched word given less than this would only flash on screen
+
 
 def tokens(text):
     return [norm(w) for w in words(text)]
@@ -36,9 +38,9 @@ def _monotonic_ms(spoken):
 
 
 def _fill(spans, first, last):
-    """Give every None span (unmatched, or matched to a zero-length STT word) at least 1 ms, in place. A run is
-    spread over the gap between its timed neighbours; with no gap it takes in a neighbouring word (the one
-    before, else the one after) and they share that word's time evenly."""
+    """Give every None span (unmatched, or matched to a zero-length STT word) a time, in place. A run is spread
+    over the gap between its timed neighbours; while the gap gives each word under MIN_WORD_MS it takes in a
+    neighbouring word (the one before, else the one after) and they share that time evenly."""
     i, n = 0, len(spans)
     while i < n:
         if spans[i] is not None:
@@ -49,7 +51,7 @@ def _fill(spans, first, last):
             right += 1
         lo = spans[left - 1][1] if left else first
         hi = spans[right][0] if right < n else last
-        while hi - lo < right - left:
+        while hi - lo < (right - left) * MIN_WORD_MS:
             if left:
                 left -= 1
                 lo = spans[left][0]
@@ -59,6 +61,8 @@ def _fill(spans, first, last):
                 right += 1
                 if right == n:
                     hi = max(hi, last)
+            elif hi - lo >= right - left:                   # a very short clip: nothing more to share
+                break
             else:
                 raise ValueError("speech-to-text gave no usable times: the words have no duration")
         count = right - left

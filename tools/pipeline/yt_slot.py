@@ -85,8 +85,13 @@ def fresh_of(plan, job_id, file=None):
 
 def add_fresh(plan, item, slot_dt, tz):
     """Insert the fresh item first, displacing a repost at the same time. Returns the moves.
-    Idempotent per job and per file (F7): a fresh item already in the plan for either changes nothing."""
-    if fresh_of(plan, item.get("job"), item.get("file")):
+    Idempotent per job and per file (F7): a fresh item already in the plan for either changes nothing, except
+    that one file named by two different jobs is an error (the second video would silently never go out)."""
+    old = fresh_of(plan, item.get("job"), item.get("file"))
+    if old:
+        if old.get("job") and item.get("job") and old["job"] != item["job"]:
+            raise ValueError(f"'{item['file']}' is already in the plan for job '{old['job']}', so job "
+                             f"'{item['job']}' was not added: give the second video its own file name")
         return []
     moved = displace(plan, slot_dt, tz)
     plan.insert(0, {**item, "publishAt": zulu(slot_dt), "fresh": True})
