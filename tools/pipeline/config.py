@@ -1,7 +1,9 @@
 """Pipeline config: env PIPELINE_CONFIG, then <root>/pipeline.config.json, then DEFAULTS.
-A fresh clone runs with no config file. Unknown keys and bad enum values are errors (see pipeline/CONFIG.md)."""
+A fresh clone runs with no config file. Unknown keys and bad values are ConfigError, naming the key and the fix (see pipeline/CONFIG.md)."""
 import json
+import math
 import os
+import re
 from datetime import timedelta, timezone
 from pathlib import Path
 
@@ -66,10 +68,12 @@ def parse_tz(name):
     """'UTC', a fixed offset like '+05:30', or an IANA name (needs the tz database: on Windows `pip install tzdata`)."""
     if name in ("UTC", "Z"):
         return timezone.utc
-    if name[:1] in "+-" and ":" in name:
-        h, m = name[1:].split(":")
-        sign = 1 if name[0] == "+" else -1
-        return timezone(sign * timedelta(hours=int(h), minutes=int(m)))
+    if name[:1] in ("+", "-"):
+        m = re.fullmatch(r"[+-](\d\d):(\d\d)", name, re.ASCII)
+        hours, minutes = (int(m[1]), int(m[2])) if m else (99, 99)
+        if hours > 14 or minutes > 59:
+            raise ConfigError(f"timezone '{name}' is not a valid offset: write it like +05:30 (-14:59 to +14:59)")
+        return timezone((1 if name[0] == "+" else -1) * timedelta(hours=hours, minutes=minutes))
     try:
         from zoneinfo import ZoneInfo
         return ZoneInfo(name)
@@ -78,55 +82,90 @@ def parse_tz(name):
                           f"run `pip install tzdata` or use an offset like +05:30") from None
 
 
+def _text(v):
+    return isinstance(v, str) and bool(v.strip())
+
+
+def _number(v):
+    # bool is an int in Python; NaN and Infinity are accepted by the JSON reader
+    return isinstance(v, int) and not isinstance(v, bool) or isinstance(v, float) and math.isfinite(v)
+
+
+# (test, "what the value must be"): every key except stt, caption_mode and publish_route, which list their choices
+_TEXT = (_text, "non-empty text")
+_OPTIONAL = (lambda v: v is None or _text(v), "non-empty text or null")
+_POSITIVE = (lambda v: _number(v) and v > 0, "a number above 0")
+_NOT_NEGATIVE = (lambda v: _number(v) and v >= 0, "a number, 0 or more")
+_RATIO = (lambda v: _number(v) and 0 <= v <= 1, "a number from 0 to 1")
+_NUMBER = (_number, "a number")
+
+CHECKS = {
+    "jobs_dir": _TEXT, "results_log": _TEXT, "specs_file": _TEXT, "language": _TEXT, "scribe_model": _TEXT,
+    "whisper_model": _TEXT,
+    "presets_file": _OPTIONAL, "speech_language": _OPTIONAL, "inbox_dir": _OPTIONAL, "voice_file": _OPTIONAL,
+    "cover_notes": _OPTIONAL, "originality_corpus": _OPTIONAL, "dm_route": _OPTIONAL, "chrome_bin": _OPTIONAL,
+    "ffmpeg_dir": _OPTIONAL,
+    "max_video_seconds": _POSITIVE, "max_words": _POSITIVE, "min_video_kbps": _POSITIVE,
+    "min_audio_kbps": _POSITIVE, "max_frame_gap_s": _POSITIVE, "silence_min_s": _POSITIVE,
+    "max_freeze_s": _POSITIVE, "cover_min_text_px_grid": _POSITIVE, "grid_tile_px": _POSITIVE,
+    "lufs_tolerance": _POSITIVE, "hookscore_min": _NOT_NEGATIVE,
+    "originality_max_ratio": _RATIO, "align_min_match": _RATIO, "min_ssim": _RATIO,
+    "lufs_target": _NUMBER, "true_peak_max": _NUMBER,
+    "max_subagent_calls": (lambda v: type(v) is int and v >= 1, "a whole number, 1 or more"),
+    "public_lessons": (lambda v: isinstance(v, bool), "true or false"),
+    "timezone": (_text, 'text like "UTC", "+05:30" or an IANA name'),
+    "targets": (lambda v: isinstance(v, list) and bool(v) and all(map(_text, v)),
+                'a non-empty list like ["instagram.reel"]'),
+    "youtube_plan": (lambda v: v is None or isinstance(v, str) and v.upper().endswith("PLAN.JSON"),
+                     "null or a file whose name ends in PLAN.json (the maker guard protects files with that ending)"),
+    "daily_workflow": (lambda v: _text(v) or isinstance(v, dict) and bool(v) and all(map(_text, v.values())),
+                       'a workflow name or {"<account>": "<workflow>", "*": ...}'),
+    "youtube_slot": (lambda v: isinstance(v, dict), 'an object like {"cutoff": "16:00", "time": "18:00"}'),
+    "defaults": (lambda v: isinstance(v, dict), 'an object like {"preset": "select"}'),
+}
+
+
 def _route_errors(route):
     if isinstance(route, str):
         return [] if route in ROUTES else [f"publish_route '{route}' must be one of {ROUTES}"]
-    if not isinstance(route, dict):
+    if not isinstance(route, dict) or not route:
         return ["publish_route must be a string or an object like {\"instagram.reel\": \"composio\", \"*\": \"manual\"}"]
     return [f"publish_route['{key}'] = '{val}' must be one of {ROUTES}" for key, val in route.items()
             if val not in ROUTES]
 
 
-def _hm_ok(text):
-    try:
-        h, m = str(text).split(":")
-        return 0 <= int(h) < 24 and 0 <= int(m) < 60 and len(m) == 2
-    except ValueError:
-        return False
+def _is_youtube(target):
+    return "".join(str(target).split()).lower().startswith("youtube")
 
 
 def validate(cfg):
+    if not isinstance(cfg, dict):
+        return ["the config must be a JSON object like {\"timezone\": \"UTC\"}"]
     errs = [f"unknown config key '{k}' (see pipeline/CONFIG.md)" for k in cfg if k not in DEFAULTS]
     if cfg.get("stt") not in STT:
         errs.append(f"stt '{cfg.get('stt')}' must be one of {STT}")
     if cfg.get("caption_mode") not in CAPTION_MODES:
         errs.append(f"caption_mode '{cfg.get('caption_mode')}' must be one of {CAPTION_MODES}")
     errs += _route_errors(cfg.get("publish_route"))
-    for k, v in DEFAULTS.items():
-        if isinstance(v, (int, float)) and not isinstance(v, bool) and not isinstance(cfg.get(k), (int, float)):
-            errs.append(f"{k} must be a number")
-    if not isinstance(cfg.get("public_lessons"), bool):
-        errs.append("public_lessons must be true or false")
-    if not isinstance(cfg.get("targets"), (list, dict)) or not cfg.get("targets"):
-        errs.append("targets must be a non-empty list like [\"instagram.reel\"]")
-    elif any(str(t).startswith("youtube") for t in cfg["targets"]):
-        errs.append("YouTube is not a pipeline target: the Posting Hub owns it. Set youtube_plan instead")
-    plan = cfg.get("youtube_plan")
-    if plan is not None and not (isinstance(plan, str) and plan.upper().endswith("PLAN.JSON")):
-        errs.append(f"youtube_plan {plan!r} must be a file whose name ends in PLAN.json (the maker guard protects "
-                    f"files with that ending)")
-    if not isinstance(cfg.get("daily_workflow"), (str, dict)):
-        errs.append("daily_workflow must be a workflow name or {\"<account>\": \"<workflow>\", \"*\": ...}")
-    slot = cfg.get("youtube_slot") or {}
-    for k in ("cutoff", "time"):
-        if not _hm_ok(slot.get(k)):
-            errs.append(f"youtube_slot.{k} must be HH:MM (24 h), got {slot.get(k)!r}")
-    if all(isinstance(cfg.get(k), (int, float)) for k in ("max_freeze_s", "max_frame_gap_s")) \
-            and cfg["max_freeze_s"] < cfg["max_frame_gap_s"]:
+    bad = {k for k, (ok, _) in CHECKS.items() if not ok(cfg.get(k))}
+    errs += [f"{k} must be {want}, got {cfg.get(k)!r}" for k, (_, want) in CHECKS.items() if k in bad]
+
+    used = []
+    for key in ("targets", "publish_route"):
+        if isinstance(cfg.get(key), (list, dict)):
+            used += list(cfg[key])
+    if any(map(_is_youtube, used)):
+        errs.append("YouTube is not a pipeline target or route: the Posting Hub owns it. Set youtube_plan instead")
+    if "youtube_slot" not in bad:
+        slot = cfg["youtube_slot"]
+        errs += [f"unknown config key 'youtube_slot.{k}' (only cutoff and time)" for k in slot
+                 if k not in DEFAULTS["youtube_slot"]]
+        for k in DEFAULTS["youtube_slot"]:
+            if not re.fullmatch(r"([01]?\d|2[0-3]):[0-5]\d", str(slot.get(k)), re.ASCII):
+                errs.append(f"youtube_slot.{k} must be HH:MM (24 h), got {slot.get(k)!r}")
+    if not {"max_freeze_s", "max_frame_gap_s"} & bad and cfg["max_freeze_s"] < cfg["max_frame_gap_s"]:
         errs.append("max_freeze_s must be >= max_frame_gap_s (a planned still shot would fail as a freeze)")
-    if not isinstance(cfg.get("timezone"), str):
-        errs.append("timezone must be text like \"UTC\", \"+05:30\" or an IANA name")
-    else:
+    if "timezone" not in bad:
         try:
             parse_tz(cfg["timezone"])
         except ConfigError as e:
@@ -153,36 +192,54 @@ def route_for(cfg, target):
 
 def load_config(root, path=None):
     root = Path(root)
-    path = Path(path or os.environ.get("PIPELINE_CONFIG") or root / "pipeline.config.json")
-    cfg = json.loads(json.dumps(DEFAULTS))
-    if path.exists():
-        try:
-            user = json.loads(path.read_text(encoding="utf-8-sig"))
-        except json.JSONDecodeError as e:
-            raise ConfigError(f"{path.name} is not valid JSON: {e}") from None
-        for key in OBJECT_KEYS:
-            if isinstance(user.get(key), dict):
-                user[key] = {**cfg[key], **user[key]}
-        cfg.update(user)
-    errs = validate(cfg)
-    if errs:
-        raise ConfigError("; ".join(errs))
-    return _resolve(cfg, root)
+    named = path or os.environ.get("PIPELINE_CONFIG")      # a file the owner named has to exist
+    path = Path(named or root / "pipeline.config.json")
+    try:
+        user = json.loads(path.read_text(encoding="utf-8-sig"))
+    except FileNotFoundError:
+        if named:
+            raise ConfigError(f"config file {path} not found: fix the path, or unset PIPELINE_CONFIG") from None
+        user = {}                                          # fresh clone: no config file needed
+    except (OSError, UnicodeDecodeError) as e:
+        raise ConfigError(f"cannot read {path.name} ({e.__class__.__name__}): save it as UTF-8 text") from None
+    except ValueError as e:
+        raise ConfigError(f"{path.name} is not valid JSON: {e}") from None
+    if not isinstance(user, dict):
+        raise ConfigError(f"{path.name} must hold a JSON object like {{\"timezone\": \"UTC\"}}")
+    return _finish(user, root)
 
 
 def default_config(root, **override):
     """Pure DEFAULTS (no owner file read) with a few overrides, paths resolved: the demo uses it (F2)."""
+    return _finish(override, Path(root))
+
+
+def _finish(user, root):
+    """DEFAULTS + user values (OBJECT_KEYS merged key by key), validated, paths resolved."""
     cfg = json.loads(json.dumps(DEFAULTS))
-    cfg.update(override)
-    return _resolve(cfg, Path(root))
-
-
-def _resolve(cfg, root):
+    for key, value in user.items():
+        merge = key in OBJECT_KEYS and isinstance(value, dict)
+        cfg[key] = {**cfg[key], **value} if merge else value
+    errs = validate(cfg)
+    if errs:
+        raise ConfigError("; ".join(errs))
     for key in PATH_KEYS:
         if cfg[key]:
-            text = os.path.expandvars(cfg[key])          # "$SOS_MEDIA_DIR/jobs" keeps media out of git (E19)
-            if "$" in text:
-                raise ConfigError(f"{key} = {cfg[key]!r}: environment variable not set")
-            p = Path(text).expanduser()
-            cfg[key] = str(p if p.is_absolute() else root / p)
+            cfg[key] = _resolve(key, cfg[key], root)
     return cfg
+
+
+def _resolve(key, text, root):
+    def value(ref):
+        name = next(g for g in ref.groups() if g is not None)
+        if not os.environ.get(name):                        # an empty one would turn $X/jobs into /jobs
+            raise ConfigError(f"{key} = {text!r}: environment variable {name} is not set or empty")
+        return os.environ[name]
+
+    # "$SOS_MEDIA_DIR/jobs" keeps media out of git (E19); all three styles work on every system
+    expanded = re.sub(r"\$\{([^}]*)\}|\$([A-Za-z_]\w*)|%([^%/\\]+)%", value, text)
+    try:
+        p = Path(expanded).expanduser()
+    except RuntimeError:
+        raise ConfigError(f"{key} = {text!r}: no home folder for '~', write the full path") from None
+    return str(p if p.is_absolute() else root / p)

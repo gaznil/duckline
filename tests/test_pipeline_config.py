@@ -5,6 +5,7 @@ import tempfile
 import unittest
 from datetime import timedelta
 from pathlib import Path
+from unittest import mock
 
 from tools.pipeline import config as C
 
@@ -129,6 +130,100 @@ class ConfigTest(unittest.TestCase):
         example = json.loads((ROOT / "pipeline.config.example.json").read_text(encoding="utf-8"))
         self.assertEqual(C.validate({**C.DEFAULTS, **example}), [])
 
+
+    def refused(self, call, part):
+        with self.assertRaises(C.ConfigError) as e:
+            call()
+        self.assertIn(part, str(e.exception))
+
+    def test_bad_values_are_config_errors_naming_the_key(self):
+        cases = [([], "JSON object"), (None, "JSON object"), ("x", "JSON object"),
+                 ({"youtube_slot": "18:00"}, "youtube_slot must be"), ({"youtube_slot": None}, "youtube_slot must be"),
+                 ({"youtube_slot": {"cuttoff": "15:00"}}, "unknown config key 'youtube_slot.cuttoff'"),
+                 ({"youtube_slot": {"time": 1800}}, "youtube_slot.time"),
+                 ({"jobs_dir": 5}, "jobs_dir must be"), ({"jobs_dir": None}, "jobs_dir must be"),
+                 ({"jobs_dir": ""}, "jobs_dir must be"), ({"results_log": None}, "results_log must be"),
+                 ({"results_log": ""}, "results_log must be"), ({"specs_file": None}, "specs_file must be"),
+                 ({"specs_file": " "}, "specs_file must be"), ({"presets_file": ""}, "presets_file must be"),
+                 ({"chrome_bin": 1}, "chrome_bin must be"), ({"dm_route": ["x"]}, "dm_route must be"),
+                 ({"defaults": None}, "defaults must be"), ({"defaults": "x"}, "defaults must be"),
+                 ({"daily_workflow": {}}, "daily_workflow must be"), ({"daily_workflow": ""}, "daily_workflow must be"),
+                 ({"daily_workflow": {"*": 5}}, "daily_workflow must be"),
+                 ({"language": 5}, "language must be"), ({"language": None}, "language must be"),
+                 ({"targets": [5]}, "targets must be"), ({"targets": {"a": 1}}, "targets must be"),
+                 ({"targets": [""]}, "targets must be"), ({"targets": []}, "targets must be"),
+                 ({"publish_route": {}}, "publish_route"), ({"publish_route": None}, "publish_route"),
+                 ({"targets": ["YouTube.short"]}, "Posting Hub"), ({"targets": [" youtube .short"]}, "Posting Hub"),
+                 ({"publish_route": {"youtube.short": "manual"}}, "Posting Hub"),
+                 ({"publish_route": {" YouTube ": "composio"}}, "Posting Hub"),
+                 ({"publish_route": {"youtube": {"short": "manual"}}}, "Posting Hub"),
+                 ({"publish_route": {"instagram": {"youtube.short": "manual"}}}, "publish_route['instagram']"),
+                 ({"max_words": True}, "max_words must be"), ({"max_words": "110"}, "max_words must be"),
+                 ({"max_words": 0}, "max_words must be"), ({"max_video_seconds": -1}, "max_video_seconds must be"),
+                 ({"silence_min_s": float("nan")}, "silence_min_s must be"),
+                 ({"lufs_target": float("inf")}, "lufs_target must be"),
+                 ({"lufs_tolerance": 0}, "lufs_tolerance must be"), ({"hookscore_min": -5}, "hookscore_min must be"),
+                 ({"min_ssim": 1.5}, "min_ssim must be"), ({"align_min_match": -0.1}, "align_min_match must be"),
+                 ({"grid_tile_px": 0}, "grid_tile_px must be"),
+                 ({"max_subagent_calls": 0}, "max_subagent_calls must be"),
+                 ({"max_subagent_calls": 2.5}, "max_subagent_calls must be")]
+        cases += [({"timezone": tz}, "timezone") for tz in
+                  ("+5:xx", "+25:00", "+05:30:00", "+05:99", "-15:00", "+0530", "")]
+        for obj, part in cases:
+            with self.subTest(obj=obj):
+                self.write(obj)
+                self.refused(lambda: C.load_config(self.root), part)
+
+    def test_good_edge_values_are_accepted(self):
+        nullable = [k for k, v in C.DEFAULTS.items() if v is None]
+        for obj in (dict.fromkeys(nullable), {"timezone": "+14:00"}, {"timezone": "-03:30"}, {"hookscore_min": 0},
+                    {"max_subagent_calls": 1}, {"true_peak_max": 0}, {"youtube_slot": {"time": "9:05"}},
+                    {"publish_route": {"instagram": "composio"}}):
+            with self.subTest(obj=obj):
+                self.write(obj)
+                C.load_config(self.root)
+
+    def test_unreadable_file_says_save_as_utf8(self):
+        path = self.root / "pipeline.config.json"
+        path.write_text("{}", encoding="utf-16")
+        self.refused(lambda: C.load_config(self.root), "UTF-8")
+        path.unlink()
+        path.mkdir()                                       # exists but cannot be read
+        self.refused(lambda: C.load_config(self.root), "UTF-8")
+
+    def test_unset_or_empty_variables_are_refused(self):
+        for ref in ("$SOS_TEST_V", "${SOS_TEST_V}", "%SOS_TEST_V%"):
+            self.write({"jobs_dir": ref + "/jobs"})
+            with mock.patch.dict(os.environ):
+                for value in (None, ""):
+                    with self.subTest(ref=ref, value=value):
+                        os.environ.pop("SOS_TEST_V", None)
+                        if value is not None:
+                            os.environ["SOS_TEST_V"] = value
+                        self.refused(lambda: C.load_config(self.root), "SOS_TEST_V is not set or empty")
+                os.environ["SOS_TEST_V"] = str(self.root / "m")
+                with self.subTest(ref=ref, value="set"):
+                    self.assertEqual(Path(C.load_config(self.root)["jobs_dir"]), self.root / "m" / "jobs")
+        self.write({"jobs_dir": "cash$/50%/jobs%"})        # no variable reference: taken literally
+        self.assertEqual(Path(C.load_config(self.root)["jobs_dir"]), self.root / "cash$" / "50%" / "jobs%")
+
+    def test_a_named_config_file_must_exist(self):
+        missing = self.root / "nope.json"
+        self.refused(lambda: C.load_config(self.root, missing), "nope.json")
+        with mock.patch.dict(os.environ, {"PIPELINE_CONFIG": str(missing)}):
+            self.refused(lambda: C.load_config(self.root), "nope.json")
+
+    def test_default_config_merges_objects_and_validates(self):
+        cfg = C.default_config(self.root, youtube_slot={"time": "19:30"}, defaults={"niche": "x"})
+        self.assertEqual(cfg["youtube_slot"], {"cutoff": "16:00", "time": "19:30"})
+        self.assertEqual(cfg["defaults"], {"preset": "select", "camera": "faceless", "niche": "x"})
+        self.refused(lambda: C.default_config(self.root, max_words=-1), "max_words must be")
+        self.refused(lambda: C.default_config(self.root, jobs_dri="x"), "unknown config key 'jobs_dri'")
+
+    def test_every_key_has_a_check(self):
+        for key in C.DEFAULTS:
+            with self.subTest(key=key):
+                self.assertTrue(any(key in e for e in C.validate({**C.DEFAULTS, key: object()})))
 
 if __name__ == "__main__":
     unittest.main()
