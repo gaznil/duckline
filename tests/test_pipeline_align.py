@@ -1,3 +1,4 @@
+import random
 import unittest
 
 from tools.pipeline.align import align_words, spread_lines, wer
@@ -48,6 +49,13 @@ def positive_and_in_order(case, got):
 
 def times(got):
     return [(w["start"], w["end"]) for w in got["words"]]
+
+
+def not_in_a_pause(case, got, segments):
+    for line in got:
+        case.assertLessEqual(line["start"], line["end"], (got, segments))
+        for t in (line["start"], line["end"]):
+            case.assertTrue(any(s["start"] <= t <= s["end"] for s in segments), (t, got, segments))
 
 
 class ReviewFixes(unittest.TestCase):
@@ -107,6 +115,28 @@ class ReviewFixes(unittest.TestCase):
         segs = [{"start": 0.0, "end": 1.0, "words": 1}, {"start": 5.0, "end": 6.0, "words": 1}]
         got = spread_lines(["a" * 4999, "b" * 5001], segs)
         self.assertEqual(got[1]["start"], 5.0)
+
+    def test_start_moved_to_the_next_segment_stays_inside_it(self):        # unequal time per word
+        segs = [{"start": 0, "end": 1, "words": 1}, {"start": 5, "end": 35, "words": 1}]
+        self.assertEqual(spread_lines(["a" * 4999, "b" * 5001], segs)[1]["start"], 5.0)
+        segs = [{"start": 0.5, "end": 1.5, "words": 1}, {"start": 3.5, "end": 103.5, "words": 3},
+                {"start": 104.0, "end": 104.3, "words": 7}, {"start": 106.3, "end": 107.3, "words": 5}]
+        not_in_a_pause(self, spread_lines(["x" * n for n in (32, 14, 3, 11, 16, 3, 36)], segs), segs)
+
+    def test_random_lines_never_start_or_end_in_a_pause(self):
+        rng = random.Random(1)
+        for _ in range(500):
+            segs, t = [], 0.0
+            for _ in range(rng.randint(2, 6)):
+                start = round(t + rng.uniform(0.2, 3), 3)
+                t = round(start + rng.choice((rng.uniform(0.05, 0.5), rng.uniform(20, 100))), 3)
+                segs.append({"start": start, "end": t, "words": rng.randint(1, 8)})
+            lines = ["x" * rng.randint(1, 40) for _ in range(rng.randint(1, 12))]
+            not_in_a_pause(self, spread_lines(lines, segs), segs)
+
+    def test_punctuation_only_segment_counts_no_words(self):
+        segs = [{"start": 0.0, "end": 1.0, "text": "..."}, {"start": 2.0, "end": 3.0, "text": "two words"}]
+        self.assertEqual(spread_lines(["a"], segs), [{"text": "a", "start": 2.0, "end": 3.0}])
 
     def test_segment_without_words_is_skipped(self):
         segs = [{"start": 0.0, "end": 1.0, "words": 0}, {"start": 2.0, "end": 3.0, "words": 2}]

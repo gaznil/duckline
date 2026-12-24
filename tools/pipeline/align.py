@@ -96,7 +96,10 @@ def align_words(script_text, stt_words, min_match):
 
 
 def _seg_words(seg):
-    return seg.get("words") if isinstance(seg.get("words"), int) else len(words(seg.get("text", ""))) or 1
+    """The segment's word count; without one, the words in its text (none for punctuation only)."""
+    if isinstance(seg.get("words"), int):
+        return seg["words"]
+    return len(words(seg["text"])) if "text" in seg else 1
 
 
 def _time_at(chars, total_chars, total_words, segments, start_of_line):
@@ -108,7 +111,8 @@ def _time_at(chars, total_chars, total_words, segments, start_of_line):
         n = _seg_words(seg)
         edge = (acc + n) * total_chars
         if pos < edge or (pos == edge and not start_of_line):
-            t = round(seg["start"] + (seg["end"] - seg["start"]) * (pos - acc * total_chars) / (n * total_chars), 3)
+            into = max(pos - acc * total_chars, 0)         # under 0: moved on from the previous segment's end
+            t = round(seg["start"] + (seg["end"] - seg["start"]) * into / (n * total_chars), 3)
             if not start_of_line or t < round(seg["end"], 3):
                 return t
         acc += n
