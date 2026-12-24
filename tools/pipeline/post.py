@@ -1,0 +1,226 @@
+"""Package (code) -> release message (the ONE yes) -> send ledger (idempotent, crash-safe).
+Makers never post. Only the send step does, after the release gate holds approved_by/at/yes_text.
+YouTube has ONE owner, the Posting Hub (E5): with `youtube_plan` set, the post gets a `youtube.hub` target whose
+send = add the fresh item to the plan + write the hub piece (source "pipeline"). The pipeline never uploads.
+The ledger is the double-post guard: `posted` is final and a handed-off target is never sent again."""
+import json
+from datetime import datetime, timezone
+from pathlib import Path
+
+from tools.pipeline.config import parse_tz, route_for
+from tools.pipeline.job import STOPPED
+from tools.pipeline.yt_slot import fresh_slot
+
+DONE = ("posted", "handed_off")
+STATUSES = DONE + ("queued", "failed", "sending")
+HUB = "youtube.hub"
+
+
+def _ai_parts(data):
+    parts = []
+    if (data.get("media") or {}).get("ai"):
+        parts.append("voice")
+    if (data.get("cover") or {}).get("ai_photo"):
+        parts.append("cover photo")
+    if (data.get("storyboard") or {}).get("ai_images"):
+        parts.append("images")
+    return parts
+
+
+def build_post(data, cfg, workflow=None):
+    """workflow 'demo' always gets ONE manual instagram.reel target: no Hub item, no DM, whatever the config (F2)."""
+    demo = workflow == "demo"
+    i = int(data.get("hook_index", 0))
+    count = min(len(data["hooks"]), len(data["post_captions"]))
+    if not 0 <= i < count:                  # a negative one would silently post the last hook
+        raise ValueError(f"hook_index {i} does not exist: pick 0 to {count - 1}")
+    hook = data["hooks"][i]["text"]
+    tags = list(data.get("hashtags", []))
+    caption = data["post_captions"][i].rstrip() + ("\n\n" + " ".join(tags) if tags else "")
+    kw = data.get("keyword")
+    dm = ({"keyword": kw, "message": data.get("dm_message"), "link": data.get("dm_link")}
+          if kw and cfg.get("dm_route") and data.get("dm_message") and not demo else None)
+    targets = ([{"target": "instagram.reel", "route": "manual"}] if demo else
+               [{"target": t, "route": route_for(cfg, t)} for t in cfg["targets"]])
+    if cfg.get("youtube_plan") and not demo:
+        targets.append({"target": HUB, "route": "hub"})
+    if dm:
+        targets.append({"target": "dm.automation", "route": cfg["dm_route"]})
+    ai = _ai_parts(data)
+    return {"caption": caption, "hashtags": tags, "keyword": kw, "dm": dm, "hook": hook,
+            "video": data.get("video"), "cover": (data.get("cover") or {}).get("png"), "targets": targets,
+            "ai_disclosure": {"needed": bool(ai), "parts": ai}}
+
+
+def hub_item(job):
+    """The fresh-video item the Posting Hub uploads (yt-slot --add takes this shape, see yt_slot.item_errors)."""
+    d, post = job["data"], job["data"]["post"]
+    return {"file": post["video"], "title": post["hook"][:100], "description": post["caption"],
+            "tags": [t.lstrip("#") for t in post["hashtags"]], "source": "pipeline", "job": job["id"],
+            "is_ai_generated": post["ai_disclosure"]["needed"]}
+
+
+def load_plan(path):
+    p = Path(path) if path else None
+    if not (p and p.exists()):
+        return []
+    try:
+        plan = json.loads(p.read_text(encoding="utf-8-sig"))
+    except ValueError as e:
+        raise ValueError(f"{p} is not valid JSON: {e}") from None
+    if not isinstance(plan, list):
+        raise ValueError(f"{p} must hold a JSON list of videos")
+    return plan
+
+
+def _uri(path):
+    return Path(path).resolve().as_uri() if path else "(none)"
+
+
+def release_message(job, cfg, now=None, probe=True):
+    """One message, one question: everything the owner needs to say yes once for every platform.
+    probe = the preset's `probe` (checks.job_preset(root, cfg, job).get("probe", True)): false adds the "boxes not measured" note (F6)."""
+    now = now or datetime.now(timezone.utc)
+    d, post = job["data"], job["data"]["post"]
+    tz = parse_tz(cfg["timezone"])
+    where = []
+    for t in post["targets"]:
+        if t["target"] == HUB:
+            plan = load_plan(cfg.get("youtube_plan"))
+            slot = fresh_slot(now, plan, tz, cfg["youtube_slot"]["cutoff"], cfg["youtube_slot"]["time"])
+            where.append(f"YouTube via the Posting Hub at {slot:%a %d %b %H:%M} ({cfg['timezone']}; yes after "
+                         f"{cfg['youtube_slot']['cutoff']} moves it a day; moves if Instagram is posted after it)")
+        elif t["target"] == "dm.automation":
+            where.append(f"comment-to-DM on '{post['keyword']}' via {t['route']} (follow gate on)")
+        else:
+            where.append(f"{t['target']} now ({t['route']})")
+    ai = post["ai_disclosure"]
+    lines = [f"Ready to post: {d.get('topic', job['id'])}",
+             f"Video: {_uri(post.get('video'))}",
+             f"Cover: {_uri(post.get('cover'))}",
+             "Caption:", post["caption"],
+             f"DM keyword: {post['keyword'] or 'none (reach post)'}",
+             "Goes to: " + "; ".join(where),
+             "AI label: " + (f"on ({', '.join(ai['parts'])} made with AI)" if ai["needed"] else "off"),
+             *([] if probe else
+               ["Note: caption/card boxes not measured (preset has probe: false); pace was checked"]),
+             "Post it everywhere listed? (yes / tell me what to change)"]
+    return "\n".join(lines)
+
+
+def _targets(job):
+    post = job["data"].get("post")
+    if not post:
+        raise ValueError(f"job {job.get('id')} has no post yet: nothing to send or record")
+    return post["targets"]
+
+
+def _require_release(job):
+    """Nothing goes out without the owner's stored yes for this job."""
+    h = job["history"].get("release", {})
+    if not (h.get("approved") and h.get("approved_at") and h.get("yes_text")):
+        raise ValueError("release is not approved yet: nothing may be sent")
+
+
+def _refuse_stopped(job):
+    if job.get("status") in STOPPED:
+        raise ValueError(f"job {job.get('id')} is {job['status']}: nothing may be sent")
+
+
+def send_plan(job):
+    """{"todo": targets to send now, "verify": targets left 'sending' by a crash: look the post up on the
+    platform first (posted -> `sent --status posted --id`), never send them blind again (E11),
+    "waiting": the Hub item until the IG reel is posted WITH its media id (F3): the hub piece is then `ig-<id>`,
+    the same id sos-inbox would import, so the dashboard never holds the reel twice}.
+    Platform items carry `dashboard_status` for the posts doc: `approved` only on the composio route (sos-publish
+    posts it); any other route = `handed_off`, which sos-publish never touches (F3)."""
+    targets = _targets(job)
+    _require_release(job)
+    _refuse_stopped(job)
+    ledger = {s["target"]: s for s in job["data"].get("sent", [])}
+    state = {k: s["status"] for k, s in ledger.items()}
+    ai = job["data"]["post"]["ai_disclosure"]["needed"]
+    names = [t["target"] for t in targets]
+    ig = ledger.get("instagram.reel", {})
+    ig_id = ig.get("id") if ig.get("status") == "posted" else None
+    plan = {"todo": [], "verify": [], "waiting": []}
+    for t in targets:
+        if state.get(t["target"]) in DONE:
+            continue
+        item = {**t, "is_ai_generated": ai}
+        if t["target"] == HUB:
+            if "instagram.reel" in names and not ig_id:
+                plan["waiting"].append({**item, "until": "instagram.reel posted with its media id"})
+                continue
+            item["item"] = hub_item(job)
+            item["piece"] = f"ig-{ig_id}" if ig_id else None
+        elif t["target"] != "dm.automation":
+            item["dashboard_status"] = "approved" if t["route"] == "composio" else "handed_off"
+        plan["verify" if state.get(t["target"]) == "sending" else "todo"].append(item)
+    return plan
+
+
+def caption_hash(caption):
+    """Stable id of a caption (whitespace and case ignored): the release yes stores it on the pipeline's posts doc,
+    so a cloud run with no job files can still tell the reel came from the pipeline (G2)."""
+    import hashlib
+    norm = " ".join((caption or "").split()).casefold()
+    return hashlib.sha256(norm.encode("utf-8")).hexdigest()[:16]
+
+
+LIVE_DOC = ("approved", "posting", "posted", "handed_off")
+
+
+def skip_import(reel, docs):
+    """sos-inbox 1b3 (cloud and local): never import a new IG reel the pipeline already holds as a posts doc.
+    reel = {"id", "caption"}; docs = dashboard posts docs. Skip when a source "pipeline" doc that the owner said yes
+    to has the same caption hash, or its platformPostId is the reel's id (G2)."""
+    caption = (reel.get("caption") or "").strip()
+    h = caption_hash(caption) if caption else None          # an empty caption proves nothing
+    for d in docs or []:
+        if d.get("source") != "pipeline" or d.get("status") not in LIVE_DOC:
+            continue
+        if reel.get("id") and d.get("platformPostId") == reel["id"]:
+            return {"skip": True, "doc": d.get("id"), "why": "media id"}
+        if h and d.get("captionHash") == h:
+            return {"skip": True, "doc": d.get("id"), "why": "caption hash"}
+    return {"skip": False, "doc": None, "why": None}
+
+
+def pipeline_media_ids(jobs):
+    """IG media ids the pipeline posted: sos-inbox 1b3 skips importing these (`cli sent-ids`, F3)."""
+    return sorted({s["id"] for j in jobs for s in (j.get("data") or {}).get("sent", [])
+                   if s["target"].startswith("instagram.") and s["status"] == "posted" and s.get("id")})
+
+
+def mark_sent(job, target, status, ref=None, error=None, at=None):
+    """Ledger write. Call with status 'sending' right BEFORE each platform call, then the real result.
+    `posted` is final (a repeat may only fill in a missing id); `handed_off` can only become `posted`;
+    `failed` only follows sending, queued or nothing. sending / queued / handed_off need the release yes."""
+    if status not in STATUSES:
+        raise ValueError(f"status must be one of {STATUSES}")
+    targets = [t["target"] for t in _targets(job)]
+    if target not in targets:
+        raise ValueError(f"'{target}' is not a target of this post: {targets}")
+    prev = next((s for s in job["data"].get("sent", []) if s["target"] == target), {})
+    old = prev.get("status")
+    if ((old == "posted" and status != "posted") or (old == "handed_off" and status not in DONE)
+            or (old == "failed" and status == "failed")):
+        raise ValueError(f"'{target}' is already {old}: it cannot become {status}")
+    if old == "posted" and ref and prev.get("id") and ref != prev["id"]:
+        raise ValueError(f"'{target}' is already posted with id '{prev['id']}', not '{ref}'")
+    if status in ("sending", "queued", "handed_off"):
+        _require_release(job)
+    if status == "sending":
+        _refuse_stopped(job)
+    if old == status and status in DONE:                    # a repeat keeps what it does not bring
+        ref = ref or prev.get("id")
+    at = prev["at"] if old == status == "posted" else at or datetime.now(timezone.utc).isoformat(timespec="seconds")
+    ledger = [s for s in job["data"].get("sent", []) if s["target"] != target]
+    ledger.append({"target": target, "status": status, "id": ref, "error": error, "at": at})
+    job["data"]["sent"] = ledger
+    if status == "posted":
+        job["data"].setdefault("published", {}).setdefault(target, at)
+        if target == targets[0] and not job["data"].get("published_at"):
+            job["data"]["published_at"] = at
+    return all(any(s["target"] == t and s["status"] in DONE for s in ledger) for t in targets)
