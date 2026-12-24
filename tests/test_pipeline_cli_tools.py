@@ -447,6 +447,106 @@ class SendingTest(Base):
         self.assertEqual([t["target"] for t in plan["verify"]], ["instagram.reel"])
         self.assertEqual(self.sent("c1", "handed_off")[0], 0)
 
+    def unreleased(self, jid, source=None, *targets):
+        data = {"topic": "t", "post": post(*targets), **({"from_job": source} if source else {})}
+        return self.hand_job(jid, data=data)
+
+    def say_yes(self, jid):
+        self.assertEqual(run(["approve", jid, "release", "--by", "chat", "--yes-text", "yes"])[0], 0)
+
+    def test_what_the_release_message_did_not_name_is_asked(self):
+        self.released("a1")
+        self.unreleased("c1", "a1")
+        run(["release", "c1"])                                                   # names nothing
+        self.sent("a1", "handed_off", "--at", "2020-01-01T00:00:00+00:00")       # before the yes, not named
+        self.say_yes("c1")
+        _, plan = run(["send-plan", "c1"])
+        self.assertEqual(([t["target"] for t in plan.get("ask", [])], plan["todo"]), (["instagram.reel"], []))
+        code, out = self.sent("c1", "sending")
+        self.assertEqual(code, 2)
+        self.assertIn("did not name", out["error"])
+
+    def test_what_the_release_message_named_is_not_asked(self):
+        self.released("a1")
+        self.sent("a1", "handed_off")
+        self.unreleased("c1", "a1")
+        self.assertIn("in an earlier job: instagram.reel", run(["release", "c1"])[1]["message"])
+        self.say_yes("c1")
+        self.assertNotIn("ask", run(["send-plan", "c1"])[1])
+        self.assertEqual(self.sent("c1", "sending")[0], 0)
+
+    def test_a_source_job_sees_what_its_copy_posted(self):
+        self.released("a1")
+        self.copy_of()
+        self.sent("c1", "sending")
+        self.sent("c1", "posted", "--id", "M9")
+        _, plan = run(["send-plan", "a1"])
+        self.assertEqual(([t["target"] for t in plan.get("ask", [])], plan["todo"]), (["instagram.reel"], []))
+        code, out = self.sent("a1", "sending")
+        self.assertEqual(code, 2)
+        self.assertIn("M9", out["error"])
+
+    def test_release_of_a_source_names_what_its_copy_sent(self):
+        self.copy_of()
+        self.sent("c1", "handed_off")
+        self.unreleased("a1")
+        _, res = run(["release", "a1"])
+        self.assertIn("Already handed off in an earlier job: instagram.reel", res["message"])
+        self.say_yes("a1")
+        self.assertEqual(self.sent("a1", "sending")[0], 0)
+
+    def test_a_sibling_that_is_sending_counts(self):
+        self.released("a1")
+        self.copy_of(jid="b1")
+        self.copy_of(jid="c1")
+        self.sent("b1", "sending")
+        code, out = self.sent("c1", "sending")
+        self.assertEqual(code, 2, out)
+        for words in ("b1", "is being sent now"):
+            self.assertIn(words, out["error"])
+
+    def test_a_missing_or_broken_family_member_is_a_warning(self):
+        self.copy_of("gone")
+        self.broken("bad")
+        _, plan = run(["send-plan", "c1"])
+        self.assertEqual([t["target"] for t in plan["todo"]], ["instagram.reel"])
+        self.assertNotIn("ask", plan)
+        warnings = " | ".join(plan.get("warnings", []))
+        self.assertIn("gone", warnings)
+        self.assertIn("bad", warnings)
+
+    def test_a_reel_with_no_copies_never_sees_a_question(self):
+        self.released("a1")
+        self.released("z1")
+        self.sent("z1", "handed_off")                                            # another reel
+        _, plan = run(["send-plan", "a1"])
+        self.assertEqual(sorted(plan), ["todo", "verify", "waiting"])
+        self.assertEqual(self.sent("a1", "sending")[0], 0)
+
+    def test_a_declined_target_is_skipped_and_the_rest_still_goes(self):
+        targets = ("instagram.reel", "x.post")
+        self.released("a1", *targets)
+        self.released("c1", *targets, from_job="a1")
+        self.assertEqual(self.sent("c1", "skipped", target="x.post")[0], 2)      # nothing to decline
+        self.sent("a1", "handed_off", target="x.post")
+        self.assertEqual([t["target"] for t in run(["send-plan", "c1"])[1]["ask"]], ["x.post"])
+        self.assertEqual(self.sent("c1", "handed_off")[0], 0)
+        code, res = self.sent("c1", "skipped", target="x.post")
+        self.assertEqual((code, res["done"]), (0, True), res)
+        self.assertIn("decision", res)
+        _, plan = run(["send-plan", "c1"])
+        self.assertEqual((plan["todo"], "ask" in plan), ([], False))
+        self.assertEqual(self.sent("c1", "sending", target="x.post")[0], 2)
+
+    def test_the_dm_of_a_skipped_reel_can_be_skipped(self):
+        targets = ("instagram.reel", "dm.automation")
+        self.released("a1", *targets)
+        self.released("c1", *targets, from_job="a1")
+        self.sent("a1", "handed_off")
+        self.assertEqual(self.sent("c1", "skipped")[0], 0)
+        code, res = self.sent("c1", "skipped", target="dm.automation")
+        self.assertEqual((code, res["done"]), (0, True), res)
+
     def test_a_missing_source_job_blocks_nothing(self):
         self.copy_of("gone")
         self.assertEqual(self.sent("c1", "sending")[0], 0)
@@ -688,6 +788,24 @@ class SlotTest(Base):
             code, out = self.slot("--approved-at", AT, "--add", '{"file": "n", "title": "n"}', "--write")
             self.assertEqual(code, 2, out)
             self.assertEqual(self.plan.read_text(encoding="utf-8"), before)
+
+    def test_a_video_moved_by_hand_is_not_moved_back(self):
+        self.ledger.write_text(json.dumps({"r1": {"id": "VID1", "publishAt": "2026-12-25T09:00:00.000Z"}}))
+        _, dry = self.slot("--approved-at", AT)
+        self.assertEqual((dry["reschedule"], self.items()[0]["publishAt"]), ([], "2026-12-20T18:00:00Z"))
+        _, res = self.slot("--approved-at", AT, "--write")
+        self.assertEqual((res["reschedule"], res["written"]), ([], False))
+        self.assertEqual(self.items()[0]["publishAt"], "2026-12-25T09:00:00Z")
+        self.assertEqual(res["moved_by_hand"], [{"file": "r1", "from": "2026-12-20T18:00:00Z",
+                                                 "to": "2026-12-25T09:00:00Z"}])
+
+    def test_a_video_we_displaced_and_then_moved_by_hand_stays_there(self):
+        add = ["--approved-at", AT, "--add", '{"file": "new.mp4", "title": "New"}', "--write"]
+        self.assertEqual(len(self.slot(*add)[1]["reschedule"]), 1)
+        self.ledger.write_text(json.dumps({"r1": {"id": "VID1", "publishAt": "2026-12-28T09:00:00Z"}}))
+        _, res = self.slot("--approved-at", AT, "--write")
+        self.assertEqual(res["reschedule"], [])
+        self.assertEqual(self.items()[1], {"file": "r1", "title": "r1", "publishAt": "2026-12-28T09:00:00Z"})
 
     def test_past_times_get_no_command(self):
         self.plan.write_text(json.dumps([{"file": "r1", "title": "r1", "publishAt": "2026-12-22T18:00:00Z"}]))

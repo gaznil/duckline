@@ -390,29 +390,34 @@ class EarlierSendTest(unittest.TestCase):
     def test_after_the_yes_it_is_asked_before_only_named(self):
         j = self.job()
         early, late = self.sends("2026-12-20T09:00:00+00:00"), self.sends("2026-12-20T11:00:00+00:00")
+        j["data"]["already_sent"] = early                                  # what the release message named
         self.assertNotIn("ask", send_plan(j, early))
         plan = send_plan(j, late)
         self.assertEqual(([t["target"] for t in plan["ask"]], plan["todo"]), (["instagram.reel"], []))
         self.assertEqual(plan["ask"][0]["earlier"], late)
         self.assertNotIn("dashboard_status", plan["ask"][0])
         for status in ("sending", "handed_off"):                           # handing off is sending too
-            self.refused(j, "instagram.reel", status, earlier=late)
+            self.refused(j, "instagram.reel", status, family=late)
         with self.assertRaisesRegex(ValueError, "(?s)already posted.*a1.*2026-12-20T11.*--again-yes-text"):
-            mark_sent(j, "instagram.reel", "sending", earlier=late)
-        mark_sent(j, "instagram.reel", "sending", earlier=early)
+            mark_sent(j, "instagram.reel", "sending", family=late)
+        mark_sent(j, "instagram.reel", "sending", family=early)
+
+    def test_an_older_send_the_message_did_not_name_is_asked(self):
+        early = self.sends("2026-12-20T09:00:00+00:00")
+        self.assertIn("ask", send_plan(self.job(), early))
 
     def test_the_owners_new_yes_is_stored_and_covers_only_what_was_named(self):
         j = self.job()
         late = self.sends("2026-12-20T11:00:00+00:00")
-        self.refused(j, "instagram.reel", "sending", earlier=late, again_yes_text="  ")
+        self.refused(j, "instagram.reel", "sending", family=late, again_yes_text="  ")
         self.refused(j, "instagram.reel", "posted", again_yes_text="yes")
-        mark_sent(j, "instagram.reel", "sending", earlier=late, again_yes_text="yes, post it again")
+        mark_sent(j, "instagram.reel", "sending", family=late, again_yes_text="yes, post it again")
         self.assertEqual(j["data"]["sent"][0]["again"]["text"], "yes, post it again")
         self.assertNotIn("ask", send_plan(j, late))
-        mark_sent(j, "instagram.reel", "sending", earlier=late, verified_absent=1)     # the yes carries over
+        mark_sent(j, "instagram.reel", "sending", family=late, verified_absent=1)     # the yes carries over
         newer = late + [dict(late[0], job="b1", at="2026-12-20T12:00:00+00:00")]
-        self.refused(j, "instagram.reel", "sending", earlier=newer, verified_absent=2)
-        mark_sent(j, "instagram.reel", "posted", ref="M2", earlier=newer)              # a real post is recorded
+        self.refused(j, "instagram.reel", "sending", family=newer, verified_absent=2)
+        mark_sent(j, "instagram.reel", "posted", ref="M2", family=newer)              # a real post is recorded
 
 if __name__ == "__main__":
     unittest.main()

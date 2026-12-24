@@ -402,7 +402,8 @@ class CardReviewTest(unittest.TestCase):
             "storyboard": ("shows it to the owner before going on",),
             "cover": ("shows it to the owner before going on",),
             "send": ("--status sending --verified-absent", "`failed` only when the platform answered with an error",
-                     "stays `sending`", "media id"),
+                     "stays `sending`", "media id", "--status skipped", "did not name",
+                     "`failed` and `queued` need --attempt while the target is `sending`"),
         }.items():
             for word in words:
                 self.assertIn(word, self.card(name), f"{name}: {word}")

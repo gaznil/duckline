@@ -11,9 +11,12 @@ Send each target once, after the release yes, and write the ledger after every i
    that item's `attempt`, then send it) and `ask`. Refused = someone else sent it again since you looked: run
    `send-plan` again, do not send. Refuses without the release yes. `already_sent` lists what an earlier copy of this
    job sent.
-   `ask`: an earlier copy sent that target AFTER this job's yes, so the owner does not know. Ask them: "An earlier
-   copy of this reel went to <target> after you said yes to this one. Post it there again?" Yes -> `sent <job>
-   --target <t> --status sending --again-yes-text "<their exact words>"`, then send. No -> `cancel <job>`.
+   `ask`: another copy of this reel (its source, or a copy of it) sent or is sending that target, and it was after
+   this job's yes or the release message did not name it. Ask them: "Another copy of this reel went to <target>; the
+   release message did not name that send. Post it there again?" Yes -> `sent <job> --target <t> --status sending
+   --again-yes-text "<their exact words>"`, then send. No -> `sent <job> --target <t> --status skipped` (if the reel
+   itself is skipped, skip its DM and Hub item too). Every other target is still sent as usual.
+   `warnings` names family jobs that could not be read: tell the owner.
 2. Right BEFORE each platform call: `cli sent <job> --target <t> --status sending`. Then per target by its route:
    - `manual`: write `<job>/post.md` (copy-ready caption + numbered phone steps), status `handed_off`. The next tick
      asks "Posted?"; yes -> Claude finds the media id -> `sent --status posted --id <id> --at <time>` -> then the DM automation.
@@ -23,15 +26,17 @@ Send each target once, after the release yes, and write the ledger after every i
      then write the hub piece in the dashboard (`source: "pipeline"`), status `handed_off` + the plan file as id.
      It only edits the plan. `reschedule` in its result lists commands for reposts that are already on YouTube and had
      to move: run each one, or the old and the new video go out at the same time (they are listed again on every
-     `yt-slot` until done). After an upload limit:
+     `yt-slot` until done). `moved_by_hand` lists videos the owner moved on YouTube: the plan takes that time. After
+     an upload limit:
      `cli yt-slot --retry <file> --write`, same rule.
    - `dm.automation`: the config `dm_route` tool, follow gate ON. It is in `waiting` until the reel is posted with its
      media id (like the Hub item): never create it before that.
    Every platform call: `sent --status sending` before, the real result after. `failed` only when the platform
    answered with an error: a timeout or a crash stays `sending` (the next run verifies it).
 3. After EACH item: `cli sent <job> --target <t> --status <s> --attempt N [--id <id>] [--error <e>]`, N = the
-   `attempt` your `sending` printed. `failed` and `queued` are refused without it, or when someone has sent since:
-   then run `send-plan` again. `posted` is recorded either way. The last one records `send`.
+   `attempt` your `sending` printed. `failed` and `queued` need --attempt while the target is `sending`; with an old
+   N (someone has sent since) they are refused: run `send-plan` again. `posted` is recorded either way. The last one
+   records `send`.
 
 ## Output
 `{"sent": [{"target", "status", "id", "error", "at"}], "published_at": iso|null, "published": {target: iso}}`

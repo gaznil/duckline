@@ -13,7 +13,8 @@ from tools.pipeline.job import STOPPED, parse_dt
 from tools.pipeline.yt_slot import fresh_slot
 
 DONE = ("posted", "handed_off")
-STATUSES = DONE + ("queued", "failed", "sending")
+CLOSED = DONE + ("skipped",)                  # nothing more to do: `skipped` = the owner declined a second post
+STATUSES = CLOSED + ("queued", "failed", "sending")
 HUB = "youtube.hub"
 DM = "dm.automation"
 EARLIER = {"posted": "Already posted", "handed_off": "Already handed off", "queued": "Already queued",
@@ -94,24 +95,44 @@ def _uri(path, bases):
 
 
 def own_sends(job):
-    """What this job may have sent: every ledger entry that is not `failed`."""
+    """What this job may have sent: every ledger entry that is not `failed` (or `skipped`: never sent)."""
     return [{**{k: s.get(k) for k in ("target", "status", "id", "at")}, "job": job["id"]}
-            for s in job["data"].get("sent") or [] if s.get("status") != "failed"]
+            for s in job["data"].get("sent") or [] if s.get("status") not in ("failed", "skipped")]
 
 
-def earlier_sends(job, open_job):
-    """The job's `already_sent`, brought up to date from the jobs it was copied from (`from_job`), so a send made
-    after the copy is named too. open_job(id) -> that job, or None when it is gone (what was copied then stays)."""
-    entries = list(job["data"].get("already_sent") or [])
-    source, seen = job["data"].get("from_job"), {job.get("id")}
-    while source and source not in seen:
-        seen.add(source)
-        old = open_job(source)
-        if old is None:
-            break
-        entries = [e for e in entries if e.get("job") != source] + own_sends(old)
-        source = old["data"].get("from_job")
-    return entries
+def _links(job):
+    """The job ids this one is tied to: the job it was copied from and the jobs whose sends it carries."""
+    data = job.get("data") or {}
+    ids = [data.get("from_job")] + [e.get("job") for e in data.get("already_sent") or []]
+    return {i for i in ids if i}
+
+
+def family_sends(job, others):
+    """(sends, missing): what the rest of this reel's family may have sent, and the family's job ids that are not
+    among `others` (all readable jobs). Family = `from_job` links in both directions: sources, copies, their
+    copies. For a job that is gone, what a member carried of it in `already_sent` still counts.
+    Two copies marking `sending` in the same instant is not covered: each job has its own lock."""
+    jobs = {j.get("id"): j for j in others}
+    jobs[job["id"]] = job
+    near = {}
+    for jid, j in jobs.items():
+        for other in _links(j):
+            near.setdefault(jid, set()).add(other)
+            near.setdefault(other, set()).add(jid)
+    family, todo = {job["id"]}, [job["id"]]
+    while todo:
+        new = near.get(todo.pop(), set()) - family
+        family |= new
+        todo += new
+    present = sorted(family & set(jobs))
+    sends = []
+    for jid in present:
+        sends += [e for e in jobs[jid]["data"].get("already_sent") or []
+                  if e.get("job") not in jobs and e not in sends]
+    for jid in present:
+        if jid != job["id"]:
+            sends += own_sends(jobs[jid])
+    return sends, sorted(family - set(jobs))
 
 
 def _earlier_lines(data):
@@ -226,35 +247,41 @@ def _after(at, when):
         return True                                         # a time nobody can read is not proof the owner knew
 
 
-def unknown_sends(job, target, earlier, entry=None):
-    """The sends of this target by an earlier copy of the reel (`earlier_sends`) that the owner did not know about:
-    made after this job's release yes and not named in a later one (`again`, on the ledger entry). Older ones are
-    only named in the release message."""
+def unknown_sends(job, target, family, entry=None):
+    """The sends of this target elsewhere in the family (`family_sends`) that the owner did not know about: made
+    after this job's release yes, or not named by the release message (`already_sent` as `release` wrote it), and
+    not named in a later yes (`again`, on the ledger entry)."""
     yes = parse_dt(job["history"]["release"]["approved_at"])
+    named = {(e.get("job"), e["target"]) for e in job["data"].get("already_sent") or []}
     seen = [tuple(x) for x in ((entry or {}).get("again") or {}).get("seen", [])]
-    return [e for e in earlier if e["target"] == target and _after(e.get("at"), yes)
+    return [e for e in family if e["target"] == target
+            and (_after(e.get("at"), yes) or (e.get("job"), target) not in named)
             and (e.get("job"), e.get("at")) not in seen]
 
 
 def _ask_first(target, unknown):
     sends = "; ".join(f"job {e.get('job')}: {e['status'].replace('_', ' ')} at {e.get('at') or 'an unknown time'}"
                       + (f" (id {e['id']})" if e.get("id") else "") for e in unknown)
-    first = unknown[-1]
-    return (f"'{target}' was already {first['status'].replace('_', ' ')} by an earlier copy of this reel after the "
-            f"yes for this one ({sends}). Ask the owner: \"An earlier copy of this reel went to {target} after you "
-            f"said yes to this one. Post it there again?\" Yes: repeat with --again-yes-text \"<their exact "
-            "words>\". No: cancel this job")
+    if any(e["status"] == "sending" for e in unknown):
+        head = f"'{target}' is being sent now by another copy of this reel"
+        ask = f"Another copy of this reel is being sent to {target} now"
+    else:
+        head = f"'{target}' was already {unknown[-1]['status'].replace('_', ' ')} by another copy of this reel"
+        ask = f"Another copy of this reel went to {target}"
+    return (f"{head}, and the release message did not name that send ({sends}). Ask the owner: \"{ask}; the release "
+            "message did not name that send. Post it there again?\" Yes: repeat with --again-yes-text \"<their exact "
+            f"words>\". No: `sent --target {target} --status skipped`")
 
 
-def send_plan(job, earlier=()):
+def send_plan(job, family=()):
     """{"todo": targets to send now, "verify": targets left 'sending' by a crash: look the post up on the
     platform first (posted -> `sent --status posted --id`), never send them blind again (E11); each carries the
     `attempt` to give back to mark_sent when it is not there,
     "waiting": the Hub item and the DM until the IG reel is posted WITH its media id (F3): the hub piece is then
     `ig-<id>`, the same id sos-inbox would import, so the dashboard never holds the reel twice; the DM item gets
     `media_id`,
-    "ask" (only when there is one): targets an earlier copy of this reel sent after the yes (`earlier` =
-    earlier_sends): the owner is asked before anything goes there}.
+    "ask" (only when there is one): targets another copy of this reel sent without the owner knowing (`family` =
+    family_sends, see unknown_sends): the owner is asked before anything goes there}.
     Platform items in `todo` carry `dashboard_status` for the posts doc: `approved` only on the composio route
     (sos-publish posts it); any other route = `handed_off`, which sos-publish never touches (F3). `verify` items
     carry none: nothing may be written for them before they are looked up."""
@@ -268,7 +295,7 @@ def send_plan(job, earlier=()):
     ig_id = _ig_id(job)
     plan = {"todo": [], "verify": [], "waiting": []}
     for t in targets:
-        if state.get(t["target"]) in DONE:
+        if state.get(t["target"]) in CLOSED:
             continue
         item = {**t, "is_ai_generated": ai}
         verify = state.get(t["target"]) == "sending"
@@ -277,7 +304,7 @@ def send_plan(job, earlier=()):
         if t["target"] in (HUB, DM) and "instagram.reel" in names and not ig_id:
             plan["waiting"].append({**item, "until": "instagram.reel posted with its media id"})
             continue
-        unknown = [] if verify else unknown_sends(job, t["target"], earlier, ledger.get(t["target"]))
+        unknown = [] if verify else unknown_sends(job, t["target"], family, ledger.get(t["target"]))
         if unknown:
             plan.setdefault("ask", []).append({**item, "earlier": unknown})
             continue
@@ -292,14 +319,14 @@ def send_plan(job, earlier=()):
     return plan
 
 
-def hub_open(job, earlier=()):
+def hub_open(job, family=()):
     """May this job's fresh item go into the YouTube plan? Raises unless the post has a Hub target, the owner said
     yes and the reel is posted with its media id. False when the ledger already has it done."""
     if HUB not in [t["target"] for t in _targets(job)]:
         raise ValueError(f"job {job.get('id')} has no {HUB} target: its video is not for the YouTube plan")
     if not job["data"]["post"].get("video"):
         raise ValueError(f"job {job.get('id')} has no video: nothing to put in the YouTube plan")
-    plan = send_plan(job, earlier)
+    plan = send_plan(job, family)
     for t in plan.get("ask", []):
         if t["target"] == HUB:
             raise ValueError(_ask_first(HUB, t["earlier"]).replace("repeat with", f"`sent --target {HUB} --status "
@@ -360,7 +387,7 @@ def _check_flags(status, verified_absent, attempt, again_yes_text):
             raise ValueError("--again-yes-text must hold the owner's exact words")
 
 
-def mark_sent(job, target, status, ref=None, error=None, at=None, verified_absent=None, attempt=None, earlier=(),
+def mark_sent(job, target, status, ref=None, error=None, at=None, verified_absent=None, attempt=None, family=(),
               again_yes_text=None):
     """Ledger write. Call with status 'sending' right BEFORE each platform call, then the real result.
     `posted` is final (a repeat may only fill in a missing id); `handed_off` can only become `posted`;
@@ -371,8 +398,9 @@ def mark_sent(job, target, status, ref=None, error=None, at=None, verified_absen
     attempt=N: the number `sending` printed, naming whose result this is. `failed`, and `queued` on an entry that
     is `sending`, need it and are refused when another runner has sent since (a stalled runner must not reopen the
     target). `posted` and `handed_off` are always recorded; a stale N is noted as `late_attempt`.
-    earlier = earlier_sends(job): sending (or handing off) a target that an earlier copy sent after the yes needs
-    again_yes_text, the owner's words for posting it again; they are stored on the entry.
+    family = family_sends(job): sending (or handing off) a target that another copy sent without the owner knowing
+    (unknown_sends) needs again_yes_text, the owner's words for posting it again; they are stored on the entry.
+    `skipped` records that the owner said no to that (also for the DM and Hub item of a skipped reel).
     verified_absent=N: the caller looked up attempt N on the platform (or got an answer that proves nothing went
     out, like an upload limit) and the post is not there. Only then may `sending` become `sending` or `queued`,
     and only while the entry is still at attempt N: of two runners recovering one crash, one gets through."""
@@ -384,6 +412,7 @@ def mark_sent(job, target, status, ref=None, error=None, at=None, verified_absen
     prev = next((s for s in job["data"].get("sent", []) if s["target"] == target), {})
     old = prev.get("status")
     if ((old == "posted" and status != "posted") or (old == "handed_off" and status not in DONE)
+            or (old == "skipped" and status not in ("posted", "skipped"))
             or (old == "failed" and status == "failed")):
         raise ValueError(f"'{target}' is already {old}: it cannot become {status}")
     if old == "posted" and ref and prev.get("id") and ref != prev["id"]:
@@ -407,11 +436,17 @@ def mark_sent(job, target, status, ref=None, error=None, at=None, verified_absen
     if status in ("sending", "queued", "handed_off"):
         _require_release(job)
         _refuse_stopped(job)
+    if status == "skipped" and old != "skipped":
+        reel_skipped = target in (HUB, DM) and any(
+            s["target"] == "instagram.reel" and s["status"] == "skipped" for s in job["data"].get("sent", []))
+        if old == "sending" or not (reel_skipped or unknown_sends(job, target, family, prev)):
+            raise ValueError(f"'{target}' cannot be skipped: `skipped` is the owner's no to posting what another "
+                             "copy of this reel already sent")
     if (target in (HUB, DM) and status in ("sending", "handed_off", "posted") and "instagram.reel" in targets
             and not _ig_id(job)):
         raise ValueError(f"'{target}' waits until instagram.reel is posted with its media id")
     if status == "sending" or (status == "handed_off" and old not in ("sending", "handed_off")):
-        unknown = unknown_sends(job, target, earlier, prev)
+        unknown = unknown_sends(job, target, family, prev)
         if unknown and again_yes_text is None:
             raise ValueError(_ask_first(target, unknown))
     if old == status and status in DONE:                    # a repeat keeps what it does not bring
@@ -422,7 +457,7 @@ def mark_sent(job, target, status, ref=None, error=None, at=None, verified_absen
              "attempt": number + (status == "sending")}
     if again_yes_text is not None:
         entry["again"] = {"text": again_yes_text.strip(),
-                          "seen": [[e.get("job"), e.get("at")] for e in earlier if e["target"] == target]}
+                          "seen": [[e.get("job"), e.get("at")] for e in family if e["target"] == target]}
     elif prev.get("again"):
         entry["again"] = prev["again"]
     late = attempt if stale else prev.get("late_attempt")
@@ -434,4 +469,4 @@ def mark_sent(job, target, status, ref=None, error=None, at=None, verified_absen
         job["data"].setdefault("published", {}).setdefault(target, at)
         if target == targets[0] and not job["data"].get("published_at"):
             job["data"]["published_at"] = at
-    return all(any(s["target"] == t and s["status"] in DONE for s in ledger) for t in targets)
+    return all(any(s["target"] == t and s["status"] in CLOSED for s in ledger) for t in targets)

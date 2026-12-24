@@ -21,7 +21,7 @@ video-prep <job>                        <job>/video/ from the preset's kit + the
 align <job> [--stt-json J]              word clock, recorded
 package <job>    release <job>          build the post; the one message that asks for the yes
 send-plan <job>                         what to send now, what to look up first
-sent <job> --target T --status sending|posted|handed_off|queued|failed [--id --error --at]
+sent <job> --target T --status sending|posted|handed_off|queued|failed|skipped [--id --error --at]
      [--verified-absent N (sending)] [--attempt N (a result)] [--again-yes-text "owner's words"]
 caption-hash <job>    sent-ids    dup-check --reel J --docs J          the double-post guards
 yt-slot (--approved-at ISO | --job ID) [--plan F --add J --write --ledger F --now ISO] | --retry FILE
@@ -404,9 +404,16 @@ def _file_bases(ctx, jid):
     return [ctx.job_path(jid).parent, ctx.root]
 
 
-def _earlier(ctx, job):
-    """What the jobs this one was copied from have sent, as of now. A source that is gone is left as copied."""
-    return P.earlier_sends(job, lambda jid: ctx.open(jid) if ctx.job_path(jid).exists() else None)
+def _family(ctx, job, warnings=None):
+    """What the other copies of this reel (sources and copies alike) may have sent, as of now. A member that is
+    missing or unreadable is skipped and named in `warnings`."""
+    unreadable = []
+    sends, missing = P.family_sends(job, ctx.jobs(unreadable))
+    if warnings is not None:
+        warnings += [f"job {w} (not readable: if it is a copy of this reel, its sends are not checked)"
+                     for w in unreadable]
+        warnings += [f"job {jid} is missing: only what was copied from it is checked" for jid in missing]
+    return sends
 
 
 def _check(args, ctx):
@@ -498,9 +505,10 @@ def _package(args, ctx):
 def _release(args, ctx):
     def do(job):
         J.ensure_can_record(job, ctx.registry, "release")
-        sent = _earlier(ctx, job)
+        sent = _family(ctx, job)
+        job["data"].pop("already_sent", None)
         if sent:
-            job["data"]["already_sent"] = sent          # what the release message names
+            job["data"]["already_sent"] = sent          # exactly what the release message names
         probe = K.job_preset(ctx.root, ctx.cfg, job).get("probe", True)
         msg = P.release_message(job, ctx.cfg, probe=probe, bases=_file_bases(ctx, args.job))
         return {"decision": J.record(job, ctx.registry, "release", {"release": {"message": msg}}), "message": msg}
@@ -509,18 +517,19 @@ def _release(args, ctx):
 
 def _send_plan(args, ctx):
     job = ctx.open(args.job)
-    sent = _earlier(ctx, job)
+    warnings = []
+    sent = _family(ctx, job, warnings)
     plan = P.send_plan(job, sent)
-    _out({**plan, "already_sent": sent} if sent else plan)
+    _out({**plan, **({"already_sent": sent} if sent else {}), **({"warnings": warnings} if warnings else {})})
     return 0
 
 
 def _sent(args, ctx):
     def do(job):
-        # only a send needs the source jobs: a result is always recordable
-        earlier = _earlier(ctx, job) if args.status in ("sending", "handed_off") else ()
+        # only a send (or a declined one) needs the other copies: a result is always recordable
+        family = _family(ctx, job) if args.status in ("sending", "handed_off", "skipped") else ()
         done = P.mark_sent(job, args.target, args.status, ref=args.id, error=args.error, at=args.at,
-                           verified_absent=args.verified_absent, attempt=args.attempt, earlier=earlier,
+                           verified_absent=args.verified_absent, attempt=args.attempt, family=family,
                            again_yes_text=args.again_yes_text)
         entry = next(s for s in job["data"]["sent"] if s["target"] == args.target)
         out = {"done": done, "attempt": entry["attempt"]}
@@ -562,7 +571,7 @@ def _upload_ledger(args):
 
 def _yt_add(args, ctx, plan, now, tz, times):
     job = ctx.open(args.job) if args.job else None
-    open_for_hub = P.hub_open(job, _earlier(ctx, job)) if job else True      # no yes = nothing is scheduled
+    open_for_hub = P.hub_open(job, _family(ctx, job)) if job else True      # no yes = nothing is scheduled
     approved = args.approved_at or (job["history"]["release"]["approved_at"] if job else None)
     if not approved:
         raise ValueError("yt-slot needs --approved-at or --job (a job with an approved release)")
@@ -591,15 +600,16 @@ def _yt_slot(args, ctx):
     with J.locked(path) if args.write else contextlib.nullcontext():
         plan = P.load_plan(path)
         on_disk = [dict(p) for p in plan]
+        by_hand = Y.sync_ledger(plan, ledger, now, key=yt_upload._key)    # before anything is placed around them
         res = _yt_retry(args, plan, now, tz, times) if args.retry else _yt_add(args, ctx, plan, now, tz, times)
         written = args.write and res.pop("added")
         # of the plan as it is (or is about to be) on disk: a preview hands out no command for its own moves
         moved = [m["file"] for m in res["displaced"]] if written else []
         commands = Y.pending_reschedules(plan if written else on_disk, ledger, now, moved, key=yt_upload._key)
-        if written:
+        if args.write and plan != on_disk:
             _write_plan(path, plan)
     res.pop("added", None)
-    _out({**res, "written": written, "reschedule": commands})
+    _out({**res, "written": written, "reschedule": commands, **({"moved_by_hand": by_hand} if by_hand else {})})
     return 0
 
 

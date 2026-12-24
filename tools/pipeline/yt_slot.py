@@ -58,6 +58,13 @@ def fresh_slot(approved_at, plan, tz, cutoff="16:00", slot="18:00", min_lead=tim
         day += timedelta(days=1)
 
 
+def _move(item, to):
+    """Set a new publishAt and remember the old one: `moved_from` marks a move that is OURS, so YouTube still
+    holding one of those times means the reschedule command has not been run yet."""
+    item["moved_from"] = item.get("moved_from", []) + [item["publishAt"]]
+    item["publishAt"] = to
+
+
 def displace(plan, slot_dt, tz):
     """Move the repost sitting exactly at slot_dt to the first same-time slot after the plan's last item."""
     when = utc(aware(slot_dt, "slot"))
@@ -71,7 +78,7 @@ def displace(plan, slot_dt, tz):
     moved = []
     for p in hit:
         moved.append({"file": p["file"], "from": p["publishAt"], "to": zulu(new)})
-        p["publishAt"] = zulu(new)
+        _move(p, zulu(new))
         new += timedelta(days=1)
     return moved
 
@@ -128,7 +135,7 @@ def retry_slot(plan, file, now, tz, cutoff="16:00", slot="18:00", min_lead=timed
     others = [p for p in plan if p is not item]
     new = fresh_slot(now, others, tz, cutoff, slot, min_lead)
     moved = displace(plan, new, tz)
-    item["publishAt"] = zulu(new)
+    _move(item, zulu(new))
     return {"slot": new, "moved": moved}
 
 
@@ -149,8 +156,29 @@ def schedule(plan, item, job_id, approved_at, now, tz, cutoff="16:00", slot="18:
     return {"slot": when.isoformat(), "displaced": moved, "already": False, "added": item is not None}
 
 
+def sync_ledger(plan, ledger, now, key=str):
+    """Take YouTube's time into the plan for every upload that differs for a reason that is not ours (moved by
+    hand), so it is never moved back. Ours and not run yet (YouTube still at a `moved_from` time, in the future)
+    stays pending. Changes `plan`; -> the items taken over: [{"file", "from", "to"}]."""
+    taken = []
+    for p in plan:
+        done = ledger.get(key(p["file"])) if isinstance(p.get("file"), str) else None
+        if not done or not done.get("id") or not done.get("publishAt"):
+            continue
+        there = at({"file": p["file"], "publishAt": done["publishAt"]})
+        if there != at(p):
+            ours = [at({"file": p["file"], "publishAt": t}) for t in p.get("moved_from", [])]
+            if there in ours and there > utc(now):
+                continue
+            taken.append({"file": p["file"], "from": p["publishAt"], "to": zulu(there)})
+            p["publishAt"] = zulu(there)
+        p.pop("moved_from", None)
+    return taken
+
+
 def pending_reschedules(plan, ledger, now, moved=(), key=str):
-    """Every upload whose time on YouTube differs from the plan's, so a command that was never run is printed again.
+    """Every upload that WE moved and YouTube still holds at a former time (`moved_from`), so a command that was never
+    run is printed again. A difference of any other kind was made by hand and gets no command (see sync_ledger).
     ledger = yt_upload's, its keys passed through `key`. A time that has passed cannot be moved. An entry without a
     time can only be judged by `moved`, the files displaced just now."""
     out = []
@@ -161,7 +189,8 @@ def pending_reschedules(plan, ledger, now, moved=(), key=str):
         when = at(p)
         if done.get("publishAt"):
             there = at({"file": p["file"], "publishAt": done["publishAt"]})
-            if there == when or there <= utc(now):
+            ours = [at({"file": p["file"], "publishAt": t}) for t in p.get("moved_from", [])]
+            if there == when or there <= utc(now) or there not in ours:
                 continue
         elif p["file"] not in moved:
             continue
