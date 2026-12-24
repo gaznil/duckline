@@ -32,6 +32,8 @@ NETWORK = {"curl", "wget", "invoke-webrequest", "invoke-restmethod", "iwr", "irm
 READERS = {"cat", "grep", "egrep", "fgrep", "rg", "head", "tail", "wc", "ls", "less", "more", "diff", "type", "git"}
 WRITERS = {"tee", "cp", "mv", "rm", "rmdir", "del", "copy", "move", "install", "ln", "truncate", "dd", "rsync",
            "touch", "remove-item"}
+COPIERS = {"cp", "ln", "rsync", "install"}     # their sources are only read
+WORK_DIRS = {"stills", "frames", "tmp", "assets", "video"}      # job folders that hold no state
 SHELLS = {"bash", "sh", "zsh", "cmd", "powershell", "pwsh", "eval"}
 PREFIXES = {"{", "!", "then", "do", "else", "elif", "if", "while", "until", "sudo", "env", "time", "nohup",
             "command", "exec", "xargs", "timeout", "nice"}
@@ -139,6 +141,18 @@ def _code(text):
     return f"blocked for makers: `{hit.group(0)}` (the main session does this)" if hit else None
 
 
+def _written(cmd, args):
+    """The arguments a command can change: every one, except the sources of a copy or a link."""
+    if cmd not in COPIERS or (cmd == "install" and "-d" in args):
+        return args
+    if cmd != "rsync":                              # its -t means "keep times", not a target folder
+        for n, a in enumerate(args):
+            m = re.match(r"(?:--target-directory(?:=|$)|-[A-Za-z]*t)(.*)", a)
+            if m:
+                return [m.group(1)] if m.group(1) else args[n + 1:n + 2]
+    return [a for a in args if not a.startswith("-")][-1:]
+
+
 def _segment(words, targets):
     for t in targets:
         if _protected(t):
@@ -179,11 +193,14 @@ def _segment(words, targets):
                     return why
     edits = cmd == "sed" and any(a.startswith(("-i", "--in-place")) for a in low)
     if cmd in WRITERS or edits:
-        for a in args:
+        for a in _written(cmd, args):
             path = re.sub(r"^of=", "", a)
             if _protected(path):
                 return f"blocked for makers: `{cmd}` on {path}, a pipeline file (reading it is fine)"
             name = path.rsplit("/", 1)[-1].lower()
+            folder = posixpath.normpath(posixpath.dirname(path)).rsplit("/", 1)[-1].lower()
+            if name == "*" and folder in WORK_DIRS:
+                continue
             if re.search(r"[*?\[]", name) and (name.startswith(("job.", "job*", "checks-", "checks*")) or any(
                     fnmatch(n, name) for n in ("job.json", "job.lock", "checks-x-r1.json"))):
                 return f"blocked for makers: `{cmd} {path}` would hit the job's state files"

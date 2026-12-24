@@ -408,5 +408,52 @@ class CardReviewTest(unittest.TestCase):
                 self.assertIn(word, self.card(name), f"{name}: {word}")
 
 
+
+class Review2Test(unittest.TestCase):
+    def bash(self, cmd):
+        from tools.pipeline import maker_guard as G
+        return G.verdict({"tool_name": "Bash", "tool_input": {"command": cmd}})
+
+    def test_a_copy_source_is_a_read(self):
+        for cmd in ("cp .claude/skills/sos-select/kit/cover.html jobs/j/cover.html", "cp pipeline/specs/probe.md jobs/j/",
+                    "cp -r .claude/skills/sos-select/kit jobs/j/video", "cp -t jobs/j pipeline/specs/probe.md RULES.md",
+                    "install --target-directory=jobs/j RULES.md", "rsync -t pipeline/specs/probe.md jobs/j/",
+                    "ln -s pipeline/specs/probe.md jobs/j/probe.md"):
+            self.assertIsNone(self.bash(cmd), cmd)
+        for cmd in ("cp x.json jobs/j/job.json", "cp x pipeline/agents/", "cp x RULES.md -f", "mv jobs/j/job.json y",
+                    "mv pipeline/specs/probe.md jobs/j/", "rm pipeline/specs/probe.md", "cp -t pipeline/agents x y",
+                    "cp -tpipeline/agents x", "cp --target-directory=tools/pipeline x",
+                    "cp --target-directory tools/sos x", "install -m 644 x tools/pipeline/y.py",
+                    "ln -sf x .claude/y", "rsync -a x pipeline/workflows/"):
+            self.assertIsNotNone(self.bash(cmd), cmd)
+
+    def test_a_bare_star_is_state_only_where_state_can_be(self):
+        for cmd in ("rm jobs/j/stills/*", "rm -f jobs/j/frames/*", "rm jobs/j/tmp/*", "rm jobs/j/assets/*",
+                    "rm jobs/j/video/*", "cp jobs/j/video/assets/* d/", "mv jobs/j/stills/* jobs/j/tmp/"):
+            self.assertIsNone(self.bash(cmd), cmd)
+        for cmd in ("rm jobs/j/*", "rm *", "rm jobs/j/job.*", "rm jobs/j/stills/../*", "rm jobs/j/stills/job.*",
+                    "mv jobs/j/* d/"):
+            self.assertIsNotNone(self.bash(cmd), cmd)
+
+    def test_example_hooks_invent_no_number(self):
+        for name, facts_of in (("script", lambda t, out: out["script"]),
+                               ("hooks", lambda t, out: re.search(r'owner said: "([^"]+)"', t).group(1))):
+            text = card_text(name)
+            out = json.loads(re.search(r"```json\n(.*?)\n```", text, re.S).group(1))
+            facts = facts_of(text, out)
+            units = dict(re.findall(r"(\d+) (hour|minute|day|second)", facts))      # "down to 5" has none of its own
+            for line in [h["text"] for h in out["hooks"]] + out["post_captions"]:
+                for n, unit in re.findall(r"(\d+)(?: (hour|minute|day|second))?", line):
+                    self.assertIn(n, re.findall(r"\d+", facts), f"{name}: {line}")
+                    if unit and n in units:
+                        self.assertEqual(unit, units[n], f"{name}: {line}")
+
+    def test_the_proof_sheet_covers_the_whole_video(self):
+        card = card_text("render")
+        self.assertNotIn("fps=1/4", card)
+        self.assertIn('"fps=12/<seconds>,scale=270:-1,tile=4x3"', card)
+        self.assertIn("format=duration", card)
+
+
 if __name__ == "__main__":
     unittest.main()

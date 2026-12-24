@@ -11,8 +11,9 @@ The ONE final render of the approved stills, then measured proof. No LLM critic.
 2. `npx hyperframes render <job>/video --output <job>/render.mp4` once (root `data-duration` is already static).
 3. Mix to `lufs_target` (ffmpeg from config `ffmpeg_dir` when set):
    `ffmpeg -y -i <job>/render.mp4 -c:v copy -af loudnorm=I=-14:TP=-1.5:LRA=11 -ar 48000 <job>/final.mp4`
-4. Proof sheet, one frame every 4 s:
-   `ffmpeg -y -i <job>/final.mp4 -vf "fps=1/4,scale=270:-1,tile=4x3" -frames:v 1 <job>/proof.png`
+4. Proof sheet, 12 frames spread over the whole video. `<seconds>` = its length:
+   `ffprobe -v error -show_entries format=duration -of csv=p=0 <job>/final.mp4`, then
+   `ffmpeg -y -i <job>/final.mp4 -vf "fps=12/<seconds>,scale=270:-1,tile=4x3" -frames:v 1 <job>/proof.png`
 5. `cli check <job> render --output '{"video": "<job>/final.mp4", "proof": {"sheet": "<job>/proof.png"}}'` then
    `cli record <job> render --output <same>`.
 6. A failed check names its `fix`: `remix` -> steps 3-5 again from `render.mp4` (no re-render); `rewind:storyboard`
