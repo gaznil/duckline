@@ -12,6 +12,7 @@
     "./.claude/skills/sos-create",
     "./.claude/skills/sos-inbox",
     "./.claude/skills/sos-learn",
+    "./.claude/skills/sos-pipeline",
     "./.claude/skills/sos-publish",
     "./.claude/skills/sos-radar",
     "./.claude/skills/sos-research",
