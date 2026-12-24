@@ -1,6 +1,54 @@
+import os
+import tempfile
 import unittest
+from pathlib import Path
+from unittest import mock
 
 from tools.pipeline import env
+
+
+class Runnable(unittest.TestCase):
+    """The real file checks, on real temp files: what the machine cannot run is not "found"."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = Path(tmp.name)
+
+    def file(self, name):
+        path = self.dir / name
+        path.write_text("#!/bin/sh\n")
+        path.chmod(0o755)
+        return str(path)
+
+    def find(self):
+        return env.find_tool("ffmpeg", {"ffmpeg_dir": str(self.dir)}, which=lambda n: None)
+
+    def chrome(self, path):
+        return env.find_chrome({"chrome_bin": path}, which=lambda n: None, env={})
+
+    def test_folders_are_not_tools(self):
+        (self.dir / "ffmpeg").mkdir()
+        (self.dir / "ffmpeg.exe").mkdir()
+        self.assertIsNone(self.find())
+        self.assertIsNone(self.chrome(str(self.dir)))
+
+    def test_windows_wants_an_exe_not_a_shell_shim(self):
+        with mock.patch.object(env, "WINDOWS", True):
+            shim = self.file("ffmpeg")
+            self.assertIsNone(self.find())
+            self.assertIsNone(self.chrome(shim))
+            exe = self.file("ffmpeg.exe")
+            self.assertEqual((self.find(), self.chrome(exe)), (exe, exe))
+
+    def test_elsewhere_needs_the_executable_bit(self):
+        path = self.file("ffmpeg")
+        with mock.patch.object(env, "WINDOWS", False):
+            with mock.patch("os.access", return_value=False):
+                self.assertIsNone(self.find())
+                self.assertIsNone(self.chrome(path))
+            with mock.patch("os.access", return_value=True):
+                self.assertEqual((self.find(), self.chrome(path)), (path, path))
 
 
 class Env(unittest.TestCase):

@@ -1,3 +1,6 @@
+import subprocess
+import sys
+import tempfile
 import unittest
 from types import SimpleNamespace
 
@@ -46,6 +49,25 @@ class DoctorTest(unittest.TestCase):
                             find_spec=lambda n: None, version=(3, 13, 0))
         self.assertEqual(table[-1]["detail"], "unknown config key 'x'")
         self.assertFalse(doctor.ok_for_pipeline(table))
+
+    def test_node_runs_by_the_path_which_found(self):
+        seen = []
+
+        def run(cmd, **kw):
+            seen.append(cmd[0])
+            return SimpleNamespace(returncode=0, stdout="v22.0.0", stderr="")
+        doctor.rows(which=lambda n: "/x/" + n, run=run, find_spec=lambda n: None, exists=lambda p: False, environ={})
+        self.assertEqual(seen, ["/x/node", "/x/npx"])
+
+    def test_undecodable_output_is_still_read(self):
+        code = "import sys; sys.stdout.buffer.write(bytes([0x81, 0x8d, 0xff]) + b' v1')"
+        self.assertIn("v1", doctor._version(subprocess.run, [sys.executable, "-X", "utf8", "-c", code]) or "")
+
+    def test_a_folder_is_not_an_installed_tool(self):
+        with tempfile.TemporaryDirectory() as d:
+            table = doctor.rows(cfg={"chrome_bin": d}, which=lambda n: None, run=fake_run({}),
+                                find_spec=lambda n: None, environ={})
+        self.assertEqual({r["name"]: r["status"] for r in table}["chrome"], "MISSING")
 
     def test_node_major(self):
         self.assertEqual(doctor.node_major("v22.3.0"), 22)

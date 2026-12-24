@@ -5,6 +5,7 @@ import os
 import shutil
 from pathlib import Path
 
+WINDOWS = os.name == "nt"
 CHROMES = ("chrome", "google-chrome", "google-chrome-stable", "chromium", "chromium-browser", "msedge")
 INSTALL = {
     "ffmpeg": "install FFmpeg (winget install Gyan.FFmpeg / brew install ffmpeg / apt install ffmpeg) "
@@ -21,6 +22,15 @@ class ToolMissing(OSError):
         self.tool = name
 
 
+def runnable(path):
+    """A file this machine can run. Not a folder; on Windows not an extensionless shell shim."""
+    if not os.path.isfile(path):
+        return False
+    if WINDOWS:
+        return str(path).lower().endswith((".exe", ".cmd", ".bat", ".com"))
+    return os.access(path, os.X_OK)
+
+
 def chrome_paths(env=os.environ):
     """The usual install folders, after PATH: Windows Program Files, macOS /Applications."""
     out = []
@@ -35,7 +45,7 @@ def chrome_paths(env=os.environ):
     return out
 
 
-def find_chrome(cfg=None, which=shutil.which, exists=os.path.exists, env=os.environ):
+def find_chrome(cfg=None, which=shutil.which, exists=runnable, env=os.environ):
     """config chrome_bin, then PATH, then the usual install folders. None when nothing is found."""
     given = (cfg or {}).get("chrome_bin")
     if given:
@@ -53,11 +63,12 @@ def chrome(cfg=None, **kw):
     return found
 
 
-def find_tool(name, cfg=None, which=shutil.which, exists=os.path.exists):
+def find_tool(name, cfg=None, which=shutil.which, exists=runnable):
     """ffmpeg / ffprobe: config ffmpeg_dir first (owner PCs where PATH holds a stale folder), then PATH."""
     folder = (cfg or {}).get("ffmpeg_dir")
     if folder:
-        for cand in (Path(folder) / name, Path(folder) / f"{name}.exe"):
+        for file in (f"{name}.exe",) if WINDOWS else (name, f"{name}.exe"):
+            cand = Path(folder) / file
             if exists(str(cand)):
                 return str(cand)
         return None

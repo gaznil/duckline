@@ -2,6 +2,8 @@
 
 Secrets live OUTSIDE the repo in $SOS_HOME (default ~/.social-os): client_secret.json = Desktop-type OAuth
 client, token.json = created by `auth`. Nothing here is committed.
+The upload ledger lives there too: pointing SOS_HOME at a folder without yt_uploaded.json forgets what was
+already uploaded.
 
 Commands:
   python -m tools.sos.yt_upload auth
@@ -13,12 +15,15 @@ PLAN.json = list of {"file": "videos/a.mp4", "title": "...", "description": "...
                      "lang": "en" (optional, default $SOS_YT_LANG or en),
                      "is_ai_generated": false (optional; true sets status.containsSyntheticMedia)}
 Pipeline items carry "source": "pipeline" and "fresh": true; upload them with --limit 1 (one fresh video a day).
+publishAt must be UTC (ends in Z) and at least 5 minutes ahead: YouTube publishes a past one at once.
 Each upload is private + status.publishAt (YouTube flips it public by itself). Done files are logged in
 LEDGER (same folder) so a re-run never uploads twice. Google limit: 100 uploads/day (own bucket, 1 unit each).
 """
 import json
 import os
+import re
 import sys
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 SECRETS = Path(os.environ.get("SOS_HOME") or Path.home() / ".social-os")
@@ -27,6 +32,38 @@ CLIENT = SECRETS / "client_secret.json"
 TOKEN = SECRETS / "token.json"
 LEDGER = SECRETS / "yt_uploaded.json"
 SCOPES = ["https://www.googleapis.com/auth/youtube"]
+MIN_LEAD = timedelta(minutes=5)
+UTC_ISO = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d(:\d\d(\.\d+)?)?Z", re.ASCII)
+
+
+def _utc(text):
+    """Strict UTC ISO ending in Z -> datetime; anything else raises ValueError."""
+    if not isinstance(text, str) or not UTC_ISO.fullmatch(text):
+        raise ValueError(f"'{text}' is not UTC ISO ending in Z, e.g. 2026-12-21T12:30:00Z")
+    return datetime.fromisoformat(text)     # also refuses month 13 and the like
+
+
+def _check_future(text, now, what):
+    """Stop the run unless text is a UTC time at least MIN_LEAD ahead: a past publishAt publishes at once."""
+    try:
+        at = _utc(text)
+    except ValueError as e:
+        sys.exit(f"{what}: publishAt '{text}' refused: {e}")
+    if at - (now or datetime.now(timezone.utc)) < MIN_LEAD:
+        sys.exit(f"{what}: publishAt '{text}' is not at least 5 minutes in the future; "
+                 "YouTube would publish the video at once")
+
+
+def _key(path):
+    """One key per file: a/b, a\\b and the absolute path are the same video."""
+    return os.path.normcase(os.path.abspath(path.replace("\\", "/")))
+
+
+def _save_ledger(done):
+    """Temp file + replace: a crash mid-write never leaves a half ledger (which would upload again)."""
+    tmp = LEDGER.with_name(LEDGER.name + ".tmp")
+    tmp.write_text(json.dumps(done, indent=1), encoding="utf-8")
+    os.replace(tmp, LEDGER)
 
 
 def _creds():
@@ -49,10 +86,18 @@ def auth():
     print("Saved token:", TOKEN)
 
 
-def upload(plan_path, limit, go):
+def upload(plan_path, limit, go, now=None):
     plan = json.loads(Path(plan_path).read_text(encoding="utf-8"))
     done = json.loads(LEDGER.read_text(encoding="utf-8")) if LEDGER.exists() else {}
-    todo = [p for p in plan if p["file"] not in done][:limit]
+    seen, todo = {_key(k) for k in done}, []
+    for p in plan:
+        if _key(p["file"]) not in seen:
+            seen.add(_key(p["file"]))
+            todo.append(p)
+    todo = todo[:limit]
+    for p in todo:      # every date is checked before anything is sent
+        if "publishAt" in p:
+            _check_future(p["publishAt"], now, p["file"])
     print(f"{len(todo)} to upload ({len(done)} already done). {'LIVE' if go else 'DRY RUN, nothing sent'}")
     if not go:
         for p in todo:
@@ -79,7 +124,7 @@ def upload(plan_path, limit, go):
         while resp is None:
             _, resp = req.next_chunk()
         done[p["file"]] = {"id": resp["id"], "publishAt": p["publishAt"]}
-        LEDGER.write_text(json.dumps(done, indent=1), encoding="utf-8")
+        _save_ledger(done)
         print("uploaded", resp["id"], p["title"], "->", p["publishAt"])
         if p.get("playlist") in lists:  # optional: playlist title (made by yt_channel)
             yt.playlistItems().insert(part="snippet", body={"snippet": {
@@ -92,15 +137,16 @@ READ_ONLY = ("uploadStatus", "failureReason", "rejectionReason", "madeForKids")
 def reschedule_body(video_id, current_status, publish_at):
     """videos.update(part="status") REPLACES the whole status part, so re-send every current writable field
     (license, embeddable, publicStatsViewable, containsSyntheticMedia...) and drop the read-only ones."""
-    if not publish_at.endswith("Z"):
-        raise ValueError("publish_at must be UTC ISO ending in Z, e.g. 2026-12-21T12:30:00Z")
+    _utc(publish_at)        # format only; reschedule() also requires a future time
     status = {k: v for k, v in (current_status or {}).items() if k not in READ_ONLY}
     status.update(privacyStatus="private", publishAt=publish_at)
-    status.setdefault("selfDeclaredMadeForKids", False)
+    if current_status is None:      # no status to re-send; a real one is never given a value it did not have
+        status["selfDeclaredMadeForKids"] = False
     return {"id": video_id, "status": status}
 
 
-def reschedule(video_id, publish_at, go):
+def reschedule(video_id, publish_at, go, now=None):
+    _check_future(publish_at, now, f"video {video_id}")
     print(("LIVE" if go else "DRY RUN, nothing sent"), "reschedule", video_id, "->", publish_at)
     if not go:
         return
@@ -109,12 +155,15 @@ def reschedule(video_id, publish_at, go):
     items = yt.videos().list(part="status", id=video_id).execute().get("items", [])
     if not items:
         sys.exit(f"video {video_id} not found on this channel")
+    privacy = items[0]["status"].get("privacyStatus")
+    if privacy != "private":
+        sys.exit(f"video {video_id} is {privacy or 'of unknown privacy'}, not private: only a waiting video can move")
     yt.videos().update(part="status", body=reschedule_body(video_id, items[0]["status"], publish_at)).execute()
     done = json.loads(LEDGER.read_text(encoding="utf-8")) if LEDGER.exists() else {}
     for v in done.values():
         if v.get("id") == video_id:
             v["publishAt"] = publish_at
-    LEDGER.write_text(json.dumps(done, indent=1), encoding="utf-8")
+    _save_ledger(done)
 
 
 if __name__ == "__main__":

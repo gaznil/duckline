@@ -28,7 +28,7 @@ OPTIONAL = {"faster_whisper", "tzdata", "stt"}
 
 def _version(run, cmd):
     try:
-        out = run(cmd, capture_output=True, text=True, timeout=60)
+        out = run(cmd, capture_output=True, text=True, errors="replace", timeout=60)
     except (OSError, subprocess.SubprocessError):
         return None
     return (out.stdout or out.stderr).strip() if out.returncode == 0 else None
@@ -42,7 +42,7 @@ def node_major(text):
 
 
 def rows(cfg_error=None, cfg=None, which=shutil.which, run=subprocess.run,
-         find_spec=importlib.util.find_spec, version=sys.version_info, exists=os.path.exists, environ=os.environ):
+         find_spec=importlib.util.find_spec, version=sys.version_info, exists=env.runnable, environ=os.environ):
     """One row per tool: {name, status OK|MISSING, need required|video|optional, detail, install}.
     cfg = the loaded config (or None when it failed to load): chrome_bin, ffmpeg_dir and stt are read from it."""
     cfg = cfg or {}
@@ -58,7 +58,7 @@ def rows(cfg_error=None, cfg=None, which=shutil.which, run=subprocess.run,
     for tool in ("ffmpeg", "ffprobe"):
         found = env.find_tool(tool, cfg, which=which, exists=exists)
         add(tool, bool(found), found or "")
-    node = _version(run, ["node", "--version"]) if which("node") else None
+    node = _version(run, [which("node"), "--version"]) if which("node") else None
     add("node", node_major(node) is not None and node_major(node) >= 22, node or "")
     hf = _version(run, [which("npx"), "--no-install", "hyperframes", "--version"]) if which("npx") else None
     add("hyperframes", hf is not None, hf or "")
