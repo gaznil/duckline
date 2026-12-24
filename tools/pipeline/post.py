@@ -80,8 +80,38 @@ def load_plan(path):
     return plan
 
 
-def _uri(path):
-    return Path(path).resolve().as_uri() if path else "(none)"
+def absolute(path, bases=()):
+    """A file named by a job as an absolute path: a relative one is looked for under each base (the job folder,
+    then the project), never just under the folder the command happens to run in."""
+    if not path or Path(path).is_absolute():
+        return path
+    found = next((Path(b) / path for b in bases if (Path(b) / path).exists()), None)
+    return str((found or Path(bases[0] if bases else ".") / path).resolve())
+
+
+def _uri(path, bases):
+    return Path(absolute(path, bases)).resolve().as_uri() if path else "(none)"
+
+
+def own_sends(job):
+    """What this job may have sent: every ledger entry that is not `failed`."""
+    return [{**{k: s.get(k) for k in ("target", "status", "id", "at")}, "job": job["id"]}
+            for s in job["data"].get("sent") or [] if s.get("status") != "failed"]
+
+
+def earlier_sends(job, open_job):
+    """The job's `already_sent`, brought up to date from the jobs it was copied from (`from_job`), so a send made
+    after the copy is named too. open_job(id) -> that job, or None when it is gone (what was copied then stays)."""
+    entries = list(job["data"].get("already_sent") or [])
+    source, seen = job["data"].get("from_job"), {job.get("id")}
+    while source and source not in seen:
+        seen.add(source)
+        old = open_job(source)
+        if old is None:
+            break
+        entries = [e for e in entries if e.get("job") != source] + own_sends(old)
+        source = old["data"].get("from_job")
+    return entries
 
 
 def _earlier_lines(data):
@@ -97,9 +127,10 @@ def _earlier_lines(data):
             for target, (_, e) in best.items()]
 
 
-def release_message(job, cfg, now=None, probe=True):
+def release_message(job, cfg, now=None, probe=True, bases=()):
     """One message, one question: everything the owner needs to say yes once for every platform.
-    probe = the preset's `probe` (checks.job_preset(root, cfg, job).get("probe", True)): false adds the "boxes not measured" note (F6)."""
+    probe = the preset's `probe` (checks.job_preset(root, cfg, job).get("probe", True)): false adds the "boxes not
+    measured" note (F6). bases = where a relative file name is looked for (see `absolute`)."""
     now = now or datetime.now(timezone.utc)
     d, post = job["data"], job["data"]["post"]
     tz = parse_tz(cfg["timezone"])
@@ -117,8 +148,8 @@ def release_message(job, cfg, now=None, probe=True):
     ai = post["ai_disclosure"]
     dm = post.get("dm") or {}
     lines = [f"Ready to post: {d.get('topic', job['id'])}",
-             f"Video: {_uri(post.get('video'))}",
-             f"Cover: {_uri(post.get('cover'))}",
+             f"Video: {_uri(post.get('video'), bases)}",
+             f"Cover: {_uri(post.get('cover'), bases)}",
              "Caption:", post["caption"],
              f"DM keyword: {post['keyword'] or 'none (reach post)'}",
              *([f"DM message: {dm['message']}"] if dm else []),
@@ -130,6 +161,16 @@ def release_message(job, cfg, now=None, probe=True):
              *_earlier_lines(d),
              "Post it everywhere listed? (yes / tell me what to change)"]
     return "\n".join(lines)
+
+
+def release_edit_errors(edits):
+    """At release the owner changes the post itself. Anything the post was built from (hook_index...) would be
+    accepted and then not be in what gets sent."""
+    other = sorted(set(edits or {}) - {"post"})
+    if not other:
+        return []
+    return [f"release approval cannot change {other}: change the text in `post` itself (--edits '{{\"post\": ...}}'), "
+            "or reject to an earlier step"]
 
 
 def _targets(job):
@@ -158,7 +199,8 @@ def _ig_id(job):
 
 def send_plan(job):
     """{"todo": targets to send now, "verify": targets left 'sending' by a crash: look the post up on the
-    platform first (posted -> `sent --status posted --id`), never send them blind again (E11),
+    platform first (posted -> `sent --status posted --id`), never send them blind again (E11); each carries the
+    `attempt` to give back to mark_sent when it is not there,
     "waiting": the Hub item and the DM until the IG reel is posted WITH its media id (F3): the hub piece is then
     `ig-<id>`, the same id sos-inbox would import, so the dashboard never holds the reel twice; the DM item gets
     `media_id`}.
@@ -179,6 +221,8 @@ def send_plan(job):
             continue
         item = {**t, "is_ai_generated": ai}
         verify = state.get(t["target"]) == "sending"
+        if verify:
+            item["attempt"] = _attempt(ledger[t["target"]])
         if t["target"] in (HUB, DM) and "instagram.reel" in names and not ig_id:
             plan["waiting"].append({**item, "until": "instagram.reel posted with its media id"})
             continue
@@ -191,6 +235,19 @@ def send_plan(job):
             item["dashboard_status"] = "approved" if t["route"] == "composio" else "handed_off"
         plan["verify" if verify else "todo"].append(item)
     return plan
+
+
+def hub_open(job):
+    """May this job's fresh item go into the YouTube plan? Raises unless the post has a Hub target, the owner said
+    yes and the reel is posted with its media id. False when the ledger already has it done."""
+    if HUB not in [t["target"] for t in _targets(job)]:
+        raise ValueError(f"job {job.get('id')} has no {HUB} target: its video is not for the YouTube plan")
+    if not job["data"]["post"].get("video"):
+        raise ValueError(f"job {job.get('id')} has no video: nothing to put in the YouTube plan")
+    plan = send_plan(job)
+    if any(t["target"] == HUB for t in plan["waiting"]):
+        raise ValueError(f"{HUB} waits until instagram.reel is posted with its media id")
+    return any(t["target"] == HUB for t in plan["todo"] + plan["verify"])
 
 
 def caption_hash(caption):
@@ -226,14 +283,21 @@ def pipeline_media_ids(jobs):
                    if s["target"].startswith("instagram.") and s["status"] == "posted" and s.get("id")})
 
 
-def mark_sent(job, target, status, ref=None, error=None, at=None, verified_absent=False):
+def _attempt(entry):
+    """How many times this target was marked sending (an entry that is `sending` counts at least once)."""
+    return entry.get("attempt") or (1 if entry.get("status") == "sending" else 0)
+
+
+def mark_sent(job, target, status, ref=None, error=None, at=None, verified_absent=None):
     """Ledger write. Call with status 'sending' right BEFORE each platform call, then the real result.
     `posted` is final (a repeat may only fill in a missing id); `handed_off` can only become `posted`;
     `failed` only follows sending, queued or nothing. sending / queued / handed_off need the release yes and a job
-    that is not stopped. The DM is not sent, handed off or posted before the IG reel has its media id.
+    that is not stopped. The DM and the Hub item are not sent, handed off or posted before the IG reel has its
+    media id.
     Record `failed` only when the platform answered with an error: a timeout or a crash stays `sending`.
-    verified_absent=True: the caller looked on the platform (or got an answer that proves nothing went out, like an
-    upload limit) and the post is not there. Only then may `sending` become `sending` or `queued`."""
+    verified_absent=N: the caller looked up attempt N on the platform (or got an answer that proves nothing went
+    out, like an upload limit) and the post is not there. Only then may `sending` become `sending` or `queued`,
+    and only while the entry is still at attempt N: of two runners recovering one crash, one gets through."""
     if status not in STATUSES:
         raise ValueError(f"status must be one of {STATUSES}")
     targets = [t["target"] for t in _targets(job)]
@@ -246,20 +310,26 @@ def mark_sent(job, target, status, ref=None, error=None, at=None, verified_absen
         raise ValueError(f"'{target}' is already {old}: it cannot become {status}")
     if old == "posted" and ref and prev.get("id") and ref != prev["id"]:
         raise ValueError(f"'{target}' is already posted with id '{prev['id']}', not '{ref}'")
-    if old == "sending" and status in ("sending", "queued") and not verified_absent:
+    attempt = _attempt(prev)
+    if status in ("sending", "queued") and verified_absent is not None:
+        if type(verified_absent) is not int or verified_absent != attempt:
+            raise ValueError(f"'{target}' is at attempt {attempt}, not {verified_absent!r}: it was sent again since "
+                             "you looked. Run send-plan and look it up again")
+    if old == "sending" and status in ("sending", "queued") and verified_absent is None:
         raise ValueError(f"'{target}' is already marked sending: look it up on the platform first. Found: record "
-                         f"`posted` with its id. Not found: repeat `{status}` with verified_absent")
+                         f"`posted` with its id. Not found: repeat `{status}` with verified_absent={attempt}")
     if status in ("sending", "queued", "handed_off"):
         _require_release(job)
         _refuse_stopped(job)
-    if (target == DM and status in ("sending", "handed_off", "posted") and "instagram.reel" in targets
+    if (target in (HUB, DM) and status in ("sending", "handed_off", "posted") and "instagram.reel" in targets
             and not _ig_id(job)):
-        raise ValueError(f"'{DM}' waits until instagram.reel is posted with its media id")
+        raise ValueError(f"'{target}' waits until instagram.reel is posted with its media id")
     if old == status and status in DONE:                    # a repeat keeps what it does not bring
         ref = ref or prev.get("id")
     at = prev["at"] if old == status == "posted" else at or datetime.now(timezone.utc).isoformat(timespec="seconds")
     ledger = [s for s in job["data"].get("sent", []) if s["target"] != target]
-    ledger.append({"target": target, "status": status, "id": ref, "error": error, "at": at})
+    ledger.append({"target": target, "status": status, "id": ref, "error": error, "at": at,
+                   "attempt": attempt + (status == "sending")})
     job["data"]["sent"] = ledger
     if status == "posted":
         job["data"].setdefault("published", {}).setdefault(target, at)

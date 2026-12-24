@@ -137,8 +137,18 @@ class ReviewFixes(unittest.TestCase):
     def test_chrome_probe_text_is_fully_unescaped(self):
         item = {"id": "a<b>&'c", "kind": "text", "x": 0, "y": 0, "w": 1, "h": 1, "font_px": 1}
         dom = '<pre id="probe">' + json.dumps([item]).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;") + "</pre>"
-        with mock.patch.object(K.subprocess, "run", return_value=mock.Mock(stdout=dom)):
+        with mock.patch.object(K.subprocess, "run", return_value=mock.Mock(stdout=dom, returncode=0)):
             self.assertEqual(K.chrome_rects("chrome", "index.html", 0), [item])
+
+    def test_a_crashed_or_hung_chrome_is_an_error_that_says_so(self):
+        dom = '<pre id="probe">[]</pre>'                        # even with a probe list on the way out
+        crash = mock.Mock(returncode=21, stdout=dom, stderr="GPU process died\n")
+        with mock.patch.object(K.subprocess, "run", return_value=crash):
+            with self.assertRaisesRegex(OSError, "chrome failed .exit 21.: GPU process died"):
+                K.chrome_rects("chrome", "index.html", 0)
+        with mock.patch.object(K.subprocess, "run", side_effect=K.subprocess.TimeoutExpired("chrome", 120)):
+            with self.assertRaisesRegex(OSError, "chrome timed out"):
+                K.chrome_rects("chrome", "index.html", 0)
 
     def test_a_failed_ffprobe_run_carries_its_last_line(self):
         done = mock.Mock(returncode=1, stdout="", stderr="banner\nx.mp4: Invalid data found\n")
@@ -307,7 +317,7 @@ class OtherChecks(unittest.TestCase):
         items = [{"id": "caption", "kind": "caption", "x": 90, "y": 1060, "w": 900, "h": 180, "font_px": 64},
                  {"id": "card-1", "kind": "card", "x": 90, "y": 380, "w": 900, "h": 420, "font_px": 44}]
         dom = '<html><pre id="probe">' + json.dumps(items).replace('"', "&quot;") + "</pre></html>"
-        with mock.patch.object(K.subprocess, "run", return_value=mock.Mock(stdout=dom)):
+        with mock.patch.object(K.subprocess, "run", return_value=mock.Mock(stdout=dom, returncode=0)):
             rects = K.chrome_rects("chrome", "index.html", 1.5)
         res = K.check_storyboard({"1.5": rects}, [0.1, 2.0, 4.0, 6.0], 8.0, K.parse_box(SPEC, "SAFE BOX"), CFG)
         self.assertEqual(res["failures"], [])

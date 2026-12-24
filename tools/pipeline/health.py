@@ -1,6 +1,8 @@
 """How each agent does across jobs, what each job cost, the results log line, and past winners for the critic.
 Demo jobs never count in the numbers or as winners; they are still logged."""
+import json
 from datetime import datetime, timezone
+from pathlib import Path
 
 from tools.pipeline.job import parse_dt
 
@@ -62,8 +64,43 @@ def log_line(job, now_iso):
 
 
 def _logged(line):
-    at = line.get("loggedAt")
-    return parse_dt(at) if at else datetime.min.replace(tzinfo=timezone.utc)
+    """When a line was logged; a time that cannot be read counts as the oldest."""
+    try:
+        return parse_dt(line.get("loggedAt"))
+    except (TypeError, ValueError):
+        return datetime.min.replace(tzinfo=timezone.utc)
+
+
+def read_log(path):
+    """(the lines of the results log, a warning for each line that cannot be read)."""
+    path = Path(path)
+    lines, warnings = [], []
+    text = path.read_text(encoding="utf-8-sig") if path.exists() else ""
+    for n, raw in enumerate(text.split("\n"), 1):          # not splitlines: U+2028 may sit inside a JSON string
+        if not raw.strip():
+            continue
+        try:
+            line = json.loads(raw)
+        except ValueError:
+            line = None
+        if isinstance(line, dict):
+            lines.append(line)
+        else:
+            warnings.append(f"{path.name} line {n} is not a JSON object: skipped")
+    return lines, warnings
+
+
+def append_log(path, line):
+    """One line per call, on its own line even when an earlier write was cut off."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "a+b") as f:
+        end = f.seek(0, 2)
+        if end:
+            f.seek(end - 1)
+            if f.read(1) != b"\n":
+                f.write(b"\n")
+        f.write((json.dumps(line, ensure_ascii=False) + "\n").encode("utf-8"))
 
 
 def top_winners(lines, agent, account=None, n=1):

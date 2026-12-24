@@ -162,7 +162,7 @@ class GuardTest(unittest.TestCase):
         mark_sent(j, "instagram.reel", "posted", ref="M1", at="2026-12-20T12:00:00+00:00")
         mark_sent(j, "instagram.reel", "posted", at="2026-12-20T13:00:00+00:00")             # keeps the id
         self.assertEqual(j["data"]["sent"], [{"target": "instagram.reel", "status": "posted", "id": "M1",
-                                              "error": None, "at": "2026-12-20T10:05:00+00:00"}])
+                                              "error": None, "at": "2026-12-20T10:05:00+00:00", "attempt": 0}])
         self.assertEqual(j["data"]["published"]["instagram.reel"], "2026-12-20T10:05:00+00:00")
         self.assertEqual(j["data"]["published_at"], "2026-12-20T10:05:00+00:00")
         self.refused(j, "instagram.reel", "posted", ref="M2")
@@ -244,13 +244,21 @@ class GuardTest(unittest.TestCase):
         self.refused(j, "instagram.reel", "sending")                       # B
         with self.assertRaisesRegex(ValueError, "look it up.*verified_absent"):
             mark_sent(j, "instagram.reel", "sending")
-        mark_sent(j, "instagram.reel", "sending", verified_absent=True)    # looked: not on the platform
+        for wrong in (True, 0, 2):                                         # not the attempt that was looked up
+            self.refused(j, "instagram.reel", "sending", verified_absent=wrong)
+        mark_sent(j, "instagram.reel", "sending", verified_absent=1)       # looked: not on the platform
+        self.refused(j, "instagram.reel", "sending", verified_absent=1)    # B looked at attempt 1 too: too late
+        self.assertEqual(send_plan(j)["verify"][0]["attempt"], 2)
+        mark_sent(j, "instagram.reel", "failed")
+        self.refused(j, "instagram.reel", "sending", verified_absent=1)
+        mark_sent(j, "instagram.reel", "sending")
+        self.assertEqual(send_plan(j)["verify"][0]["attempt"], 3)
 
     def test_queued_after_sending_needs_proof(self):                       # fix 2
         j = self.job()
         mark_sent(j, "instagram.reel", "sending")
         self.refused(j, "instagram.reel", "queued")
-        mark_sent(j, "instagram.reel", "queued", verified_absent=True)
+        mark_sent(j, "instagram.reel", "queued", verified_absent=1)
         for status in ("posted", "handed_off", "failed"):
             j = self.job()
             mark_sent(j, "instagram.reel", "sending")

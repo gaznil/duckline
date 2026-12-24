@@ -62,6 +62,10 @@ class HealthTest(unittest.TestCase):
         self.assertEqual([(g["job"], g["output"]) for g in top_winners(lines, "script", n=5)],
                          [("b", "b"), ("a", "a2")])
 
+    def test_a_line_with_an_unreadable_time_counts_as_the_oldest(self):
+        lines = [{"job": n, "loggedAt": at, "verdict": {"score": 2.0}, "outputs": {"script": n}}
+                 for n, at in (("bad", "yesterday"), ("num", 7), ("good", "2026-12-20T10:00:00+00:00"))]
+        self.assertEqual(top_winners(lines, "script", n=3)[0]["job"], "good")
 
 if __name__ == "__main__":
     unittest.main()

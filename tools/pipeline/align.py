@@ -71,6 +71,34 @@ def _fill(spans, first, last):
         i = right
 
 
+def transcribe(kit, media_path, cfg, text, duration):
+    """Speech-to-text through the preset kit's stt.py. `kit` = that module; a failure of the chosen engine raises.
+    `stt: none` = evenly timed script words, which the owner has to check."""
+    if cfg["stt"] == "none":
+        return {**kit.from_text(text, duration), "needs_yes": True}
+    return kit.transcribe(media_path, cfg["stt"], cfg["scribe_model"], cfg["whisper_model"],
+                          cfg["speech_language"], script=text, duration=duration)
+
+
+def word_clock(stt, script, spoken, cfg, duration=None):
+    """The words.json content. spoken mode: the words said (`spoken`, else the script) with their times.
+    translated mode (E4): the script's lines, in the caption language, over the speech segments. Script-timed
+    words (no engine) have no segments: the lines then share the whole clip, and the owner is asked."""
+    if cfg["caption_mode"] != "translated":
+        res = {"mode": "word", **align_words(spoken or script, stt["words"], cfg["align_min_match"])}
+    else:
+        lines = [ln for ln in script.splitlines() if ln.strip()]
+        segments = stt.get("segments") or []
+        if not segments and stt.get("needs_yes") and duration:
+            segments = [{"start": 0.0, "end": float(duration), "words": len(words(spoken or script))}]
+        timed = spread_lines(lines, segments)
+        if not timed:
+            raise ValueError("the script has no caption lines to time")
+        res = {"mode": "phrase", "lines": timed, "match": None, "wer": None, "words": segments, "needs_yes": False}
+    res["needs_yes"] = bool(res["needs_yes"] or stt.get("needs_yes"))
+    return res
+
+
 def align_words(script_text, stt_words, min_match):
     """stt_words = [{"text","start","end"}] (word level). Script words keep their punctuation (captions break on it).
     Returns {words: [{text,start,end,matched}], match, wer, needs_yes}."""

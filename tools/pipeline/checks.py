@@ -418,10 +418,14 @@ def chrome_rects(chrome, html, t):
     """Load html?t=<t>&probe=1 headless; the page writes its probe list (pipeline/specs/probe.md) into
     <pre id="probe">."""
     url = Path(html).resolve().as_uri() + f"?t={t}&probe=1"
-    dom = subprocess.run([chrome, "--headless=new", "--disable-gpu", "--hide-scrollbars", "--window-size=1080,1920",
-                          "--virtual-time-budget=5000", "--dump-dom", url], capture_output=True, text=True,
-                         encoding="utf-8", timeout=120).stdout
-    m = re.search(r'<pre id="probe">(.*?)</pre>', dom or "", re.S)
+    try:
+        done = subprocess.run([chrome, "--headless=new", "--disable-gpu", "--hide-scrollbars",
+                               "--window-size=1080,1920", "--virtual-time-budget=5000", "--dump-dom", url],
+                              capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
+    except subprocess.TimeoutExpired:
+        raise OSError(f"chrome timed out after 120 s on {html} at t={t}") from None
+    _check_exit("chrome", done)
+    m = re.search(r'<pre id="probe">(.*?)</pre>', done.stdout or "", re.S)
     if not m:
         raise ValueError(f"no probe output from {html} at t={t}: does the page support ?probe=1?")
     return parse_probe(json.loads(unescape(m.group(1))))

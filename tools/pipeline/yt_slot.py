@@ -132,6 +132,23 @@ def retry_slot(plan, file, now, tz, cutoff="16:00", slot="18:00", min_lead=timed
     return {"slot": new, "moved": moved}
 
 
+def schedule(plan, item, job_id, approved_at, now, tz, cutoff="16:00", slot="18:00"):
+    """The slot of one fresh video, and `item` put into the plan when one is given. A job or file that is already
+    there changes nothing (F7). -> {"slot": ISO, "displaced", "already", "added"}."""
+    if item is not None:
+        errs = item_errors(item)
+        if errs:
+            raise ValueError("; ".join(errs))
+    wanted = (item or {}).get("job") or job_id
+    have = fresh_of(plan, wanted, (item or {}).get("file"))
+    if have and not (wanted and have.get("job") and have["job"] != wanted):
+        return {"slot": have["publishAt"], "displaced": [], "already": True, "added": False}
+    base = slot_base(approved_at, now)                         # never a past slot (G1)
+    when = fresh_slot(base, plan, tz, cutoff, slot)
+    moved = add_fresh(plan, item, when, tz) if item is not None else []
+    return {"slot": when.isoformat(), "displaced": moved, "already": False, "added": item is not None}
+
+
 def reschedules(moved, ledger):
     """Displaced reposts that are ALREADY on YouTube (in yt_upload's ledger {file: {"id", "publishAt"}}) must be
     moved there too: one `yt_upload reschedule` each (F8). Not-yet-uploaded ones just upload at the new time."""
