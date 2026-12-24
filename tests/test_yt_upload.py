@@ -66,6 +66,11 @@ class Fake(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.dir = Path(tmp.name)
         self.ledger = self.dir / "yt_uploaded.json"
+        self.addCleanup(os.chdir, os.getcwd())      # runs before the temp folder is removed
+        os.chdir(self.dir)
+        (self.dir / "videos").mkdir()
+        for name in ("a.mp4", "b.mp4", "good.mp4", "bad.mp4", "new.mp4", "videos/a.mp4", "videos/b.mp4"):
+            (self.dir / name).write_bytes(b"video")
         self.use(FakeYouTube())
         discovery, http = ModuleType("googleapiclient.discovery"), ModuleType("googleapiclient.http")
 
@@ -115,8 +120,30 @@ class Upload(Fake):
                 with self.subTest(when=when, go=go), self.assertRaises(SystemExit) as e:
                     self.quiet(Y.upload, self.plan(item("good.mp4"), item("bad.mp4", when)), 100, go)
                 self.assertIn("bad.mp4", str(e.exception))
-                self.assertIn(str(when), str(e.exception))
+                self.assertIn(str(when) if when else "no publishAt", str(e.exception))
                 self.assertEqual((self.yt.builds, self.yt.inserted), (0, []))
+
+    def test_bad_item_stops_the_whole_batch(self):
+        good = item("good.mp4")
+        bad = {"no publishAt": {"file": "bad.mp4", "title": "t"}, "null publishAt": item("bad.mp4", None),
+               "empty publishAt": item("bad.mp4", ""), "no title": {"file": "bad.mp4", "publishAt": LATER},
+               "empty title": item("bad.mp4", title=" "), "title not text": item("bad.mp4", title=5),
+               "file not on disk": item("gone.mp4"), "file is a folder": item("videos"),
+               "no file": {"title": "gone.mp4", "publishAt": LATER}}
+        for why, entry in bad.items():
+            for go in (False, True):
+                with self.subTest(why=why, go=go), self.assertRaises(SystemExit) as e:
+                    self.quiet(Y.upload, self.plan(good, entry), 100, go)
+                self.assertIn(entry.get("file", "gone.mp4"), str(e.exception))
+                self.assertEqual((self.yt.builds, self.yt.inserted, self.ledger.exists()), (0, [], False))
+
+    def test_items_not_uploaded_in_this_run_never_block_it(self):
+        self.ledger.write_text(json.dumps({"gone.mp4": {"id": "X", "publishAt": LATER}}))
+        plan = self.plan({"file": "gone.mp4"}, item("a.mp4"), {"file": "a.mp4"},           # done, ok, duplicate
+                         {"file": "missing.mp4"}, {})                                      # beyond --limit
+        for go in (False, True):
+            self.quiet(Y.upload, plan, 1, go)
+            self.assertEqual(len(self.yt.inserted), int(go))
 
     def test_old_dates_of_already_uploaded_files_are_fine(self):
         self.ledger.write_text(json.dumps({"old.mp4": {"id": "X", "publishAt": "2026-01-01T00:00:00Z"}}))

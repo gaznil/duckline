@@ -16,6 +16,8 @@ PLAN.json = list of {"file": "videos/a.mp4", "title": "...", "description": "...
                      "is_ai_generated": false (optional; true sets status.containsSyntheticMedia)}
 Pipeline items carry "source": "pipeline" and "fresh": true; upload them with --limit 1 (one fresh video a day).
 publishAt must be UTC (ends in Z) and at least 5 minutes ahead: YouTube publishes a past one at once.
+Every item of a run needs that publishAt, a title and a file on disk; one bad item stops the run before the
+first upload (dry run too). Items already uploaded or beyond --limit are not checked.
 Each upload is private + status.publishAt (YouTube flips it public by itself). Done files are logged in
 LEDGER (same folder) so a re-run never uploads twice. Google limit: 100 uploads/day (own bucket, 1 unit each).
 """
@@ -59,6 +61,18 @@ def _key(path):
     return os.path.normcase(os.path.abspath(path.replace("\\", "/")))
 
 
+def _check_item(p, now):
+    """Everything the live loop needs from one plan item; stops the run naming the file."""
+    file = p.get("file")
+    if not isinstance(file, str) or not os.path.isfile(file):
+        sys.exit(f"{file or p.get('title')}: 'file' is missing or not a file on disk")
+    if not isinstance(p.get("title"), str) or not p["title"].strip():
+        sys.exit(f"{file}: no title")
+    if p.get("publishAt") in (None, ""):
+        sys.exit(f"{file}: no publishAt")
+    _check_future(p["publishAt"], now, file)
+
+
 def _save_ledger(done):
     """Temp file + replace: a crash mid-write never leaves a half ledger (which would upload again)."""
     tmp = LEDGER.with_name(LEDGER.name + ".tmp")
@@ -91,18 +105,17 @@ def upload(plan_path, limit, go, now=None):
     done = json.loads(LEDGER.read_text(encoding="utf-8")) if LEDGER.exists() else {}
     seen, todo = {_key(k) for k in done}, []
     for p in plan:
-        if _key(p["file"]) not in seen:
-            seen.add(_key(p["file"]))
+        key = _key(p["file"]) if isinstance(p.get("file"), str) else None     # no file: refused below
+        if key is None or key not in seen:
+            seen.add(key)
             todo.append(p)
     todo = todo[:limit]
-    for p in todo:      # every date is checked before anything is sent
-        if "publishAt" in p:
-            _check_future(p["publishAt"], now, p["file"])
+    for p in todo:      # exactly this run's set, all checked before anything is sent
+        _check_item(p, now)
     print(f"{len(todo)} to upload ({len(done)} already done). {'LIVE' if go else 'DRY RUN, nothing sent'}")
     if not go:
         for p in todo:
-            print(" -", Path(p["file"]).name, "|", p["title"], "|", p["publishAt"],
-                  "| exists" if Path(p["file"]).exists() else "| FILE MISSING")
+            print(" -", Path(p["file"]).name, "|", p["title"], "|", p["publishAt"], "| exists")
         return
     from googleapiclient.discovery import build
     from googleapiclient.http import MediaFileUpload
