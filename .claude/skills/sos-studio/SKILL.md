@@ -9,7 +9,7 @@ description: Turn a Studio request from the Social OS dashboard (a brief and/or 
 
 1. ArtifactData `query jobs` where status == "requested", oldest first. For each: `update` status `working`, `updatedAt` now.
 2. Save the job to the scratchpad as JSON and run `python -m tools.sos.cli studio-check <job.json>`. Problems -> `update` status `failed`, `note` = the problems in one line; next job.
-3. Clip (`clipUrl` set): get a local file into `$SOS_MEDIA_DIR/studio/<jobId>/` (never git).
+3. Clip (`clipUrl` set): get a local file into `$SOS_MEDIA_DIR/studio/<jobId>/` (if `$SOS_MEDIA_DIR` is unset, see `private/`) (never git).
    A file name = `$SOS_MEDIA_DIR/inbox/<name>`. A direct video link = use it as is. A post page (YouTube,
    Instagram, etc.) = `yt-dlp -o <folder>\video.mp4 <link>`; public Instagram reel that yt-dlp can't fetch ->
    `apify/instagram-scraper` with `directUrls` for its `videoUrl` (free credit, one post). Then

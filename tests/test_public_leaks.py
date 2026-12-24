@@ -10,6 +10,7 @@ WORDS = re.compile("|".join([
     "mala" + "yalam", r"\bml" + r"en\b", r"\bin" + r"dia\b", "kol" + "kata"]), re.I)
 CASED = re.compile(r"\bI" + r"ST\b")             # the owner's time zone short name (case-sensitive)
 ALLOW_MARK = "leak" + "-ok"                       # a line ending in a `# leak-ok: <why>` comment is skipped
+ROUTINE = re.compile("tr" + r"ig_[A-Za-z0-9]{10,}")   # cloud routine ids, checked in every file
 PATHS = re.compile(r"(?<![A-Za-z])[A-Z]:[\\/]|Users[\\/]|api" + r"_key=")
 VENDORED = ("ig-", "yt-", "x-", "linkedin-", "last30days")   # third-party packs: owner words only
 SKIP_DIRS = {".git", "private", "node_modules", "__pycache__", ".playwright-mcp"}
@@ -43,7 +44,7 @@ def hits(rel, text):
         clean = line
         for a in ALLOW:
             clean = a.sub("", clean)
-        if WORDS.search(clean) or CASED.search(clean) or (not vendored(rel) and PATHS.search(clean)):
+        if WORDS.search(clean) or CASED.search(clean) or ROUTINE.search(clean) or (not vendored(rel) and PATHS.search(clean)):
             out.append(f"{rel}:{n}: {line.strip()[:120]}")
     return out
 
@@ -55,6 +56,9 @@ class PublicLeaks(unittest.TestCase):
         for word in ("Mala" + "yalam captions", "the ml" + "en text", "In" + "dia date", "Asia/Kol" + "kata",
                      "6 pm I" + "ST"):
             self.assertTrue(hits("a.md", word), word)
+        for rel in ("a.md", ".claude/skills/ig-reel/x.md"):
+            self.assertTrue(hits(rel, "id tr" + "ig_" + "01AbCdEfGh"), rel)
+        self.assertFalse(hits("a.md", "trigger words and tr" + "ig_short"))
         self.assertFalse(hits("a.md", "the list is mlenient, indiana, Istanbul"))
         self.assertFalse(hits("a.py", "OFFSET = 5.5  # " + "leak" + "-ok: owner default, see docstring"))
         self.assertFalse(hits("a.md", "see https://example.com and github.com/gaz" + "nil/social-os"))

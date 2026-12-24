@@ -884,7 +884,7 @@ const plat = p => `<span class="plat">${logoOf(p)}${PLATFORMS[p] || p}</span>`;
 const MANUAL = { x: "https://x.com/compose/post" };
 const TABS = [["wall", "Home"], ["plan", "Plan"], ["approve", "Approve"], ["calendar", "Calendar"], ["hub", "Posting Hub"], ["studio", "Studio"], ["accounts", "Accounts"]];
 let TZ = "UTC"; // the owner's zone, set from settings/main.timezone once data loads
-const ALT_SCRIPT = "mlen"; // leak-ok: stored field name of the second-language script
+let ALT_SCRIPT = "alt"; // field name of the second-language script, set from settings/main.altScriptField
 const REDUCED = matchMedia("(prefers-reduced-motion: reduce)").matches;
 
 const store = {
@@ -912,7 +912,7 @@ const zoneName = () => zonePart(new Date(), "short");
 // wall time "YYYY-MM-DDTHH:MM" in TZ -> ISO with that zone's offset (second pass settles clock changes)
 const offsetAt = d => new Intl.DateTimeFormat("en-US", { timeZone: TZ, timeZoneName: "longOffset" }).formatToParts(d).find(p => p.type === "timeZoneName").value.slice(3) || "+00:00";
 const zoned = wall => wall + ":00" + offsetAt(new Date(wall + ":00" + offsetAt(new Date(wall + ":00Z"))));
-function setZone(rows) { const z = (rows || []).find(r => r.id === "main")?.timezone; try { new Intl.DateTimeFormat("en", { timeZone: z || "UTC" }); TZ = z || "UTC"; } catch { TZ = "UTC"; } }
+function applySettings(rows) { const s = (rows || []).find(r => r.id === "main") || {}, z = s.timezone; ALT_SCRIPT = s.altScriptField || "alt"; try { new Intl.DateTimeFormat("en", { timeZone: z || "UTC" }); TZ = z || "UTC"; } catch { TZ = "UTC"; } }
 const accountLabel = id => state.accounts.find(a => a.id === id)?.label || "Unknown account";
 const byTime = (a, b) => String(a.plannedAt || "").localeCompare(String(b.plannedAt || ""));
 const pill = (cls, text) => `<span class="pill s-${esc(cls)}">${esc(text ?? cls)}</span>`;
@@ -944,7 +944,7 @@ async function connect() {
       snap => {
         raw[name] = snap.docs.map(d => ({ id: d.id, ...d.data() }));
         if (name === "accounts" && ui.accts.length) { ui.accts = ui.accts.filter(id => raw.accounts.some(a => a.id === id)); syncAcct(); }
-        if (name === "settings") setZone(raw.settings);
+        if (name === "settings") applySettings(raw.settings);
         applyAccount();
         if (first) { first = false; if (--pending === 0) { ui.loaded = true; clearTimeout(timer); if (!mode) { mode = (state.posts.length || state.accounts.length) ? "live" : "showcase"; lastKey = ""; } } }
         if ((name === "accounts" || name === "competitors" || name === "schedules" || name === "runs" || name === "learnings") && tab === "accounts") lastKey = "";

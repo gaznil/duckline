@@ -12,7 +12,7 @@ Run whenever any of these 5 signals appears (in `sos-inbox`, `sos-account`, `sos
 2. **Inline caption/title edits (`posts.editedFrom` != `posts.caption`):** diff `editedFrom` vs `caption` to see words deleted, shortened sentences, hashtag changes, or tone shifts -> clear `editedFrom: null` after recording the learning.
 3. **Script "Ask changes" (`scripts.note`) & Post "Back to draft" (`posts.feedbackNote`):** turn the user's feedback note into a permanent voice/style rule so they never have to give the same note twice.
 4. **Approvals, Drops & Rejections (`options`/`ideas` `dropped`, `posts` `rejected`, `inspirations` `skipped`):** note which topics, hooks, or formats the user consistently skips vs picks first.
-5. **Post performance (`sos-results` + `python -m tools.sos.cli heaters <posts.json>`):** record which hook types, story formats, lengths, and posting hours (account's local time) beat `>= 2x` median views.
+5. **Post performance (`sos-results` + `python -m tools.sos.cli heaters <posts.json>`):** record which hook types, story formats, lengths, and posting hours (local time in `settings/main.timezone`) beat `>= 2x` median views.
 
 **How to save a Content/Voice learning:**
 - Update `private/accounts/<accountId>/voice.md` and `style.md`.
