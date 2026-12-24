@@ -760,6 +760,15 @@ class SwitchStyle(unittest.TestCase):
         j["data"]["sent"] = [{"target": "instagram.reel", "status": "failed"}]
         J.switch_preset(j, STYLE_REG, "bold")
 
+    def test_a_switch_is_not_an_owner_reject_in_the_health_numbers(self):
+        j = self.job(upto="release")
+        J.reject(j, STYLE_REG, "storyboard", "other shots", to="storyboard")      # a real one still counts
+        J.record(j, STYLE_REG, "storyboard", {"storyboard": "sb2"}, critic=crit(True))
+        J.switch_preset(j, STYLE_REG, "bold")
+        h = j["history"]["storyboard"]
+        self.assertEqual((h["rejects"], h["overruled"]), (1, 1))
+        self.assertEqual((h["rounds"], len(h["rejected"]), j["rewinds"]), ([], 2, 2))
+
     def test_the_new_style_survives_save_and_load(self):
         j = self.job(upto="render")
         J.switch_preset(j, STYLE_REG, "bold")

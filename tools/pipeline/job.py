@@ -424,9 +424,10 @@ def _refuse_sent(job, target):
                        "Start a new job with --from-job instead")
 
 
-def reject(job, registry, agent, notes, to=None):
+def reject(job, registry, agent, notes, to=None, count=True):
     """Plain reject: the current agent runs again with the notes. With to=<agent>: rewind to that earlier agent;
-    it and every later agent lose their rounds (kept under 'rejected') and their writes."""
+    it and every later agent lose their rounds (kept under 'rejected') and their writes.
+    count=False: the rewind is not the owner finding fault, so `rejects` and `overruled` stay as they were."""
     _refuse(job)
     cur = current_agent(job)
     target = to or agent
@@ -445,8 +446,8 @@ def reject(job, registry, agent, notes, to=None):
             continue
         last = h["rounds"][h["best"]] if h.get("rounds") and "best" in h else None
         kept = {"rejected": h.get("rejected", []) + h.get("rounds", []),
-                "rejects": h.get("rejects", 0) + (1 if name == target else 0),
-                "overruled": h.get("overruled", 0) + (1 if name == target and last and last["passed"]
+                "rejects": h.get("rejects", 0) + (1 if count and name == target else 0),
+                "overruled": h.get("overruled", 0) + (1 if count and name == target and last and last["passed"]
                                                       and last.get("critic") is not None else 0)}
         job["history"][name] = {"rounds": [], **kept}
         _drop_writes(job, registry, name)
@@ -466,8 +467,9 @@ def ensure_can_switch(job):
 
 
 def switch_preset(job, registry, name, camera=None):
-    """Change the edit style (= preset) of this one job. From the stills on it is an owner reject back to
-    `storyboard`: script, voice and words stay. The caller checks first that the preset is usable."""
+    """Change the edit style (= preset) of this one job. From the stills on it rewinds like an owner reject back to
+    `storyboard` (not counted as one in the health numbers): script, voice and words stay. The caller checks
+    first that the preset is usable."""
     ensure_can_switch(job)
     old, old_camera = job["data"].get("preset"), job["data"].get("camera")
     camera = camera or old_camera
@@ -476,7 +478,7 @@ def switch_preset(job, registry, name, camera=None):
     if job["step"] >= job["steps"].index("storyboard"):
         notes = (f"camera switched from {old_camera} to {camera}: plan new stills for the new camera"
                  if name == old else f"edit style switched from {old} to {name}: plan new stills in the new style")
-        reject(job, registry, "storyboard", notes, to="storyboard")
+        reject(job, registry, "storyboard", notes, to="storyboard", count=False)
     job["data"].update(preset=name, style_why="asked")
     if camera:
         job["data"]["camera"] = camera
