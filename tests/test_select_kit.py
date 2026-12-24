@@ -12,6 +12,9 @@ def load(name):
 
 
 stt, words, stills = load("stt"), load("words"), load("stills")
+_AUDIO_DIR = tempfile.TemporaryDirectory()
+AUDIO = str(Path(_AUDIO_DIR.name) / "voice.wav")
+Path(AUDIO).write_bytes(b"RIFFxxxx")
 sys.path.insert(0, str(ROOT))
 from tools.pipeline import checks as K          # noqa: E402  (the repo's checks read what the kit writes)
 from tools.pipeline import env                  # noqa: E402
@@ -57,11 +60,11 @@ class Stt(unittest.TestCase):
         old = os.environ.pop("ELEVENLABS_API_KEY", None)
         try:
             with mock.patch.object(stt, "whisper", side_effect=stt.SttError("faster-whisper not installed")):
-                r = stt.transcribe("x.wav", "auto", script="one two three", duration=3.0)
+                r = stt.transcribe(AUDIO, "auto", script="one two three", duration=3.0)
                 self.assertTrue(r["needs_yes"])
                 self.assertEqual(r["words"][-1]["end"], 3.0)
                 with self.assertRaises(stt.SttError):
-                    stt.transcribe("x.wav", "auto")                              # no script: no silent guess
+                    stt.transcribe(AUDIO, "auto")                              # no script: no silent guess
         finally:
             if old is not None:
                 os.environ["ELEVENLABS_API_KEY"] = old
@@ -83,14 +86,14 @@ class Stt(unittest.TestCase):
         old = os.environ.pop("ELEVENLABS_API_KEY", None)
         try:
             with self.assertRaises(stt.SttError):
-                stt.transcribe("x.wav", "elevenlabs")
+                stt.transcribe(AUDIO, "elevenlabs")
         finally:
             if old is not None:
                 os.environ["ELEVENLABS_API_KEY"] = old
 
     def test_unknown_engine(self):
         with self.assertRaises(stt.SttError):
-            stt.transcribe("x.wav", "none")
+            stt.transcribe(AUDIO, "none")
 
     def test_cli_words_from_text(self):
         with tempfile.TemporaryDirectory() as d:
@@ -208,7 +211,8 @@ class OneWordRule(unittest.TestCase):                                        # n
         src = ws("a", "—", "&", "b")
         fix = {"drop": ["—"], "replace": {"": "X", "&": "and"}, "glue": [["—", "&"]]}
         self.assertEqual(words.apply_fix(src, fix), src)
-        self.assertFalse(any("box" in w for w in words.mark_boxes([ws("—", "a")], ["&"])[0]))
+        with redirect_stderr(io.StringIO()):
+            self.assertFalse(any("box" in w for w in words.mark_boxes([ws("—", "a")], ["&"])[0]))
 
 
 class Length(unittest.TestCase):                                             # note 2
@@ -314,7 +318,7 @@ class Engines(unittest.TestCase):                                            # n
                 mock.patch.object(stt, "scribe", side_effect=stt.SttError("quota")), \
                 mock.patch.object(stt, "whisper", return_value={"engine": "whisper"}), \
                 redirect_stdout(out), redirect_stderr(err):
-            self.assertEqual(stt.transcribe("x.wav", "auto")["engine"], "whisper")
+            self.assertEqual(stt.transcribe(AUDIO, "auto")["engine"], "whisper")
         self.assertEqual(out.getvalue(), "")
         self.assertIn("quota", err.getvalue())
 
@@ -323,14 +327,14 @@ class Engines(unittest.TestCase):                                            # n
         fake.WhisperModel.side_effect = RuntimeError("cannot download the model")
         with mock.patch.dict(sys.modules, {"faster_whisper": fake}), redirect_stderr(io.StringIO()):
             with self.assertRaisesRegex(stt.SttError, "cannot download"):
-                stt.whisper("x.wav")
-            self.assertTrue(stt.transcribe("x.wav", "auto", script="a b", duration=1.0)["needs_yes"])
+                stt.whisper(AUDIO)
+            self.assertTrue(stt.transcribe(AUDIO, "auto", script="a b", duration=1.0)["needs_yes"])
 
     def test_align_calls_the_kit_in_this_order(self):
         cfg = {"stt": "auto", "scribe_model": "sm", "whisper_model": "wm", "speech_language": "xx"}
         with mock.patch.object(stt, "whisper", return_value={"ok": 1}) as wh:
-            self.assertEqual(align.transcribe(stt, "x.wav", cfg, "a b", 2.0), {"ok": 1})
-        wh.assert_called_once_with("x.wav", "wm", "xx")
+            self.assertEqual(align.transcribe(stt, AUDIO, cfg, "a b", 2.0), {"ok": 1})
+        wh.assert_called_once_with(AUDIO, "wm", "xx")
 
 
 class Label(unittest.TestCase):                                              # note 9
@@ -362,7 +366,7 @@ def png_header(w, h):
     return b"\x89PNG\r\n\x1a\n" + struct.pack(">I4sII", 13, b"IHDR", w, h) + b"\x08\x02\0\0\0" + b"\0" * 4
 
 
-class StillsRun(unittest.TestCase):                                          # notes 7, 8
+class _StillsDir(unittest.TestCase):
     def setUp(self):
         d = tempfile.TemporaryDirectory()
         self.addCleanup(d.cleanup)
@@ -403,6 +407,8 @@ class StillsRun(unittest.TestCase):                                          # n
         for part in parts:
             self.assertIn(part, err)
 
+
+class StillsRun(_StillsDir):                                                 # notes 7, 8
     def test_good_run_prints_json_and_every_call_has_a_time_limit(self):
         code, out, err = self.main()
         self.assertEqual(code, 0, err)
@@ -478,7 +484,7 @@ class Standalone(unittest.TestCase):                                         # s
         src = (KIT / "stills.py").read_text(encoding="utf-8")
         ns = {"__name__": "shallow", "__file__": "/stills.py"}
         exec(compile(src, "stills.py", "exec"), ns)
-        self.assertIn("_find_chrome", ns)
+        self.assertFalse(ns["INSIDE_REPO"])
 
 
 CHROME, FFMPEG = env.find_chrome({}), shutil.which("ffmpeg")
@@ -513,6 +519,184 @@ html,body{margin:0;width:1080px;height:1920px;overflow:hidden;background:#00f}
             r, g, b = pixel(res["contact"], 540, 635)                # second tile, bottom strip
             self.assertTrue(r > 200 and b < 60, (r, g, b))
 
+
+# ---------- review 1 ----------
+def run_words(argv):
+    out, err = io.TextIOWrapper(io.BytesIO(), encoding="utf-8"), io.StringIO()
+    with redirect_stdout(out), redirect_stderr(err):
+        code = words.main(argv)
+    out.flush()
+    return code, out.buffer.getvalue().decode("utf-8"), err.getvalue()
+
+
+class WordsCli(unittest.TestCase):
+    def setUp(self):
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        self.dir = Path(d.name)
+        self.good = self.file("w.json", {"words": [{"text": "a", "start": 0, "end": 1}]})
+        self.lines = self.file("l.json", {"lines": [{"text": "A line", "start": 0, "end": 1}]})
+
+    def file(self, name, content):
+        p = self.dir / name
+        p.write_text(content if isinstance(content, str) else json.dumps(content), encoding="utf-8")
+        return str(p)
+
+    def assertRefused(self, argv, *parts):
+        code, out, err = run_words(argv)
+        self.assertEqual((code, out), (2, ""), err)
+        self.assertEqual(len(err.strip().splitlines()), 1, err)
+        self.assertTrue(err.startswith("words: "), err)
+        for part in parts:
+            self.assertIn(part, err)
+
+    def test_every_bad_input_is_one_line_and_exit_2(self):                   # item 1
+        self.assertRefused([str(self.dir / "no.json")], "no.json")
+        for bad in ("{nope", {"x": 1}, {"words": [{"start": 0, "end": 1}]}, {"words": 5}, "5"):
+            self.assertRefused([self.file("bad.json", bad)], "bad.json")
+        for bad in ({"lines": 5}, {"lines": [{}]}):
+            self.assertRefused([self.file("bad.json", bad), "--phrases"], "bad.json")
+        for flag in ("--fix", "--boxes"):
+            self.assertRefused([self.good, flag, str(self.dir / "no.json")], "no.json")
+            self.assertRefused([self.good, flag, self.file("bad.json", "{nope")], "bad.json")
+        for bad in ([1], {"glue": [["a"]]}, {"drop": "um"}, {"replace": ["a"]}, {"replace": {"a": 1}}):
+            self.assertRefused([self.good, "--fix", self.file("bad.json", bad)], "bad.json")
+        for bad in ("5", {"a": 1}, '"free"', [1]):
+            self.assertRefused([self.good, "--boxes", self.file("bad.json", bad)], "bad.json")
+
+    def test_fix_and_boxes_are_refused_in_phrase_mode(self):                 # item 8
+        fix, boxes = self.file("f.json", {}), self.file("b.json", [])
+        translated = self.file("t.json", {"mode": "phrase", "lines": [], "words": []})
+        for argv in ([self.lines, "--phrases", "--fix", fix], [self.lines, "--phrases", "--boxes", boxes],
+                     [translated, "--boxes", boxes], [translated, "--fix", fix]):
+            self.assertRefused(argv, "--fix", "--boxes", "translated")
+
+
+class Review(unittest.TestCase):
+    def fixed(self, toks, **fix):
+        return [w["w"] for w in words.apply_fix(ws(*toks), fix)]
+
+    def test_replace_never_doubles_symbols(self):                            # item 2
+        for src, dst, tok, want in (("c++", "C++", "C++", "C++"), ("5", "$5", "$5.", "$5."),
+                                    ("a.i", "A.I.", "A.I.", "A.I."), ("x", "(X)", "(x),", "(X),"),
+                                    ("a.i", "AI", "A.I.", "AI.")):
+            self.assertEqual(self.fixed([tok], replace={src: dst}), [want], (src, dst, tok))
+        self.assertEqual(self.fixed(["chat", "gpt,"], replace={"chat gpt": "ChatGPT"}), ["ChatGPT,"])
+
+    def test_a_dropped_word_leaves_its_sentence_end(self):                   # item 3
+        out = words.apply_fix(ws("I", "agree", "um.", "Next"), {"drop": ["um"]})
+        self.assertEqual([[w["w"] for w in p] for p in words.phrases(out)], [["I", "agree."], ["Next"]])
+        self.assertEqual(self.fixed(["agree,", "um.", "Next"], drop=["um"]), ["agree.", "Next"])
+        self.assertEqual(self.fixed(['"yes', 'um."'], drop=["um"]), ['"yes."'])
+        self.assertEqual(self.fixed(["agree!", "um.", "Next"], drop=["um"]), ["agree!", "Next"])
+        self.assertEqual(self.fixed(["agree", "um", "um?"], drop=["um"]), ["agree?"])
+        self.assertEqual(self.fixed(["agree", "um,", "Next"], drop=["um"]), ["agree", "Next"])
+        self.assertEqual(self.fixed(["Um.", "Next"], drop=["um"]), ["Next"])
+        src = ws("agree", "um.")
+        words.apply_fix(src, {"drop": ["um"]})
+        self.assertEqual(src[0]["w"], "agree")                               # the input is not changed
+
+    def test_replace_and_glue_stop_at_a_sentence_end(self):                  # item 7
+        self.assertEqual(self.fixed(["chat.", "GPT"], replace={"chat gpt": "ChatGPT"}), ["chat.", "GPT"])
+        self.assertEqual(self.fixed(["Note.", "Book"], glue=[["Note", "book"]]), ["Note.", "Book"])
+
+    def boxed(self, toks, entries):
+        err = io.StringIO()
+        with redirect_stderr(err):
+            out = words.mark_boxes(words.phrases(ws(*toks)), entries)
+        return [(w["w"], w["box"]) for p in out for w in p if "box" in w], err.getvalue()
+
+    def test_a_box_of_several_words(self):                                   # item 5
+        self.assertEqual(self.boxed(["two", "free", "tools,"], ["free tools"]), ([("free", 2)], ""))
+        self.assertEqual(self.boxed(["free", "tools"], ["free", "Free Tools"]), ([("free", 2)], ""))
+        self.assertEqual(self.boxed(["free", "tools"], ["tools", "free"]), ([("free", 1)], ""))   # one per phrase
+        got, err = self.boxed(["free.", "tools"], ["free tools"])            # two phrases: no box can hold it
+        self.assertEqual(got, [])
+        self.assertEqual(len(err.strip().splitlines()), 1)
+        self.assertIn("free tools", err)
+        got, err = self.boxed(["free", "tools"], ["free", "paid", "&"])
+        self.assertEqual(got, [("free", 1)])
+        self.assertEqual(len(err.strip().splitlines()), 2)
+        self.assertIn("paid", err)
+
+    def test_scenes_reads_what_the_pipeline_checks_read(self):               # item 6
+        def outcome(fn):
+            try:
+                return ("ok", fn())
+            except ValueError:
+                return ("refused",)
+        inputs = ['window.SCENES = {"duration": 1};',
+                  '/* window.SCENES = {duration, shots} */\n// more {x}\nwindow.SCENES = {"duration": 2}\n',
+                  'var a = 1;\nwindow.SCENES = {"duration": 3};',
+                  'window.SCENES = {"duration": 4}; // after',
+                  'window.SCENES = {nope};']
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "assets").mkdir()
+            for js in inputs:
+                (Path(d) / "assets" / "scenes.js").write_text(js, encoding="utf-8")
+                self.assertEqual(outcome(lambda: stills.scenes(d)), outcome(lambda: K.parse_scenes(js)), js)
+
+    def test_a_missing_or_empty_audio_file_stops_every_engine(self):         # item 9
+        with tempfile.TemporaryDirectory() as d:
+            empty = Path(d) / "empty.wav"
+            empty.write_bytes(b"")
+            for path in (str(Path(d) / "no.wav"), str(empty), d):
+                for engine in ("auto", "whisper", "elevenlabs"):
+                    with mock.patch.object(stt, "whisper") as wh, mock.patch.object(stt, "scribe") as sc, \
+                            mock.patch.dict(os.environ, {"ELEVENLABS_API_KEY": FAKE_KEY}):
+                        with self.assertRaisesRegex(stt.SttError, "missing or empty"):
+                            stt.transcribe(path, engine, script="a b", duration=1.0)
+                    wh.assert_not_called()
+                    sc.assert_not_called()
+
+
+class StillsConfig(_StillsDir):                                               # item 4
+    def config(self, content):
+        p = self.dir / "pipeline.json"
+        p.write_text(content, encoding="utf-8")
+        return mock.patch.dict(os.environ, {"PIPELINE_CONFIG": str(p)})
+
+    def fake_tools(self):
+        folder = self.dir / "bin"
+        folder.mkdir()
+        ext = ".exe" if os.name == "nt" else ""
+        paths = [folder / f"my-chrome{ext}", folder / f"ffmpeg{ext}"]
+        for p in paths:
+            p.write_bytes(b"x")
+            p.chmod(0o755)
+        return folder, str(paths[0]), str(paths[1])
+
+    def bare(self, *flags):
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.object(stills.subprocess, "run", self.tool()), redirect_stdout(out), redirect_stderr(err):
+            code = stills.main([str(self.video), str(self.out), "--times", "1", *flags])
+        return code, err.getvalue()
+
+    def test_config_names_both_tools_and_flags_win(self):
+        folder, chrome, ffmpeg = self.fake_tools()
+        with self.config(json.dumps({"chrome_bin": chrome, "ffmpeg_dir": str(folder)})):
+            code, err = self.bare()
+            self.assertEqual(code, 0, err)
+            self.assertEqual([c[0] for c, _ in self.calls], [chrome, ffmpeg])
+            self.calls.clear()
+            self.assertEqual(self.bare("--chrome", "c2", "--ffmpeg", "f2")[0], 0)
+            self.assertEqual([c[0] for c, _ in self.calls], ["c2", "f2"])
+
+    def test_a_broken_config_is_one_line(self):
+        for content in ("{nope", '{"no_such_key": 1}'):
+            with self.config(content):
+                code, err = self.bare()
+            self.assertOneLine(code, err, "config")
+        with mock.patch.dict(os.environ, {"PIPELINE_CONFIG": str(self.dir / "gone.json")}):
+            code, err = self.bare()
+        self.assertOneLine(code, err, "gone.json")
+
+    def test_a_copied_kit_uses_path_only(self):
+        ns = {"__name__": "shallow", "__file__": "/stills.py"}
+        exec(compile((KIT / "stills.py").read_text(encoding="utf-8"), "stills.py", "exec"), ns)
+        with self.config("{nope"), mock.patch("shutil.which", lambda name: f"/p/{name}"):
+            self.assertEqual(ns["tool_paths"](None, None), ("/p/chrome", "/p/ffmpeg"))
+            self.assertEqual(ns["tool_paths"]("c", None), ("c", "/p/ffmpeg"))
 
 if __name__ == "__main__":
     unittest.main()

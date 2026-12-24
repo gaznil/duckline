@@ -6,6 +6,8 @@ Headless Chrome --screenshot of index.html?t=T&label=... for each time (HyperFra
 overlays, so this route is used for stills). Each tile is labelled "t=1.5 'the phrase on screen'" for the critic.
 Then ffmpeg tiles them into contact.png (padded with black tiles to a full grid).
 Any failure is one line on stderr and exit 2.
+Chrome and FFmpeg: --chrome / --ffmpeg win. Inside the repo they come from the pipeline config (chrome_bin,
+ffmpeg_dir; PIPELINE_CONFIG honoured), then PATH and the usual folders; a copied kit looks on PATH only.
 
 Viewport (checked with Chrome 159 on Windows): a script that runs while the page loads can see a viewport smaller
 than --window-size (1058x1822), while the screenshot is 1080x1920. Give the page a root of fixed 1080x1920 px; do
@@ -28,14 +30,24 @@ HOLD_AFTER_S, HIDE_GAP_S = 0.8, 1.2                    # the engine's caption ru
 
 PARENTS = Path(__file__).resolve().parents
 REPO = PARENTS[4] if len(PARENTS) > 4 else None        # a copied kit can sit close to the drive root
-if REPO and (REPO / "tools" / "pipeline" / "env.py").exists() and str(REPO) not in sys.path:
-    sys.path.insert(0, str(REPO))
-try:                                                   # inside the repo: the one shared finder (E10)
-    from tools.pipeline.env import find_chrome as _find_chrome
-except ImportError:                                    # kit copied elsewhere: PATH only
-    def _find_chrome(cfg=None):
-        names = ("chrome", "google-chrome", "chromium", "chromium-browser", "msedge")
-        return (cfg or {}).get("chrome_bin") or next((shutil.which(n) for n in names if shutil.which(n)), None)
+INSIDE_REPO = bool(REPO and (REPO / "tools" / "pipeline" / "env.py").exists())
+if INSIDE_REPO:                                        # one config, one finder (E10)
+    if str(REPO) not in sys.path:
+        sys.path.insert(0, str(REPO))
+    from tools.pipeline import env
+    from tools.pipeline.config import load_config
+
+
+def tool_paths(chrome=None, ffmpeg=None):
+    """(Chrome, FFmpeg), None for one that is not found. A given path wins."""
+    if chrome and ffmpeg:
+        return chrome, ffmpeg
+    if INSIDE_REPO:
+        cfg = load_config(REPO)
+        return chrome or env.find_chrome(cfg), ffmpeg or env.find_tool("ffmpeg", cfg)
+    names = ("chrome", "google-chrome", "chromium", "chromium-browser", "msedge")
+    return (chrome or next((shutil.which(n) for n in names if shutil.which(n)), None),
+            ffmpeg or shutil.which("ffmpeg"))
 
 
 class StillsError(ValueError):
@@ -43,8 +55,10 @@ class StillsError(ValueError):
 
 
 def scenes(video_dir):
-    text = (Path(video_dir) / "assets" / "scenes.js").read_text(encoding="utf-8-sig")
-    m = re.search(r"window\.SCENES\s*=\s*(\{.*\})\s*;?\s*$", text, re.S)
+    """The same rule as tools/pipeline/checks.py parse_scenes, so a file both read is read alike."""
+    body = (Path(video_dir) / "assets" / "scenes.js").read_text(encoding="utf-8-sig").strip()
+    body = re.sub(r"^(?:(?:/\*.*?\*/|//[^\n]*\n)\s*)*", "", body, flags=re.S)
+    m = re.match(r"window\.SCENES\s*=\s*(\{.*\})\s*;?\s*$", body, re.S)
     if not m:
         raise StillsError("it must be `window.SCENES = {...JSON...};`")
     return json.loads(m.group(1))
@@ -172,10 +186,14 @@ def main(argv=None):
     ap.add_argument("video_dir"); ap.add_argument("out"); ap.add_argument("--times", required=True)
     ap.add_argument("--chrome"); ap.add_argument("--ffmpeg")
     a = ap.parse_args(argv)
-    chrome = a.chrome or _find_chrome({})
-    ffmpeg = a.ffmpeg or shutil.which("ffmpeg")
+    try:
+        chrome, ffmpeg = tool_paths(a.chrome, a.ffmpeg)
+    except (ValueError, OSError) as e:                 # a ConfigError is a ValueError
+        print("stills: config: " + " ".join(str(e).split()), file=sys.stderr)
+        return 2
     if not chrome or not ffmpeg:
-        print(f"stills: missing {'Chrome (or --chrome)' if not chrome else ''} {'ffmpeg (or --ffmpeg)' if not ffmpeg else ''}",
+        print(f"stills: missing {'Chrome (or --chrome)' if not chrome else ''} {'ffmpeg (or --ffmpeg)' if not ffmpeg else ''}"
+              + (": or set chrome_bin / ffmpeg_dir in pipeline.config.json" if INSIDE_REPO else ""),
               file=sys.stderr)
         return 2
     try:

@@ -135,7 +135,9 @@ def whisper(path, model="small", language=None):
 
 def transcribe(path, engine, model="scribe_v2", whisper_model="small", language=None, script=None, duration=None):
     """language = the spoken language (None = auto-detect). script + duration let `auto` fall back to
-    script-timed words (needs_yes) on a machine with no key and no faster-whisper."""
+    script-timed words (needs_yes) on a machine with no key and no faster-whisper. No audio is never a fallback."""
+    if not (Path(path).is_file() and Path(path).stat().st_size):
+        raise SttError(f"audio file is missing or empty: {path}")
     if engine == "elevenlabs":
         return scribe(path, model, language)          # no fallback, by design
     if engine == "whisper":

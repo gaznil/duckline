@@ -5,15 +5,17 @@ MIT License (see repo LICENSE).
   python words.py lines.json --phrases > captions.json        (translated captions: {"lines":[{text,start,end}]})
 
 fix.json  : {"replace": {"chat gpt": "ChatGPT"}, "drop": ["um"], "glue": [["Note", "book"]]}  (whole words only)
-boxes.json: ["ChatGPT", "free"]  words that get the highlight box (max one box per phrase)
-Output    : {"phrases": [[{"w", "s", "e", "box"?}, ...], ...]}
-A words.json of translated captions ("mode": "phrase") is read as lines without --phrases.
+boxes.json: ["ChatGPT", "free tools"]  what gets the highlight box (max one box per phrase)
+Output    : {"phrases": [[{"w", "s", "e", "box"?}, ...], ...]}   "box" = how many words the box covers, from here
+A words.json of translated captions ("mode": "phrase") is read as lines without --phrases; --fix and --boxes do not
+work on whole lines. Bad input is one `words: ...` line on stderr and exit 2.
 """
 import argparse, json, sys, unicodedata
 from pathlib import Path
 
 MAX_CHARS, MAX_WORDS, GAP_S = 22, 4, 0.35
 JOINERS = "\u200c\u200d"
+MID_SENTENCE = ",;:-\u2013\u2014\u060c\u3001\uff0c"           # a sentence end replaces these
 SENTENCE_END = ".?!।॥…؟。"      # the same rule in stt.py and words.py (each file stands alone)
 
 
@@ -53,17 +55,57 @@ def load_words(data):
     """Accepts stt.py output (words with type) and align output (words without type)."""
     ws = data["words"] if isinstance(data, dict) else data
     return [{"w": w["text"].strip(), "s": float(w["start"]), "e": float(w["end"])}
-            for w in ws if w.get("type", "word") == "word" and (w.get("text") or "").strip()
-            and w.get("start") is not None and w.get("end") is not None]
+            for w in ws if w.get("type", "word") == "word" and (w["text"] or "").strip()
+            and w["start"] is not None and w["end"] is not None]           # null = nothing to time it with
+
+
+def checked_fix(fix):
+    def texts(v):
+        return isinstance(v, list) and all(isinstance(x, str) for x in v)
+    if not (isinstance(fix, dict) and texts(fix.get("drop", []))
+            and isinstance(fix.get("replace", {}), dict) and texts(list(fix.get("replace", {}).values()))
+            and isinstance(fix.get("glue", []), list)
+            and all(texts(g) and len(g) == 2 for g in fix.get("glue", []))):
+        raise ValueError('it must look like {"replace": {"a b": "c"}, "drop": ["um"], "glue": [["a", "b"]]}')
+    return fix
+
+
+def checked_boxes(boxes):
+    if not (isinstance(boxes, list) and all(isinstance(b, str) for b in boxes)):
+        raise ValueError('it must be a list of words, like ["ChatGPT", "free tools"]')
+    return boxes
+
+
+def drop_words(words, drop):
+    """Without the dropped words; a dropped word's sentence end stays, on the word kept before it."""
+    out = []
+    for w in words:
+        if key(w["w"]) not in drop:
+            out.append(w)
+        elif out and ends_sentence(w["w"]) and not ends_sentence(out[-1]["w"]):
+            post = split_word(w["w"])[2]
+            mark = post[next(i for i, c in enumerate(post) if c in SENTENCE_END):]
+            out[-1] = {**out[-1], "w": out[-1]["w"].rstrip(MID_SENTENCE) + mark}
+    return out
+
+
+def wrap(pre, dst, post):
+    """pre + dst + post without a symbol twice: replacing "C++" by "C++" must not give "C++++"."""
+    n = next((n for n in range(min(len(pre), len(dst)), 0, -1) if dst.startswith(pre[-n:])), 0)
+    pre = pre[:len(pre) - n]
+    n = next((n for n in range(min(len(post), len(dst)), 0, -1) if dst.endswith(post[:n])), 0)
+    return pre + dst + post[n:]
 
 
 def apply_fix(words, fix):
+    """Nothing is merged across a sentence end."""
     drop = {key(d) for d in fix.get("drop", [])} - {""}        # "" would match every bare punctuation mark
-    words = [w for w in words if key(w["w"]) not in drop]
+    words = drop_words(words, drop)
     for a, b in fix.get("glue", []):
         out = []
         for w in words:
-            if out and key(a) and key(b) and key(out[-1]["w"]) == key(a) and key(w["w"]) == key(b):
+            if out and key(a) and key(b) and key(out[-1]["w"]) == key(a) and key(w["w"]) == key(b) \
+                    and not ends_sentence(out[-1]["w"]):
                 out[-1] = {"w": out[-1]["w"].rstrip() + w["w"], "s": out[-1]["s"], "e": w["e"]}
             else:
                 out.append(w)
@@ -76,9 +118,10 @@ def apply_fix(words, fix):
         out, i = [], 0
         while i < len(words):
             seq = words[i:i + n]
-            if len(seq) == n and [key(w["w"]) for w in seq] == want:
+            if len(seq) == n and [key(w["w"]) for w in seq] == want \
+                    and not any(ends_sentence(w["w"]) for w in seq[:-1]):
                 pre, post = split_word(seq[0]["w"])[0], split_word(seq[-1]["w"])[2]
-                out.append({"w": pre + dst + post, "s": seq[0]["s"], "e": seq[-1]["e"]})
+                out.append({"w": wrap(pre, dst, post), "s": seq[0]["s"], "e": seq[-1]["e"]})
                 i += n
             else:
                 out.append(words[i]); i += 1
@@ -100,12 +143,21 @@ def phrases(words, max_chars=MAX_CHARS, max_words=MAX_WORDS, gap=GAP_S):
 
 
 def mark_boxes(phr, boxes):
-    want = {key(b) for b in boxes} - {""}
+    """An entry of several words boxes consecutive words of one phrase ("box" = their number). At most one box per
+    phrase: the first place, the longest entry there. An entry found in no phrase is named on stderr."""
+    want = sorted(((b, [key(t) for t in b.split()]) for b in boxes), key=lambda x: -len(x[1]))
+    found = set()
     for p in phr:
+        keys, boxed = [key(w["w"]) for w in p], False
         for k, w in enumerate(p):
-            if key(w["w"]) in want:
-                w["box"] = 1
-                break                      # max one box per phrase
+            for entry, seq in want:
+                if any(seq) and keys[k:k + len(seq)] == seq:
+                    found.add(entry)
+                    if not boxed:
+                        w["box"], boxed = len(seq), True
+    for entry in dict.fromkeys(boxes):
+        if entry not in found:
+            print(f'words: warning: no phrase holds the box entry "{entry}"', file=sys.stderr)
     return phr
 
 
@@ -115,8 +167,39 @@ def phrase_mode(data):
             for ln in data["lines"] if ln["text"].strip()]
 
 
+def read_json(path, use):
+    """use(the parsed file). Whatever is wrong with it is a ValueError that names the file."""
+    try:
+        return use(json.loads(Path(path).read_text(encoding="utf-8-sig")))
+    except OSError as e:
+        raise ValueError(f"cannot read {path}: {e.strerror or e}") from None
+    except KeyError as e:
+        raise ValueError(f"{path}: missing {e}") from None
+    except (ValueError, TypeError, AttributeError) as e:
+        raise ValueError(f"{path}: {e}") from None
+
+
+def captions(a):
+    def source(data):
+        if a.phrases or (isinstance(data, dict) and data.get("mode") == "phrase"):   # align's translated words.json
+            if a.fix or a.boxes:
+                raise ValueError("--fix and --boxes do not work on translated captions (whole lines)")
+            return None, phrase_mode(data)
+        return load_words(data), None
+    ws, phr = read_json(a.src, source)
+    if phr is None:
+        if a.fix:
+            ws = read_json(a.fix, lambda fix: apply_fix(ws, checked_fix(fix)))
+        phr = phrases(ws, a.max_chars)
+        if a.boxes:
+            phr = read_json(a.boxes, lambda boxes: mark_boxes(phr, checked_boxes(boxes)))
+    return phr
+
+
 def main(argv=None):
-    sys.stdout.reconfigure(encoding="utf-8")
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8")
     ap = argparse.ArgumentParser()
     ap.add_argument("src")
     ap.add_argument("--fix")
@@ -124,16 +207,11 @@ def main(argv=None):
     ap.add_argument("--phrases", action="store_true")
     ap.add_argument("--max-chars", type=int, default=MAX_CHARS)
     a = ap.parse_args(argv)
-    data = json.loads(Path(a.src).read_text(encoding="utf-8-sig"))
-    if a.phrases or (isinstance(data, dict) and data.get("mode") == "phrase"):     # align's translated words.json
-        phr = phrase_mode(data)
-    else:
-        ws = load_words(data)
-        if a.fix:
-            ws = apply_fix(ws, json.loads(Path(a.fix).read_text(encoding="utf-8-sig")))
-        phr = phrases(ws, a.max_chars)
-        if a.boxes:
-            phr = mark_boxes(phr, json.loads(Path(a.boxes).read_text(encoding="utf-8-sig")))
+    try:
+        phr = captions(a)
+    except ValueError as e:
+        print("words: " + " ".join(str(e).split()), file=sys.stderr)
+        return 2
     print(json.dumps({"phrases": phr}, ensure_ascii=False))
     return 0
 
