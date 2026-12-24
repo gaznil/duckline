@@ -12,12 +12,12 @@ from html import unescape
 from pathlib import Path
 
 from tools.pipeline import env
+from tools.pipeline.text import words as split_words
 
 # "comment" asks only as an instruction: "I read every comment" is not one
 COMMENT_ASK = r"comment(?=[\s:]+(?:[\"'“‘]|(?:below|down|the word|your)\b|(?-i:[A-Z0-9]{2,20})\b))"
-CTA = re.compile(r"\b(" + COMMENT_ASK + r"|follow (?:me|us|for)|save this|subscribe|link in (?:bio|description)|"
-                 r"dm me|share this|tag (?:a|your|someone))\b", re.I)
-WORD = re.compile(r"[\w'’-]+", re.U)
+CTA = (r"follow (?:me|us|for)|save this|subscribe|link in (?:bio|description)|"
+       r"dm me|share this|tag (?:a|your|someone)")
 ASK_TYPES = ("comment-keyword", "save", "follow", "loop")
 KEYWORD = re.compile(r"^[A-Z0-9]{2,20}$")
 DETECT_MIN_WORDS = 40          # detect.py says "too short to judge" below this: skipped, not failed
@@ -85,6 +85,9 @@ def parse_ffprobe(obj):
     streams = obj.get("streams", [])
     v = next((s for s in streams if s.get("codec_type") == "video"), None)
     a = next((s for s in streams if s.get("codec_type") == "audio"), None)
+    # cover art is a "video" stream too: such a file is still audio only
+    moving = any(s.get("codec_type") == "video" and not (s.get("disposition") or {}).get("attached_pic")
+                 for s in streams)
     fmt = obj.get("format", {})
 
     def kbps(s):
@@ -101,7 +104,9 @@ def parse_ffprobe(obj):
     tags = {**(fmt.get("tags") or {}), **((v or {}).get("tags") or {})}
     return {"width": v and v.get("width"), "height": v and v.get("height"), "fps": fps,
             "duration": float(fmt["duration"]) if fmt.get("duration") else None,
-            "video_kbps": v and (kbps(v) or container), "audio_kbps": a and (kbps(a) or container),
+            "video_kbps": v and (kbps(v) or container), 
+            # a video's container rate includes the picture: never the audio's rate
+            "audio_kbps": a and (kbps(a) or (None if moving else container)),
             "creation_time": tags.get("creation_time"), "has_video": v is not None, "has_audio": a is not None}
 
 
@@ -133,6 +138,22 @@ def parse_peak(stderr):
 
 
 # ---------- checks (pure) ----------
+def _whole_word(word):
+    return r"(?<!\w)" + re.escape(word) + r"(?!\w)"
+
+
+def _says(word, text):
+    return re.search(_whole_word(word), text, re.I) is not None
+
+
+def _asks(script, keyword):
+    """Asks in the script. "comment <the post's keyword>" is one in any case, with or without quotes."""
+    comment = COMMENT_ASK
+    if keyword:
+        comment += r"|comment(?=[\s:]+" + _whole_word(keyword) + ")"
+    return len(re.findall(rf"\b(?:{comment}|{CTA})\b", script, re.I))
+
+
 def _slop_hits(text, lex):
     hits = []
     low = text.lower()
@@ -150,7 +171,7 @@ def check_script(out, cfg, corpus, hook_score, human_verdict, lex, light=False):
     f = []
     hooks = out.get("hooks", [])
     script = out.get("script", "")
-    words = len(WORD.findall(script))
+    words = len(split_words(script))
     scores = [round(hook_score(h["text"]), 1) for h in hooks]
     if not light and words > cfg["max_words"]:
         f.append(f"script has {words} words (max {cfg['max_words']} for {cfg['max_video_seconds']} s)")
@@ -172,13 +193,14 @@ def check_script(out, cfg, corpus, hook_score, human_verdict, lex, light=False):
         f.append(f"exactly one ask needed: ask = {{type: {'|'.join(ASK_TYPES)}, line}}")
     elif ask["line"].strip().lower() not in script.lower():
         f.append("the ask line is not in the script")
-    if len(CTA.findall(script)) > 1:
-        f.append(f"{len(CTA.findall(script))} asks in the script (one ask per post)")
     goal, kw = out.get("goal"), out.get("keyword")
+    asks = _asks(script, kw)
+    if asks > 1:
+        f.append(f"{asks} asks in the script (one ask per post)")
     if goal == "lead":
         if not kw or not KEYWORD.match(kw):
             f.append("lead post needs a keyword: one word, capitals")
-        elif ask.get("type") != "comment-keyword" or not re.search(rf"\b{kw}\b", script, re.I):
+        elif ask.get("type") != "comment-keyword" or not _says(kw, script):
             f.append(f"keyword {kw} must be the ask and be said in the video")
         if cfg.get("dm_route") and not (out.get("dm_message") or "").strip():
             f.append("lead post with a DM tool needs dm_message (it is shown at the script gate)")
@@ -206,7 +228,7 @@ def check_beats(out, cfg, hook_window=3.0, onscreen_max_words=6):
     gaps = [round(b - a, 2) for a, b in zip(times, times[1:])]
     if gaps and max(gaps) > cfg["max_frame_gap_s"]:
         f.append(f"a beat holds {max(gaps)} s (max {cfg['max_frame_gap_s']})")
-    long = [b["onscreen"] for b in beats if len(WORD.findall(b.get("onscreen", ""))) > onscreen_max_words]
+    long = [b["onscreen"] for b in beats if len(split_words(b.get("onscreen", ""))) > onscreen_max_words]
     if long:
         f.append(f"on-screen text over {onscreen_max_words} words: {long[0]!r}")
     return result(f, beats=len(beats), max_gap=max(gaps) if gaps else None)
@@ -334,7 +356,7 @@ def check_package(post, script_out, preflight_problems, cfg, workflow=None):
     if post.get("keyword") != kw:
         f.append("package keyword differs from the approved script keyword")
     if goal == "lead":
-        if kw and kw not in caption:
+        if kw and not _says(kw, caption):
             f.append(f"caption does not ask for {kw}")
         if cfg.get("dm_route") and not post.get("dm") and workflow != "demo":
             f.append("lead post needs a DM spec for the comment-to-DM tool")

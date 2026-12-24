@@ -154,7 +154,7 @@ class ReviewFixes(unittest.TestCase):
                                     "format": {"tags": {"creation_time": "2026-12-20T09:00:00Z"}, **fmt}})
         self.assertEqual(facts(bit_rate="16000000")["video_kbps"], 16000)
         sized = facts(size="20000000", duration="10")
-        self.assertEqual((sized["video_kbps"], sized["audio_kbps"]), (16000, 16000))
+        self.assertEqual((sized["video_kbps"], sized["audio_kbps"]), (16000, None))
         self.assertIn("recompressed", K.check_media(facts(size="1000000", duration="10"), "camera", CFG)["failures"][0])
         for kind in ("camera", "voice"):
             res = K.check_media(facts(), kind, CFG)
@@ -183,6 +183,32 @@ class ReviewFixes(unittest.TestCase):
         ok = script(keyword="AI", script="This ai tool saves a day. Comment AI and I send the list.",
                     ask={"type": "comment-keyword", "line": "Comment AI and I send the list."})
         self.assertEqual(run_script(ok)["failures"], [])
+
+    def test_the_posts_own_keyword_is_an_ask_in_any_case(self):
+        for second in ("comment pdf.", "Comment Pdf now."):
+            out = script(script="Comment PDF and I'll send it. " + second,
+                         ask={"type": "comment-keyword", "line": "Comment PDF and I'll send it."})
+            self.assertIn("2 asks in the script (one ask per post)", run_script(out)["failures"], second)
+        self.assertEqual(run_script(script(script="I comment pdfs all day. Comment PDF and I send the list."))
+                         ["failures"], [])
+
+    def test_caption_must_hold_the_keyword_as_a_whole_word(self):
+        post = {"keyword": "AI", "hashtags": ["#a", "#b", "#c"], "targets": [{"target": "instagram.reel"}]}
+        out = {"goal": "lead", "keyword": "AI"}
+        fails = K.check_package(dict(post, caption="I said wait"), out, [], CFG)["failures"]
+        self.assertEqual(fails, ["caption does not ask for AI"])
+        self.assertTrue(K.check_package(dict(post, caption="Comment ai for it"), out, [], CFG)["ok"])
+
+    def test_only_an_audio_file_borrows_the_container_rate(self):
+        fmt = {"bit_rate": "128000"}
+        audio = {"codec_type": "audio"}
+        cover = {"codec_type": "video", "disposition": {"attached_pic": 1}}
+        for streams in ([audio], [audio, cover]):
+            self.assertEqual(K.parse_ffprobe({"streams": streams, "format": fmt})["audio_kbps"], 128)
+        video = K.parse_ffprobe({"streams": [{"codec_type": "video"}, audio], "format": fmt})
+        self.assertIsNone(video["audio_kbps"])
+        res = K.check_media(video, "voice", CFG)
+        self.assertEqual((res["failures"], res["facts"]["bitrate"]), ([], None))
 
 
 class OtherChecks(unittest.TestCase):

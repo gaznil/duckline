@@ -1,15 +1,15 @@
 """Word clock without a human check: speech-to-text words are matched to the APPROVED script with difflib.
 spoken mode: every script word gets the time of its matched spoken word (unmatched words are spread between
 neighbours). translated mode (speech in one language, captions in another): each script line gets the time of
-the speech segments, spread by length. The owner is asked only when the match is under align_min_match."""
+the speech segments, spread by length. The owner is asked only when the match is under align_min_match.
+A transcript or segment list that cannot time anything is a ValueError: a machine problem, never a question."""
 import difflib
-import re
 
-TOKEN = re.compile(r"[\w'’]+", re.U)
+from tools.pipeline.text import norm, words
 
 
 def tokens(text):
-    return [t.lower().strip("'’") for t in TOKEN.findall(text)]
+    return [norm(w) for w in words(text)]
 
 
 def wer(ref, hyp):
@@ -25,65 +25,107 @@ def wer(ref, hyp):
     return round(prev[-1] / len(ref), 3)
 
 
+def _monotonic_ms(spoken):
+    """STT times as whole milliseconds that never go backwards or overlap."""
+    out, last = [], 0
+    for w in spoken:
+        start = max(round(w["start"] * 1000), last)
+        last = max(round(w["end"] * 1000), start)
+        out.append((start, last))
+    return out
+
+
+def _fill(spans, first, last):
+    """Give every None span (unmatched, or matched to a zero-length STT word) at least 1 ms, in place. A run is
+    spread over the gap between its timed neighbours; with no gap it takes in a neighbouring word (the one
+    before, else the one after) and they share that word's time evenly."""
+    i, n = 0, len(spans)
+    while i < n:
+        if spans[i] is not None:
+            i += 1
+            continue
+        left, right = i, i + 1
+        while right < n and spans[right] is None:
+            right += 1
+        lo = spans[left - 1][1] if left else first
+        hi = spans[right][0] if right < n else last
+        while hi - lo < right - left:
+            if left:
+                left -= 1
+                lo = spans[left][0]
+            elif right < n:
+                if spans[right] is not None:
+                    hi = spans[right][1]
+                right += 1
+                if right == n:
+                    hi = max(hi, last)
+            else:
+                raise ValueError("speech-to-text gave no usable times: the words have no duration")
+        count = right - left
+        for k in range(count):
+            spans[left + k] = (lo + (hi - lo) * k // count, lo + (hi - lo) * (k + 1) // count)
+        i = right
+
+
 def align_words(script_text, stt_words, min_match):
     """stt_words = [{"text","start","end"}] (word level). Script words keep their punctuation (captions break on it).
     Returns {words: [{text,start,end,matched}], match, wer, needs_yes}."""
-    script_raw = [w for w in script_text.split() if tokens(w)]
-    ref = [tokens(w)[0] for w in script_raw]
-    spoken = [w for w in stt_words if tokens(w["text"])]
-    hyp = [tokens(w["text"])[0] for w in spoken]
+    script_raw = words(script_text)
+    ref = [norm(w) for w in script_raw]
+    spoken = [w for w in stt_words if words(w["text"])]
+    if not spoken:
+        raise ValueError("speech-to-text returned no words: the transcript is empty")
+    hyp = [norm(w["text"]) for w in spoken]
+    stt_ms = _monotonic_ms(spoken)
     sm = difflib.SequenceMatcher(None, ref, hyp, autojunk=False)
-    times = [None] * len(ref)
+    spans, matched = [None] * len(ref), [False] * len(ref)
     for a, b, n in sm.get_matching_blocks():
         for k in range(n):
-            times[a + k] = (spoken[b + k]["start"], spoken[b + k]["end"])
-    out = []
-    for i, word in enumerate(script_raw):
-        if times[i] is not None:
-            out.append({"text": word, "start": round(times[i][0], 3), "end": round(times[i][1], 3), "matched": True})
-            continue
-        run_start = i
-        while run_start > 0 and times[run_start - 1] is None:
-            run_start -= 1
-        run_end = next((j for j in range(i + 1, len(ref)) if times[j]), len(ref))
-        before = times[run_start - 1][1] if run_start > 0 else (spoken[0]["start"] if spoken else 0.0)
-        after = times[run_end][0] if run_end < len(ref) else (spoken[-1]["end"] if spoken else before)
-        span = max(after - before, 0.0) / (run_end - run_start)
-        s = before + span * (i - run_start)
-        out.append({"text": word, "start": round(s, 3), "end": round(s + span, 3), "matched": False})
+            matched[a + k] = True
+            start, end = stt_ms[b + k]
+            spans[a + k] = (start, end) if end > start else None
+    _fill(spans, stt_ms[0][0], stt_ms[-1][1])
+    out = [{"text": word, "start": s / 1000, "end": e / 1000, "matched": m}
+           for word, (s, e), m in zip(script_raw, spans, matched)]
     match = round(sm.ratio(), 3) if ref else 0.0
     return {"words": out, "match": match, "wer": wer(ref, hyp), "needs_yes": match < min_match}
 
 
 def _seg_words(seg):
-    return seg.get("words") if isinstance(seg.get("words"), int) else max(len(seg.get("text", "").split()), 1)
+    return seg.get("words") if isinstance(seg.get("words"), int) else len(words(seg.get("text", ""))) or 1
 
 
-def _time_at(pos, segments, start_of_line):
-    """Time of spoken-word position pos. A line START that falls on a segment edge goes to the next segment's
-    start (never inside a pause); a line END stays at the end of its segment."""
-    acc = 0
+def _time_at(chars, total_chars, total_words, segments, start_of_line):
+    """Time of the spoken-word position total_words * chars / total_chars, compared in whole numbers so that an
+    edge is hit exactly. A line START on (or rounding to) a segment's end goes to the next segment's start (never
+    inside a pause); a line END stays at the end of its segment."""
+    pos, acc = total_words * chars, 0                      # pos and acc * total_chars share one unit
     for seg in segments:
         n = _seg_words(seg)
-        inside = pos < acc + n if start_of_line else pos <= acc + n
-        if inside:
-            return seg["start"] + (seg["end"] - seg["start"]) * (pos - acc) / n
+        edge = (acc + n) * total_chars
+        if pos < edge or (pos == edge and not start_of_line):
+            t = round(seg["start"] + (seg["end"] - seg["start"]) * (pos - acc * total_chars) / (n * total_chars), 3)
+            if not start_of_line or t < round(seg["end"], 3):
+                return t
         acc += n
-    return segments[-1]["end"]
+    return round(segments[-1]["end"], 3)
 
 
 def spread_lines(lines, segments):
     """translated mode (E4): caption lines (caption language) over the speech segments [{"start","end","words"}].
-    Each line gets a share of the SPOKEN words equal to its share of the caption text, so lines follow the speech
-    and skip the pauses."""
-    if not lines or not segments:
+    Each line gets a share of the SPOKEN words equal to its share of the caption text, so lines follow the speech:
+    a line may span a pause but never starts or ends inside one."""
+    if not lines:
         return []
+    segments = [s for s in segments if _seg_words(s) > 0]
+    if not segments:
+        raise ValueError("no speech segments with words to time the caption lines over")
     total_words = sum(_seg_words(s) for s in segments)
     total_chars = sum(max(len(ln), 1) for ln in lines)
-    out, pos = [], 0.0
+    out, chars = [], 0
     for ln in lines:
-        share = total_words * max(len(ln), 1) / total_chars
-        out.append({"text": ln, "start": round(_time_at(pos, segments, True), 3),
-                    "end": round(_time_at(pos + share, segments, False), 3)})
-        pos += share
+        start = _time_at(chars, total_chars, total_words, segments, True)
+        chars += max(len(ln), 1)
+        out.append({"text": ln, "start": start,
+                    "end": _time_at(chars, total_chars, total_words, segments, False)})
     return out

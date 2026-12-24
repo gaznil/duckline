@@ -38,5 +38,77 @@ class AlignTest(unittest.TestCase):
         self.assertEqual([(g["start"], g["end"]) for g in even], [(0.0, 1.0), (3.0, 4.0)])   # not in the pause
 
 
+def positive_and_in_order(case, got):
+    end = 0.0
+    for w in got["words"]:
+        case.assertGreaterEqual(w["start"], end, got["words"])
+        case.assertGreater(w["end"], w["start"], got["words"])
+        end = w["end"]
+
+
+def times(got):
+    return [(w["start"], w["end"]) for w in got["words"]]
+
+
+class ReviewFixes(unittest.TestCase):
+    def test_whole_words_are_compared(self):
+        got = align_words("किताब किसान किनारा", stt(("किनारा", 0, 1), ("किताब", 1, 2), ("किसान", 2, 3)), 0.85)
+        self.assertLess(got["match"], 1.0)
+        self.assertGreater(got["wer"], 0.0)
+        for script, heard in (("3.5", "3.9"), ("e-mail", "e-book")):
+            got = align_words(script, stt((heard, 0, 1)), 0.85)
+            self.assertEqual((got["match"], got["wer"], got["words"][0]["matched"]), (0.0, 1.0, False), script)
+
+    def test_empty_transcript_is_an_error_not_a_question(self):
+        for heard in ([], stt(("...", 0, 1))):
+            with self.assertRaisesRegex(ValueError, "transcript is empty"):
+                align_words("one two", heard, 0.85)
+
+    def test_unmatched_word_with_no_gap_shares_the_neighbour(self):
+        heard = stt(("a", 0, 1), ("b", 1, 2))
+        for script, want in (("um a b", [(0.0, 0.5), (0.5, 1.0), (1.0, 2.0)]),
+                             ("a um b", [(0.0, 0.5), (0.5, 1.0), (1.0, 2.0)]),
+                             ("a b um", [(0.0, 1.0), (1.0, 1.5), (1.5, 2.0)])):
+            got = align_words(script, heard, 0.5)
+            self.assertEqual(times(got), want, script)
+            positive_and_in_order(self, got)
+
+    def test_zero_length_stt_word_gets_time(self):
+        got = align_words("a b c", stt(("a", 0, 1), ("b", 1, 1), ("c", 2, 3)), 0.5)
+        positive_and_in_order(self, got)
+        self.assertTrue(got["words"][1]["matched"])
+
+    def test_times_never_go_backwards(self):
+        got = align_words("a c", stt(("a", 2, 3), ("c", 1, 2)), 0.5)
+        positive_and_in_order(self, got)
+        self.assertEqual(times(got), [(2.0, 2.5), (2.5, 3.0)])
+
+    def test_transcript_without_any_duration_is_an_error(self):
+        with self.assertRaisesRegex(ValueError, "no usable times"):
+            align_words("a b", stt(("a", 1, 1), ("b", 1, 1)), 0.5)
+
+    def test_line_never_starts_in_a_pause(self):
+        segs = [{"start": 0.0, "end": 5.0, "words": 8}, {"start": 10.0, "end": 15.0, "words": 7},
+                {"start": 20.0, "end": 25.0, "words": 1}]
+        got = spread_lines(["x" * n for n in (6, 7, 8, 6, 7, 11, 9)], segs)
+        self.assertNotIn(5.0, [g["start"] for g in got])
+        self.assertEqual(got[4]["start"], 10.0)
+
+    def test_start_that_rounds_to_a_segment_end_moves_on(self):
+        segs = [{"start": 0.0, "end": 1.0, "words": 1}, {"start": 5.0, "end": 6.0, "words": 1}]
+        got = spread_lines(["a" * 4999, "b" * 5001], segs)
+        self.assertEqual(got[1]["start"], 5.0)
+
+    def test_segment_without_words_is_skipped(self):
+        segs = [{"start": 0.0, "end": 1.0, "words": 0}, {"start": 2.0, "end": 3.0, "words": 2}]
+        self.assertEqual(spread_lines(["a"], segs), [{"text": "a", "start": 2.0, "end": 3.0}])
+
+    def test_no_speech_to_spread_over_is_an_error(self):
+        for segs in ([], [{"start": 0.0, "end": 1.0, "words": 0}]):
+            with self.assertRaisesRegex(ValueError, "no speech segments"):
+                spread_lines(["a"], segs)
+        self.assertEqual(spread_lines([], []), [])
+
+
 if __name__ == "__main__":
     unittest.main()
