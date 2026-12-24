@@ -39,7 +39,7 @@ Instagram's head names three top ranking signals: **watch time, likes per reach,
 
 ## Instagram
 - **Reel:** 15-45 s. Hook spoken + on screen by frame 1, inside 3 s. Frame change every beat (max 4 s). No intro/greeting. Ends on one ask for lead posts, or on the payoff/loop line for reach posts (see Reach design). Run `beats.py` clean.
-- **On-screen text:** 6 words max per card; 1080x1920 safe zone y 230-1440, right 230 px clear; `pipeline/specs/instagram.md` takes over once it exists. Burned-in captions on the body.
+- **On-screen text:** 6 words max per card; keep it inside the SAFE BOX in `pipeline/specs/instagram.md`. Burned-in captions on the body.
 - **Carousel:** 6-10 slides, 1080x1350, type 32 px+, numbered (3/8), handle on every slide, 120 px clear margin, cover 6 words, a standalone recap slide (the one people send), no slide over 25 words. Copy approved before rendering.
 - **Story:** 3-7 frames, face or hand on frame 1, ask on frame 4, text inside y 250-1600.
 - **Caption:** Reel = Job A (ask + context + search words; no second hook). Carousel/photo = Job B (line 1 is the hook, cut at a cliff in the first 125 chars). 2-3 search phrases in plain sentences. **Hashtags: 3** (platform cap 5), specific, never #viral/#fyp. No links. Emoji max 4 per 100 chars. Alt text on the cover. Run `caption.py`.
