@@ -15,3 +15,6 @@ Thumbs.db
 *.log
 
 .playwright-mcp/
+pipeline.config.json
+jobs/
+*.lock
