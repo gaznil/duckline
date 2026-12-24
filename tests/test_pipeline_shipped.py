@@ -466,6 +466,21 @@ class Review2Test(unittest.TestCase):
                     if unit and n in units:
                         self.assertEqual(unit, units[n], f"{name}: {line}")
 
+    def test_a_comment_does_not_hide_a_destination(self):
+        for cmd in ("cp x pipeline/agents/x.md # note", "install -m 644 x tools/pipeline/y.py # note",
+                    "cp x RULES.md #", "cp x pipeline/agents/x.md # don't", "cp x pipeline/agents/x.md # a; b",
+                    "cp x jobs/j/a # c\nrm RULES.md", "echo a\\ #; rm RULES.md", "echo `true # c`; rm RULES.md",
+                    "echo a\\;#; rm RULES.md"):
+            self.assertIsNotNone(self.bash(cmd), cmd)
+        for cmd in ("cp pipeline/specs/probe.md jobs/j/ # keep", "cp 'a #1.txt' jobs/j/", "cp a#1 jobs/j/"):
+            self.assertIsNone(self.bash(cmd), cmd)
+
+    def test_the_example_hook_says_only_the_fact(self):
+        for name in ("hooks", "script"):
+            text = card_text(name)
+            self.assertIn("This free tool cut 40 minutes of editing down to 5", text)
+            self.assertNotIn("I lost 40 minutes", text)
+
     def test_the_proof_sheet_covers_the_whole_video(self):
         card = card_text("render")
         self.assertNotIn("fps=1/4", card)

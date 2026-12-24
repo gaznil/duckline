@@ -149,6 +149,27 @@ def schedule(plan, item, job_id, approved_at, now, tz, cutoff="16:00", slot="18:
     return {"slot": when.isoformat(), "displaced": moved, "already": False, "added": item is not None}
 
 
+def pending_reschedules(plan, ledger, now, moved=(), key=str):
+    """Every upload whose time on YouTube differs from the plan's, so a command that was never run is printed again.
+    ledger = yt_upload's, its keys passed through `key`. A time that has passed cannot be moved. An entry without a
+    time can only be judged by `moved`, the files displaced just now."""
+    out = []
+    for p in plan:
+        done = ledger.get(key(p["file"])) if isinstance(p.get("file"), str) else None
+        if not done or not done.get("id"):
+            continue
+        when = at(p)
+        if done.get("publishAt"):
+            there = at({"file": p["file"], "publishAt": done["publishAt"]})
+            if there == when or there <= utc(now):
+                continue
+        elif p["file"] not in moved:
+            continue
+        if when > utc(now):
+            out += reschedules([{"file": p["file"], "to": zulu(when)}], {p["file"]: done})
+    return out
+
+
 def reschedules(moved, ledger):
     """Displaced reposts that are ALREADY on YouTube (in yt_upload's ledger {file: {"id", "publishAt"}}) must be
     moved there too: one `yt_upload reschedule` each (F8). Not-yet-uploaded ones just upload at the new time."""

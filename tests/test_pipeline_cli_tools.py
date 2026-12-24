@@ -176,6 +176,11 @@ class DemoFlowTest(Base):
             self.assertEqual(code, 2, edits)
             self.assertIn("in `post`", out["error"])
         self.assertEqual(self.job(jid)["status"], "waiting")
+        for key in ("ai_disclosure", "targets", "dm"):
+            code, out = run(["approve", jid, "release", "--by", "chat", "--yes-text", "yes",
+                             "--edits", json.dumps({"post": {k: v for k, v in old.items() if k != key}})])
+            self.assertEqual(code, 2, key)
+            self.assertIn(f"'{key}'", out["error"])
         new = {**old, "caption": old["caption"].replace("Nine readers", "9 readers")}
         code, out = run(["approve", jid, "release", "--by", "chat", "--yes-text", "yes, with my caption",
                          "--edits", json.dumps({"post": new})])
@@ -300,6 +305,21 @@ class PackageTest(Base):
         self.assertEqual(res["post"]["video"], str((self.d / "jobs" / jid / "final.mp4").resolve()))
 
 
+class ReleaseEditTest(Base):
+    def test_an_edited_post_keeps_absolute_file_names(self):
+        data = {"topic": "t", "keyword": None, "goal": "reach", "post": post(keyword=None, video="x")}
+        jid = self.hand_job("j1", data=data)
+        (self.d / "jobs" / jid / "final.mp4").write_bytes(b"x")
+        run(["release", jid])
+        edited = post(keyword=None, video="final.mp4", cover="cover.png")
+        code, out = run(["approve", jid, "release", "--by", "chat", "--yes-text", "yes",
+                         "--edits", json.dumps({"post": edited})])
+        self.assertEqual(code, 0, out)
+        got = self.job(jid)["data"]["post"]
+        for key, name in (("video", "final.mp4"), ("cover", "cover.png")):
+            self.assertEqual(got[key], str((self.d / "jobs" / jid / name).resolve()))
+
+
 class OwnKitTest(Base):
     """video-prep and align use the preset's own kit (F1, E4)."""
     def setUp(self):
@@ -384,6 +404,65 @@ class SendingTest(Base):
         self.assertEqual(code, 2)
         self.assertIn("attempt", out["error"])
 
+    def test_a_stalled_runners_late_failed_reopens_nothing(self):
+        jid = self.released()
+        a = self.sent(jid, "sending")[1]["attempt"]                                  # A stalls
+        self.assertEqual(self.sent(jid, "sending", "--verified-absent", str(a))[1]["attempt"], 2)    # B
+        for extra in ((), ("--attempt", str(a))):
+            code, out = self.sent(jid, "failed", *extra)
+            self.assertEqual(code, 2, out)
+            self.assertIn("attempt", out["error"])
+        self.assertEqual(run(["send-plan", jid])[1]["todo"], [])                     # C finds nothing to send
+        self.assertEqual(self.sent(jid, "failed", "--attempt", "2")[0], 0)
+
+    def test_verified_absent_is_only_for_sending(self):
+        jid = self.released()
+        self.sent(jid, "sending")
+        for status in ("queued", "failed", "posted", "handed_off"):
+            code, out = self.sent(jid, status, "--verified-absent", "1")
+            self.assertEqual(code, 2, status)
+            self.assertIn("--verified-absent", out["error"])
+
+    def copy_of(self, source="a1", jid="c1"):
+        return self.hand_job(jid, step=1, data={"post": post(), "from_job": source}, history={"release": dict(YES)})
+
+    def test_an_earlier_copy_posted_after_the_yes_needs_a_new_yes(self):
+        self.released("a1")
+        self.copy_of()
+        self.sent("a1", "sending")
+        self.sent("a1", "posted", "--id", "M1")                                  # now = after the yes of c1
+        _, plan = run(["send-plan", "c1"])
+        self.assertEqual(([t["target"] for t in plan["ask"]], plan["todo"]), (["instagram.reel"], []))
+        for status in ("sending", "handed_off"):
+            code, out = self.sent("c1", status)
+            self.assertEqual(code, 2, status)
+            for words in ("a1", "M1", "Ask the owner", "--again-yes-text"):
+                self.assertIn(words, out["error"])
+        self.assertNotIn("sent", self.job("c1")["data"])
+        code, res = self.sent("c1", "sending", "--again-yes-text", "yes, again")
+        self.assertEqual(code, 0, res)
+        self.assertEqual(self.job("c1")["data"]["sent"][0]["again"]["text"], "yes, again")
+        self.assertNotIn("already_sent", self.job("c1")["data"])                  # only a release names them
+        _, plan = run(["send-plan", "c1"])
+        self.assertEqual([t["target"] for t in plan["verify"]], ["instagram.reel"])
+        self.assertEqual(self.sent("c1", "handed_off")[0], 0)
+
+    def test_a_missing_source_job_blocks_nothing(self):
+        self.copy_of("gone")
+        self.assertEqual(self.sent("c1", "sending")[0], 0)
+
+    def test_a_new_release_yes_after_a_rewind_also_clears_it(self):
+        self.released("a1")
+        self.hand_job("c1", steps=("release", "send"), step=1, data={"post": post(), "from_job": "a1"},
+                      history={"release": dict(YES)})
+        self.sent("a1", "handed_off")
+        self.assertEqual(self.sent("c1", "sending")[0], 2)
+        self.assertEqual(run(["reject", "c1", "send", "--to", "release", "--notes", "ask again"])[0], 0)
+        _, res = run(["release", "c1"])
+        self.assertIn("Already handed off in an earlier job", res["message"])
+        run(["approve", "c1", "release", "--by", "chat", "--yes-text", "yes again"])
+        self.assertEqual(self.sent("c1", "sending")[0], 0)
+
     def test_sent_waits_for_the_job_lock(self):
         from tools.pipeline import job as J
         jid = self.released()
@@ -443,6 +522,105 @@ class SendingTest(Base):
         self.assertIn("media id", out["error"])
 
 
+class AtomicTest(Base):
+    def test_checks_and_words_are_written_whole_or_not_at_all(self):
+        jid = self.hand_job("j1", steps=("render",))
+        with mock.patch.object(K, "run", return_value=K.result([])):
+            _, chk = run(["check", jid, "render", "--output", "{}"])
+            before = Path(chk["path"]).read_bytes()
+            with mock.patch("tools.pipeline.job.replace", side_effect=OSError("disk full")):
+                code, out = run(["check", jid, "render", "--output", '{"video": "v"}'])
+        self.assertEqual(code, 2, out)
+        self.assertEqual(Path(chk["path"]).read_bytes(), before)
+
+    def test_the_checks_file_is_written_under_the_job_lock(self):
+        from tools.pipeline import job as J
+        jid = self.hand_job("j1", steps=("render",))
+        with mock.patch.object(K, "run", return_value=K.result([])), J.locked(self.d / "jobs" / jid / "job.json"):
+            code, out = run(["check", jid, "render", "--output", "{}"])
+        self.assertEqual(code, 2)
+        self.assertIn("busy", out["error"])
+        self.assertEqual(list((self.d / "jobs" / jid).glob("checks-*")), [])
+
+    def test_a_reject_while_the_checks_ran_voids_them(self):
+        jid = self.hand_job("j1", steps=("render",))
+
+        def rejected_meanwhile(*args, **kwargs):
+            job = self.job(jid)
+            job["rewinds"] = 1
+            self.put(job)
+            return K.result([])
+
+        with mock.patch.object(K, "run", side_effect=rejected_meanwhile):
+            code, out = run(["check", jid, "render", "--output", "{}"])
+        self.assertEqual(code, 2)
+        self.assertIn("rejected", out["error"])
+
+    def test_words_json_is_not_left_half_written(self):
+        jid = self.hand_job("j1", steps=("align", "send"),
+                            data={"script": "one two", "media": {"path": "a.wav"}})
+        words = self.d / "jobs" / jid / "words.json"
+        words.write_text("old", encoding="utf-8")
+        stt = json.dumps({"words": [{"text": "one", "start": 0, "end": 1}, {"text": "two", "start": 1, "end": 2}]})
+        with mock.patch.object(K, "intervals", return_value=[]), mock.patch.object(K, "peak", return_value=-3.0), \
+                mock.patch("tools.pipeline.job.replace", side_effect=OSError("disk full")):
+            code, out = run(["align", jid, "--stt-json", stt])
+        self.assertEqual(code, 2, out)
+        self.assertEqual(words.read_text(encoding="utf-8"), "old")
+
+
+class RealKitSttTest(Base):
+    """align against the shipped sos-select stt.py (copied, so nothing is written next to it). No network."""
+    def setUp(self):
+        super().setUp()
+        kit = self.d / "kit"
+        kit.mkdir()
+        (kit / "stt.py").write_bytes((ROOT / ".claude/skills/sos-select/kit/stt.py").read_bytes())
+        (self.d / "presets.json").write_text(json.dumps(
+            {"real": {"kit": str(kit), "cameras": ["faceless"], "probe": False}}), encoding="utf-8")
+        for patch in (mock.patch.dict(os.environ, {"ELEVENLABS_API_KEY": ""}),
+                      mock.patch("urllib.request.urlopen", side_effect=AssertionError("network"))):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def align(self, **cfg):
+        self.cfg(presets_file=str(self.d / "presets.json"), **cfg)
+        (self.d / "a.wav").write_bytes(b"x")
+        jid = self.hand_job("j1", steps=("align", "send"), data={
+            "script": "one two three", "preset": "real", "media": {"path": str(self.d / "a.wav")}})
+        with mock.patch.object(K, "intervals", return_value=[]), mock.patch.object(K, "peak", return_value=-3.0), \
+                mock.patch.object(K, "ffprobe", return_value={"duration": 3.0}):
+            code, res = run(["align", jid])
+        return code, res, self.job(jid)
+
+    def test_whisper_words_and_segments(self):
+        said = [type("W", (), {"word": f" {w}", "start": i, "end": i + 0.5})()
+                for i, w in enumerate("one two three".split())]
+        seg = type("S", (), {"text": "one two three", "start": 0.0, "end": 2.5, "words": said})()
+        model = type("M", (), {"__init__": lambda self, *a, **k: None,
+                               "transcribe": lambda self, *a, **k: ([seg], type("I", (), {"language": "en"})())})
+        fake = type(os)("faster_whisper")
+        fake.WhisperModel = model
+        with mock.patch.dict("sys.modules", {"faster_whisper": fake}):
+            for mode in ("spoken", "translated"):
+                code, res, job = self.align(stt="whisper", caption_mode=mode)
+                self.assertEqual((code, res["decision"]), (0, "pass"), res)
+                self.assertEqual(job["data"]["align"]["engine"], "whisper")
+
+    def test_auto_with_nothing_times_the_script_and_asks(self):
+        with mock.patch.dict("sys.modules", {"faster_whisper": None}):
+            code, res, job = self.align(stt="auto")
+        self.assertEqual((code, res["decision"], job["data"]["align"]["engine"]), (0, "wait", "text"), res)
+
+    def test_none_uses_from_text_and_elevenlabs_without_a_key_stops(self):
+        code, res, job = self.align(stt="none")
+        self.assertEqual((code, res["decision"], job["data"]["align"]["engine"]), (0, "wait", "text"), res)
+        code, res, job = self.align(stt="elevenlabs")
+        self.assertEqual(code, 2)
+        self.assertIn("ELEVENLABS_API_KEY", res["error"])
+        self.assertEqual(job["history"], {})
+
+
 class SlotTest(Base):
     def setUp(self):
         super().setUp()
@@ -450,6 +628,9 @@ class SlotTest(Base):
         self.plan.write_text(json.dumps([{"file": "r1", "title": "r1", "publishAt": "2026-12-20T18:00:00Z"}]))
         self.ledger = self.d / "yt_uploaded.json"
         self.ledger.write_text(json.dumps({"r1": {"id": "VID1", "publishAt": "2026-12-20T18:00:00Z"}}))
+        patch = mock.patch("tools.sos.yt_upload.LEDGER", self.ledger)     # never the owner's real one
+        patch.start()
+        self.addCleanup(patch.stop)
 
     def slot(self, *extra, now=AT):
         return run(["yt-slot", "--plan", str(self.plan), "--ledger", str(self.ledger), "--now", now, *extra])
@@ -469,8 +650,12 @@ class SlotTest(Base):
         self.assertEqual(res["reschedule"][0]["cmd"],                        # F8: r1 is already on YouTube
                          "python -m tools.sos.yt_upload reschedule VID1 2026-12-21T18:00:00Z --yes")
         _, again = self.slot(*add, "--write")                                 # F7: same job again = no-op
-        self.assertEqual((again["already"], again["written"], again["displaced"], again["reschedule"]),
-                         (True, False, [], []))
+        self.assertEqual((again["already"], again["written"], again["displaced"]), (True, False, []))
+        self.assertEqual(again["reschedule"], res["reschedule"])              # still pending: printed again
+        self.assertEqual(self.slot("--approved-at", AT)[1]["reschedule"], res["reschedule"])
+        self.ledger.write_text(json.dumps({"r1": {"id": "VID1", "publishAt": "2026-12-21T18:00:00.000Z"}}))
+        _, done = self.slot(*add, "--write")
+        self.assertEqual(done["reschedule"], [])                              # moved on YouTube: nothing left
         self.assertEqual(len(self.items()), 2)
         code, out = self.slot("--approved-at", AT, "--add", '{"file": "new.mp4", "title": "N", "job": "j2"}')
         self.assertEqual(code, 2)
@@ -487,13 +672,35 @@ class SlotTest(Base):
     def test_retry(self):
         self.slot("--approved-at", AT, "--add", '{"file": "new.mp4", "title": "New"}', "--write")
         _, kept = self.slot("--retry", "new.mp4", "--write")
-        self.assertEqual((kept["slot"], kept["written"], kept["reschedule"]), (None, False, []))
+        self.assertEqual((kept["slot"], kept["written"]), (None, False))
+        self.assertEqual([c["video_id"] for c in kept["reschedule"]], ["VID1"])     # r1 has not been moved yet
         before = self.items()
         _, dry = self.slot("--retry", "new.mp4", now="2026-12-23T10:00:00+00:00")
         self.assertEqual((dry["slot"], dry["written"], self.items()), ("2026-12-23T18:00:00+00:00", False, before))
         code, res = self.slot("--retry", "new.mp4", "--write", now="2026-12-23T10:00:00+00:00")
         self.assertEqual((code, res["written"]), (0, True), res)
         self.assertEqual(self.items()[0]["publishAt"], "2026-12-23T18:00:00Z")
+
+    def test_a_broken_ledger_stops_before_the_plan_is_written(self):
+        before = self.plan.read_text(encoding="utf-8")
+        for text in ("{half", "[1]"):
+            self.ledger.write_text(text, encoding="utf-8")
+            code, out = self.slot("--approved-at", AT, "--add", '{"file": "n", "title": "n"}', "--write")
+            self.assertEqual(code, 2, out)
+            self.assertEqual(self.plan.read_text(encoding="utf-8"), before)
+
+    def test_past_times_get_no_command(self):
+        self.plan.write_text(json.dumps([{"file": "r1", "title": "r1", "publishAt": "2026-12-22T18:00:00Z"}]))
+        _, res = self.slot("--approved-at", AT, now="2026-12-21T10:00:00+00:00")     # YouTube's time has passed
+        self.assertEqual(res["reschedule"], [])
+
+    def test_flags_that_do_not_go_together_are_refused(self):
+        add = '{"file": "n", "title": "n"}'
+        for extra in (["--job", "j1", "--add", add], ["--job", "j1", "--retry", "n"],
+                      ["--add", add, "--retry", "n"]):
+            code, out = self.slot("--approved-at", AT, "--write", *extra)
+            self.assertEqual(code, 2, extra)
+            self.assertIn("cannot be used together", out["error"])
 
     def test_the_job_route_needs_the_yes_and_the_reel(self):
         data = {"post": post("instagram.reel", "youtube.hub")}

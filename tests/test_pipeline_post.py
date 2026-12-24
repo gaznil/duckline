@@ -184,7 +184,8 @@ class GuardTest(unittest.TestCase):
             j = self.job()
             if before:
                 mark_sent(j, "instagram.reel", before)
-            mark_sent(j, "instagram.reel", "failed", error="boom")
+            mark_sent(j, "instagram.reel", "failed", error="boom",
+                      attempt=1 if before == "sending" else None)
             self.assertEqual(j["data"]["sent"][0]["status"], "failed")
         self.refused(j, "instagram.reel", "failed")
         mark_sent(j, "instagram.reel", "sending")                         # a failed one may be tried again
@@ -249,7 +250,7 @@ class GuardTest(unittest.TestCase):
         mark_sent(j, "instagram.reel", "sending", verified_absent=1)       # looked: not on the platform
         self.refused(j, "instagram.reel", "sending", verified_absent=1)    # B looked at attempt 1 too: too late
         self.assertEqual(send_plan(j)["verify"][0]["attempt"], 2)
-        mark_sent(j, "instagram.reel", "failed")
+        mark_sent(j, "instagram.reel", "failed", attempt=2)
         self.refused(j, "instagram.reel", "sending", verified_absent=1)
         mark_sent(j, "instagram.reel", "sending")
         self.assertEqual(send_plan(j)["verify"][0]["attempt"], 3)
@@ -258,11 +259,12 @@ class GuardTest(unittest.TestCase):
         j = self.job()
         mark_sent(j, "instagram.reel", "sending")
         self.refused(j, "instagram.reel", "queued")
-        mark_sent(j, "instagram.reel", "queued", verified_absent=1)
+        self.refused(j, "instagram.reel", "queued", verified_absent=1)     # verified-absent is for `sending` only
+        mark_sent(j, "instagram.reel", "queued", attempt=1)
         for status in ("posted", "handed_off", "failed"):
             j = self.job()
             mark_sent(j, "instagram.reel", "sending")
-            mark_sent(j, "instagram.reel", status)
+            mark_sent(j, "instagram.reel", status, attempt=1)
         self.assertIn("answered with an error", mark_sent.__doc__)
 
     def test_the_dm_waits_for_the_media_id(self):                          # fix 3
@@ -338,6 +340,79 @@ class GuardTest(unittest.TestCase):
 def tearDownModule():
     Path(PLAN_DIR).rmdir()
 
+class LateResultTest(unittest.TestCase):
+    """A stalled runner's late answer must not undo what a second runner is doing."""
+    job = GuardTest.job
+    refused = GuardTest.refused
+    YES = GuardTest.YES
+
+    def resent(self):
+        j = self.job()
+        mark_sent(j, "instagram.reel", "sending")                          # A, then A stalls
+        mark_sent(j, "instagram.reel", "sending", verified_absent=1)       # B re-sends
+        return j
+
+    def test_a_late_failed_or_queued_is_refused(self):
+        j = self.resent()
+        for status in ("failed", "queued"):
+            with self.assertRaisesRegex(ValueError, "--attempt"):
+                mark_sent(j, "instagram.reel", status)
+            self.refused(j, "instagram.reel", status, attempt=1)
+            with self.assertRaisesRegex(ValueError, "attempt 2"):
+                mark_sent(j, "instagram.reel", status, attempt=1)
+        c = send_plan(j)
+        self.assertEqual((c["todo"], [t["target"] for t in c["verify"]]), ([], ["instagram.reel"]))
+        mark_sent(j, "instagram.reel", "failed", attempt=2)                # B's own answer
+        self.refused(j, "instagram.reel", "queued", attempt=1)             # stale whatever the state
+
+    def test_a_real_post_is_always_recorded_and_a_late_one_is_noted(self):
+        for status in ("posted", "handed_off"):
+            j = self.resent()
+            mark_sent(j, "instagram.reel", status, attempt=1)
+            entry = j["data"]["sent"][0]
+            self.assertEqual((entry["status"], entry["late_attempt"]), (status, 1))
+        mark_sent(j, "instagram.reel", "posted", ref="M1")                 # no attempt needed; the note stays
+        self.assertEqual(j["data"]["sent"][0]["late_attempt"], 1)
+        j = self.resent()
+        mark_sent(j, "instagram.reel", "posted", attempt=2)
+        self.assertNotIn("late_attempt", j["data"]["sent"][0])
+
+
+class EarlierSendTest(unittest.TestCase):
+    """An earlier copy of the reel sent the same target after this job's yes: the owner does not know."""
+    job = GuardTest.job
+    refused = GuardTest.refused
+    YES = GuardTest.YES
+
+    def sends(self, at, target="instagram.reel", status="posted"):
+        return [{"job": "a1", "target": target, "status": status, "id": "M1", "at": at}]
+
+    def test_after_the_yes_it_is_asked_before_only_named(self):
+        j = self.job()
+        early, late = self.sends("2026-12-20T09:00:00+00:00"), self.sends("2026-12-20T11:00:00+00:00")
+        self.assertNotIn("ask", send_plan(j, early))
+        plan = send_plan(j, late)
+        self.assertEqual(([t["target"] for t in plan["ask"]], plan["todo"]), (["instagram.reel"], []))
+        self.assertEqual(plan["ask"][0]["earlier"], late)
+        self.assertNotIn("dashboard_status", plan["ask"][0])
+        for status in ("sending", "handed_off"):                           # handing off is sending too
+            self.refused(j, "instagram.reel", status, earlier=late)
+        with self.assertRaisesRegex(ValueError, "(?s)already posted.*a1.*2026-12-20T11.*--again-yes-text"):
+            mark_sent(j, "instagram.reel", "sending", earlier=late)
+        mark_sent(j, "instagram.reel", "sending", earlier=early)
+
+    def test_the_owners_new_yes_is_stored_and_covers_only_what_was_named(self):
+        j = self.job()
+        late = self.sends("2026-12-20T11:00:00+00:00")
+        self.refused(j, "instagram.reel", "sending", earlier=late, again_yes_text="  ")
+        self.refused(j, "instagram.reel", "posted", again_yes_text="yes")
+        mark_sent(j, "instagram.reel", "sending", earlier=late, again_yes_text="yes, post it again")
+        self.assertEqual(j["data"]["sent"][0]["again"]["text"], "yes, post it again")
+        self.assertNotIn("ask", send_plan(j, late))
+        mark_sent(j, "instagram.reel", "sending", earlier=late, verified_absent=1)     # the yes carries over
+        newer = late + [dict(late[0], job="b1", at="2026-12-20T12:00:00+00:00")]
+        self.refused(j, "instagram.reel", "sending", earlier=newer, verified_absent=2)
+        mark_sent(j, "instagram.reel", "posted", ref="M2", earlier=newer)              # a real post is recorded
 
 if __name__ == "__main__":
     unittest.main()

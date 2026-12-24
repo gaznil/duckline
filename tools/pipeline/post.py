@@ -9,7 +9,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from tools.pipeline.config import parse_tz, route_for
-from tools.pipeline.job import STOPPED
+from tools.pipeline.job import STOPPED, parse_dt
 from tools.pipeline.yt_slot import fresh_slot
 
 DONE = ("posted", "handed_off")
@@ -163,6 +163,28 @@ def release_message(job, cfg, now=None, probe=True, bases=()):
     return "\n".join(lines)
 
 
+POST_KEYS = ("caption", "hashtags", "keyword", "dm", "hook", "video", "cover", "targets", "ai_disclosure")
+
+
+def post_errors(post):
+    """What an edited `post` lacks of what build_post makes (the send steps read these keys)."""
+    if not isinstance(post, dict):
+        return ["`post` must be a JSON object"]
+    errs = [f"edited post is missing '{k}'" for k in POST_KEYS if k not in post]
+    ai, targets = post.get("ai_disclosure"), post.get("targets")
+    if "ai_disclosure" in post and not (isinstance(ai, dict) and isinstance(ai.get("needed"), bool) and "parts" in ai):
+        errs.append("edited post: 'ai_disclosure' must hold 'needed' and 'parts'")
+    if "targets" in post and not (isinstance(targets, list)
+                                  and all(isinstance(t, dict) and t.get("target") and t.get("route") for t in targets)):
+        errs.append("edited post: every item of 'targets' needs 'target' and 'route'")
+    return errs
+
+
+def absolute_files(post, bases):
+    """The post with its video and cover as absolute paths."""
+    return {**post, **{k: absolute(post.get(k), bases) for k in ("video", "cover")}}
+
+
 def release_edit_errors(edits):
     """At release the owner changes the post itself. Anything the post was built from (hook_index...) would be
     accepted and then not be in what gets sent."""
@@ -197,13 +219,42 @@ def _ig_id(job):
     return ig.get("id") if ig.get("status") == "posted" else None
 
 
-def send_plan(job):
+def _after(at, when):
+    try:
+        return parse_dt(at) > when
+    except (TypeError, ValueError):
+        return True                                         # a time nobody can read is not proof the owner knew
+
+
+def unknown_sends(job, target, earlier, entry=None):
+    """The sends of this target by an earlier copy of the reel (`earlier_sends`) that the owner did not know about:
+    made after this job's release yes and not named in a later one (`again`, on the ledger entry). Older ones are
+    only named in the release message."""
+    yes = parse_dt(job["history"]["release"]["approved_at"])
+    seen = [tuple(x) for x in ((entry or {}).get("again") or {}).get("seen", [])]
+    return [e for e in earlier if e["target"] == target and _after(e.get("at"), yes)
+            and (e.get("job"), e.get("at")) not in seen]
+
+
+def _ask_first(target, unknown):
+    sends = "; ".join(f"job {e.get('job')}: {e['status'].replace('_', ' ')} at {e.get('at') or 'an unknown time'}"
+                      + (f" (id {e['id']})" if e.get("id") else "") for e in unknown)
+    first = unknown[-1]
+    return (f"'{target}' was already {first['status'].replace('_', ' ')} by an earlier copy of this reel after the "
+            f"yes for this one ({sends}). Ask the owner: \"An earlier copy of this reel went to {target} after you "
+            f"said yes to this one. Post it there again?\" Yes: repeat with --again-yes-text \"<their exact "
+            "words>\". No: cancel this job")
+
+
+def send_plan(job, earlier=()):
     """{"todo": targets to send now, "verify": targets left 'sending' by a crash: look the post up on the
     platform first (posted -> `sent --status posted --id`), never send them blind again (E11); each carries the
     `attempt` to give back to mark_sent when it is not there,
     "waiting": the Hub item and the DM until the IG reel is posted WITH its media id (F3): the hub piece is then
     `ig-<id>`, the same id sos-inbox would import, so the dashboard never holds the reel twice; the DM item gets
-    `media_id`}.
+    `media_id`,
+    "ask" (only when there is one): targets an earlier copy of this reel sent after the yes (`earlier` =
+    earlier_sends): the owner is asked before anything goes there}.
     Platform items in `todo` carry `dashboard_status` for the posts doc: `approved` only on the composio route
     (sos-publish posts it); any other route = `handed_off`, which sos-publish never touches (F3). `verify` items
     carry none: nothing may be written for them before they are looked up."""
@@ -226,6 +277,10 @@ def send_plan(job):
         if t["target"] in (HUB, DM) and "instagram.reel" in names and not ig_id:
             plan["waiting"].append({**item, "until": "instagram.reel posted with its media id"})
             continue
+        unknown = [] if verify else unknown_sends(job, t["target"], earlier, ledger.get(t["target"]))
+        if unknown:
+            plan.setdefault("ask", []).append({**item, "earlier": unknown})
+            continue
         if t["target"] == HUB:
             item["item"] = hub_item(job)
             item["piece"] = f"ig-{ig_id}" if ig_id else None
@@ -237,14 +292,18 @@ def send_plan(job):
     return plan
 
 
-def hub_open(job):
+def hub_open(job, earlier=()):
     """May this job's fresh item go into the YouTube plan? Raises unless the post has a Hub target, the owner said
     yes and the reel is posted with its media id. False when the ledger already has it done."""
     if HUB not in [t["target"] for t in _targets(job)]:
         raise ValueError(f"job {job.get('id')} has no {HUB} target: its video is not for the YouTube plan")
     if not job["data"]["post"].get("video"):
         raise ValueError(f"job {job.get('id')} has no video: nothing to put in the YouTube plan")
-    plan = send_plan(job)
+    plan = send_plan(job, earlier)
+    for t in plan.get("ask", []):
+        if t["target"] == HUB:
+            raise ValueError(_ask_first(HUB, t["earlier"]).replace("repeat with", f"`sent --target {HUB} --status "
+                                                                                 "sending` with"))
     if any(t["target"] == HUB for t in plan["waiting"]):
         raise ValueError(f"{HUB} waits until instagram.reel is posted with its media id")
     return any(t["target"] == HUB for t in plan["todo"] + plan["verify"])
@@ -288,13 +347,32 @@ def _attempt(entry):
     return entry.get("attempt") or (1 if entry.get("status") == "sending" else 0)
 
 
-def mark_sent(job, target, status, ref=None, error=None, at=None, verified_absent=None):
+def _check_flags(status, verified_absent, attempt, again_yes_text):
+    """A flag that would do nothing is refused: the caller believes it did something."""
+    if verified_absent is not None and status != "sending":
+        raise ValueError("--verified-absent goes with --status sending only (`queued` and `failed` take --attempt N)")
+    if attempt is not None and status == "sending":
+        raise ValueError("--attempt goes with the result of a send, not with `sending` (that takes --verified-absent N)")
+    if again_yes_text is not None:
+        if status not in ("sending", "handed_off"):
+            raise ValueError("--again-yes-text goes with --status sending or handed_off only")
+        if not again_yes_text.strip():
+            raise ValueError("--again-yes-text must hold the owner's exact words")
+
+
+def mark_sent(job, target, status, ref=None, error=None, at=None, verified_absent=None, attempt=None, earlier=(),
+              again_yes_text=None):
     """Ledger write. Call with status 'sending' right BEFORE each platform call, then the real result.
     `posted` is final (a repeat may only fill in a missing id); `handed_off` can only become `posted`;
     `failed` only follows sending, queued or nothing. sending / queued / handed_off need the release yes and a job
     that is not stopped. The DM and the Hub item are not sent, handed off or posted before the IG reel has its
     media id.
     Record `failed` only when the platform answered with an error: a timeout or a crash stays `sending`.
+    attempt=N: the number `sending` printed, naming whose result this is. `failed`, and `queued` on an entry that
+    is `sending`, need it and are refused when another runner has sent since (a stalled runner must not reopen the
+    target). `posted` and `handed_off` are always recorded; a stale N is noted as `late_attempt`.
+    earlier = earlier_sends(job): sending (or handing off) a target that an earlier copy sent after the yes needs
+    again_yes_text, the owner's words for posting it again; they are stored on the entry.
     verified_absent=N: the caller looked up attempt N on the platform (or got an answer that proves nothing went
     out, like an upload limit) and the post is not there. Only then may `sending` become `sending` or `queued`,
     and only while the entry is still at attempt N: of two runners recovering one crash, one gets through."""
@@ -310,26 +388,47 @@ def mark_sent(job, target, status, ref=None, error=None, at=None, verified_absen
         raise ValueError(f"'{target}' is already {old}: it cannot become {status}")
     if old == "posted" and ref and prev.get("id") and ref != prev["id"]:
         raise ValueError(f"'{target}' is already posted with id '{prev['id']}', not '{ref}'")
-    attempt = _attempt(prev)
-    if status in ("sending", "queued") and verified_absent is not None:
-        if type(verified_absent) is not int or verified_absent != attempt:
-            raise ValueError(f"'{target}' is at attempt {attempt}, not {verified_absent!r}: it was sent again since "
-                             "you looked. Run send-plan and look it up again")
-    if old == "sending" and status in ("sending", "queued") and verified_absent is None:
+    _check_flags(status, verified_absent, attempt, again_yes_text)
+    number = _attempt(prev)
+    if verified_absent is not None and (type(verified_absent) is not int or verified_absent != number):
+        raise ValueError(f"'{target}' is at attempt {number}, not {verified_absent!r}: it was sent again since "
+                         "you looked. Run send-plan and look it up again")
+    stale = attempt is not None and attempt != number
+    if status in ("failed", "queued"):
+        if stale:
+            raise ValueError(f"'{target}' is at attempt {number}, not --attempt {attempt}: it was sent again since "
+                             f"yours, so `{status}` is not recorded. Run send-plan")
+        if attempt is None and old == "sending":
+            raise ValueError(f"'{target}' is marked sending: `{status}` needs --attempt N, the attempt that `sending` "
+                             "printed for your send")
+    if old == "sending" and status == "sending" and verified_absent is None:
         raise ValueError(f"'{target}' is already marked sending: look it up on the platform first. Found: record "
-                         f"`posted` with its id. Not found: repeat `{status}` with verified_absent={attempt}")
+                         f"`posted` with its id. Not found: repeat `sending` with verified_absent={number}")
     if status in ("sending", "queued", "handed_off"):
         _require_release(job)
         _refuse_stopped(job)
     if (target in (HUB, DM) and status in ("sending", "handed_off", "posted") and "instagram.reel" in targets
             and not _ig_id(job)):
         raise ValueError(f"'{target}' waits until instagram.reel is posted with its media id")
+    if status == "sending" or (status == "handed_off" and old not in ("sending", "handed_off")):
+        unknown = unknown_sends(job, target, earlier, prev)
+        if unknown and again_yes_text is None:
+            raise ValueError(_ask_first(target, unknown))
     if old == status and status in DONE:                    # a repeat keeps what it does not bring
         ref = ref or prev.get("id")
     at = prev["at"] if old == status == "posted" else at or datetime.now(timezone.utc).isoformat(timespec="seconds")
     ledger = [s for s in job["data"].get("sent", []) if s["target"] != target]
-    ledger.append({"target": target, "status": status, "id": ref, "error": error, "at": at,
-                   "attempt": attempt + (status == "sending")})
+    entry = {"target": target, "status": status, "id": ref, "error": error, "at": at,
+             "attempt": number + (status == "sending")}
+    if again_yes_text is not None:
+        entry["again"] = {"text": again_yes_text.strip(),
+                          "seen": [[e.get("job"), e.get("at")] for e in earlier if e["target"] == target]}
+    elif prev.get("again"):
+        entry["again"] = prev["again"]
+    late = attempt if stale else prev.get("late_attempt")
+    if late is not None:
+        entry["late_attempt"] = late
+    ledger.append(entry)
     job["data"]["sent"] = ledger
     if status == "posted":
         job["data"].setdefault("published", {}).setdefault(target, at)

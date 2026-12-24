@@ -58,8 +58,9 @@ def _protected(path):
     return bool(PROTECTED.search(path))
 
 
-def _segments(command):
-    """[(words, redirect targets)] of a shell command: split outside quotes, quotes removed, `\\` read as `/`."""
+def _segments(command, comments=False):
+    """[(words, redirect targets)] of a shell command: split outside quotes, quotes removed, `\\` read as `/`.
+    comments=True drops an unquoted `#` at the start of a word to the end of its line."""
     out, words, targets, word = [], [], [], []
     quote, started, redirect, i = None, False, False, 0
 
@@ -91,6 +92,10 @@ def _segments(command):
                 quote = None
             else:
                 word.append("/" if c == "\\" else c)
+        elif c == "#" and comments and not started:
+            end = command.find("\n", i)
+            i = len(command) if end < 0 else end
+            continue
         elif c in "\"'":
             quote, started = c, True
         elif c in " \t\r":
@@ -228,7 +233,9 @@ def _scan(command):
             why = None
         if why:
             return why
-    for words, targets in _segments(command):
+    # both readings: without comments `cp x dest # note` shows its destination; with them a `#` that the shell
+    # does not treat as a comment (escaped, inside backticks) cannot hide what follows it
+    for words, targets in _segments(command, comments=True) + _segments(command):
         why = _segment(words, targets)
         if why:
             return why

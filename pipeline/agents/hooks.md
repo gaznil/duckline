@@ -22,7 +22,7 @@ one ask from what was SAID (a light script step). The spoken script itself is ne
 Example, the owner said: "I cut 40 minutes of editing down to 5 with one free tool. Comment GUIDE and I will send you the steps."
 ```json
 {"hooks": [
-  {"text": "I lost 40 minutes on every edit before this free tool", "formula": "Cost Confession"},
+  {"text": "This free tool cut 40 minutes of editing down to 5", "formula": "Time Collapse"},
   {"text": "Stop cutting your videos by hand", "formula": "Stop Doing This"},
   {"text": "5 minutes is all your next edit needs", "formula": "Number Promise"}],
  "goal": "lead",

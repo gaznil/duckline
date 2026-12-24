@@ -95,12 +95,17 @@ def load(path):
     return job
 
 
-def save(job, path):
+def write_json(path, obj):
+    """Whole or not at all: a temp file beside it, then a replace."""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps(job, ensure_ascii=False, indent=2), encoding="utf-8")
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps(obj, ensure_ascii=False, indent=2), encoding="utf-8")
     replace(tmp, path)
+
+
+def save(job, path):
+    write_json(path, job)
 
 
 def replace(src, dst, tries=10, wait_s=0.05):

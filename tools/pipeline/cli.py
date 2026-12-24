@@ -21,7 +21,8 @@ video-prep <job>                        <job>/video/ from the preset's kit + the
 align <job> [--stt-json J]              word clock, recorded
 package <job>    release <job>          build the post; the one message that asks for the yes
 send-plan <job>                         what to send now, what to look up first
-sent <job> --target T --status sending|posted|handed_off|queued|failed [--id --error --at --verified-absent N]
+sent <job> --target T --status sending|posted|handed_off|queued|failed [--id --error --at]
+     [--verified-absent N (sending)] [--attempt N (a result)] [--again-yes-text "owner's words"]
 caption-hash <job>    sent-ids    dup-check --reel J --docs J          the double-post guards
 yt-slot (--approved-at ISO | --job ID) [--plan F --add J --write --ledger F --now ISO] | --retry FILE
                                         edits the YouTube plan file and prints commands; never uploads
@@ -380,7 +381,10 @@ def _tool_parsers(sub):
     p.add_argument("job"); p.add_argument("--target", required=True); p.add_argument("--status", required=True)
     p.add_argument("--id"); p.add_argument("--error"); p.add_argument("--at")
     p.add_argument("--verified-absent", type=int, metavar="N",
-                   help="you looked up attempt N (send-plan's `attempt`) and it is not there")
+                   help="with sending: you looked up attempt N (send-plan's `attempt`) and it is not there")
+    p.add_argument("--attempt", type=int, metavar="N", help="with a result: the attempt `sending` printed")
+    p.add_argument("--again-yes-text", metavar="WORDS",
+                   help="the owner's yes to post again what an earlier copy already sent")
     p = sub.add_parser("yt-slot")
     p.add_argument("--approved-at"); p.add_argument("--job"); p.add_argument("--plan")
     p.add_argument("--add", help='{"file", "title", optional "description", "tags", "lang", "playlist"}')
@@ -401,13 +405,8 @@ def _file_bases(ctx, jid):
 
 
 def _earlier(ctx, job):
-    """Put the up-to-date earlier sends on the job (from the jobs it was copied from)."""
-    def open_job(jid):
-        return ctx.open(jid) if ctx.job_path(jid).exists() else None
-    sent = P.earlier_sends(job, open_job)
-    if sent:
-        job["data"]["already_sent"] = sent
-    return sent
+    """What the jobs this one was copied from have sent, as of now. A source that is gone is left as copied."""
+    return P.earlier_sends(job, lambda jid: ctx.open(jid) if ctx.job_path(jid).exists() else None)
 
 
 def _check(args, ctx):
@@ -420,11 +419,15 @@ def _check(args, ctx):
     output = json_arg(args.output)
     warnings = []
     res = K.run(name, output, job, ctx.cfg, ctx.root, jobs=ctx.jobs(warnings))   # a machine problem raises here
-    res.update(check_stamp(job, output))                            # after the checks: they may write files
     if args.agent == "render" and not res["ok"]:
         res["fix"] = K.render_fix(res["failures"])                  # remix / rewind:storyboard / owner (E16)
-    path = ctx.checks_path(args.job, args.agent, job)
-    path.write_text(json.dumps(res, ensure_ascii=False, indent=2), encoding="utf-8")
+    with J.locked(ctx.job_path(args.job)):                          # the number and the file belong together
+        now = ctx.open(args.job)
+        if now.get("rewinds", 0) != job.get("rewinds", 0):
+            raise ValueError("the job was rejected while the checks ran: run check again")
+        res.update(check_stamp(now, output))                        # after the checks: they may write files
+        path = ctx.checks_path(args.job, args.agent, now)
+        J.write_json(path, res)
     _out({"checks": res, "path": str(path), **({"warnings": warnings} if warnings else {})})
     return 0
 
@@ -473,7 +476,7 @@ def _align(args, ctx):
         if now.get("rewinds", 0) != job.get("rewinds", 0):
             raise ValueError("the job was rejected while align ran: run align again")
         words = ctx.job_path(args.job).parent / "words.json"
-        words.write_text(json.dumps(res, ensure_ascii=False, indent=2), encoding="utf-8")
+        J.write_json(words, res)
         output = {"words": str(words), "needs_yes": res["needs_yes"],
                   "align": {"match": res["match"], "wer": res["wer"], "engine": stt.get("engine")}}
         return {"decision": J.record(now, ctx.registry, "align", output, checks=checks), "checks": checks,
@@ -484,9 +487,8 @@ def _align(args, ctx):
 def _package(args, ctx):
     def do(job):
         J.ensure_can_record(job, ctx.registry, "package")
-        post = P.build_post(job["data"], ctx.cfg, workflow=job["workflow"])
-        for key in ("video", "cover"):
-            post[key] = P.absolute(post[key], _file_bases(ctx, args.job))
+        post = P.absolute_files(P.build_post(job["data"], ctx.cfg, workflow=job["workflow"]),
+                                _file_bases(ctx, args.job))
         checks = K.run("package", {"post": post}, job, ctx.cfg, ctx.root)
         return {"decision": J.record(job, ctx.registry, "package", {"post": post}, checks=checks),
                 "checks": checks, "post": post}
@@ -496,7 +498,9 @@ def _package(args, ctx):
 def _release(args, ctx):
     def do(job):
         J.ensure_can_record(job, ctx.registry, "release")
-        _earlier(ctx, job)
+        sent = _earlier(ctx, job)
+        if sent:
+            job["data"]["already_sent"] = sent          # what the release message names
         probe = K.job_preset(ctx.root, ctx.cfg, job).get("probe", True)
         msg = P.release_message(job, ctx.cfg, probe=probe, bases=_file_bases(ctx, args.job))
         return {"decision": J.record(job, ctx.registry, "release", {"release": {"message": msg}}), "message": msg}
@@ -505,16 +509,19 @@ def _release(args, ctx):
 
 def _send_plan(args, ctx):
     job = ctx.open(args.job)
-    plan = P.send_plan(job)
     sent = _earlier(ctx, job)
+    plan = P.send_plan(job, sent)
     _out({**plan, "already_sent": sent} if sent else plan)
     return 0
 
 
 def _sent(args, ctx):
     def do(job):
+        # only a send needs the source jobs: a result is always recordable
+        earlier = _earlier(ctx, job) if args.status in ("sending", "handed_off") else ()
         done = P.mark_sent(job, args.target, args.status, ref=args.id, error=args.error, at=args.at,
-                           verified_absent=args.verified_absent)
+                           verified_absent=args.verified_absent, attempt=args.attempt, earlier=earlier,
+                           again_yes_text=args.again_yes_text)
         entry = next(s for s in job["data"]["sent"] if s["target"] == args.target)
         out = {"done": done, "attempt": entry["attempt"]}
         # recorded once; what happened on a stopped job is still saved in the ledger
@@ -539,17 +546,23 @@ def _write_plan(path, plan):
     J.replace(tmp, path)
 
 
-def _yt_commands(args, moved):
-    """The reschedule commands for moved reposts that are already uploaded (F8). Printed, never run."""
-    if not moved:
-        return []
-    ledger = Path(args.ledger) if args.ledger else yt_upload.LEDGER
-    return Y.reschedules(moved, json.loads(ledger.read_text(encoding="utf-8-sig")) if ledger.exists() else {})
+def _upload_ledger(args):
+    """yt_upload's ledger {file: {"id", "publishAt"}}, keyed like yt_upload keys files. Read only."""
+    path = Path(args.ledger) if args.ledger else yt_upload.LEDGER
+    if not path.exists():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
+    except ValueError as e:
+        raise ValueError(f"upload ledger {path} is not valid JSON: {e}") from None
+    if not isinstance(data, dict) or not all(isinstance(v, dict) for v in data.values()):
+        raise ValueError(f'upload ledger {path} must hold {{"<file>": {{"id", "publishAt"}}}}')
+    return {yt_upload._key(k): v for k, v in data.items()}
 
 
 def _yt_add(args, ctx, plan, now, tz, times):
     job = ctx.open(args.job) if args.job else None
-    open_for_hub = P.hub_open(job) if job else True                 # no yes = nothing is scheduled
+    open_for_hub = P.hub_open(job, _earlier(ctx, job)) if job else True      # no yes = nothing is scheduled
     approved = args.approved_at or (job["history"]["release"]["approved_at"] if job else None)
     if not approved:
         raise ValueError("yt-slot needs --approved-at or --job (a job with an approved release)")
@@ -567,19 +580,26 @@ def _yt_retry(args, plan, now, tz, times):
 
 
 def _yt_slot(args, ctx):
+    for a, b in (("job", "add"), ("job", "retry"), ("add", "retry")):
+        if getattr(args, a) and getattr(args, b):
+            raise ValueError(f"--{a} and --{b} cannot be used together")
     tz = parse_tz(ctx.cfg["timezone"])
     times = (ctx.cfg["youtube_slot"]["cutoff"], ctx.cfg["youtube_slot"]["time"])
-    now = datetime.fromisoformat(args.now) if args.now else datetime.now(timezone.utc)
+    now = Y.aware(datetime.fromisoformat(args.now) if args.now else datetime.now(timezone.utc), "--now")
     path = _plan_file(args, ctx)
+    ledger = _upload_ledger(args) if path else {}                   # before the plan changes
     with J.locked(path) if args.write else contextlib.nullcontext():
         plan = P.load_plan(path)
+        on_disk = [dict(p) for p in plan]
         res = _yt_retry(args, plan, now, tz, times) if args.retry else _yt_add(args, ctx, plan, now, tz, times)
         written = args.write and res.pop("added")
+        # of the plan as it is (or is about to be) on disk: a preview hands out no command for its own moves
+        moved = [m["file"] for m in res["displaced"]] if written else []
+        commands = Y.pending_reschedules(plan if written else on_disk, ledger, now, moved, key=yt_upload._key)
         if written:
             _write_plan(path, plan)
     res.pop("added", None)
-    # a preview moves nothing, so it must not hand out commands that would
-    _out({**res, "written": written, "reschedule": _yt_commands(args, res["displaced"] if written else [])})
+    _out({**res, "written": written, "reschedule": commands})
     return 0
 
 
@@ -700,6 +720,10 @@ def run(args, root, ctx=None):
         def do(job):
             if args.agent == "release" and P.release_edit_errors(edits):
                 raise ValueError("; ".join(P.release_edit_errors(edits)))
+            if args.agent in ("package", "release") and edits and "post" in edits:     # the same rules as `package`
+                if P.post_errors(edits["post"]):
+                    raise ValueError("; ".join(P.post_errors(edits["post"])))
+                edits["post"] = P.absolute_files(edits["post"], _file_bases(ctx, args.job))
             if edits and "post" in edits:               # caption change at release: re-check, never rewind (E14)
                 from tools.pipeline import checks as K  # looked up at call time: the tests swap the module
                 res = K.run("package", {"post": edits["post"]}, job, ctx.cfg, ctx.root)
