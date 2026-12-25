@@ -40,7 +40,7 @@ Send each target once, after the release yes, and write the ledger after every i
    tell the owner, and after their OK do what it says.
 2. Right BEFORE each platform call: `cli sent <job> --target <t> --status sending`. Then per target by its route:
    - `manual`: write `<job>/post.md` (copy-ready caption + numbered phone steps), status `handed_off`. The next time
-     Pipling is called it asks "Posted?"; yes -> Claude finds the media id -> `sent --status posted --id <id> --at
+     Duckline is called it asks "Posted?"; yes -> Claude finds the media id -> `sent --status posted --id <id> --at
      <time>` -> then the DM automation.
    - every automatic route (`composio`, `postiz`; composio: `composio-file` before `sending`, as `PUBLISH.md` says): the
      reel's dashboard doc is written as `posting`, never `approved` (a publisher run takes `approved` docs and would

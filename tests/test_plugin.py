@@ -21,20 +21,20 @@ class PluginManifestTest(unittest.TestCase):
         plugin = json.loads((ROOT / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8"))
         market = json.loads((ROOT / ".claude-plugin" / "marketplace.json").read_text(encoding="utf-8"))
         entry = market["plugins"][0]
-        self.assertEqual({plugin["name"], market["name"], entry["name"]}, {"pipling"})
+        self.assertEqual({plugin["name"], market["name"], entry["name"]}, {"duckline"})
         self.assertEqual({plugin["version"], entry["version"]}, {"0.3.0"})
-        self.assertTrue(plugin["repository"].endswith("/pipling"))
+        self.assertTrue(plugin["repository"].endswith("/duckline"))
         readme = (ROOT / "README.md").read_text(encoding="utf-8")
-        self.assertTrue(readme.startswith("# Pipling\n"))
-        self.assertIn("/plugin install pipling@pipling", readme)
-        self.assertIn("Pipling is the pipeline inside Social OS; the skills keep the `sos-` prefix.", readme)
+        self.assertTrue(readme.startswith("# Duckline\n"))
+        self.assertIn("/plugin install duckline@duckline", readme)
+        self.assertIn("Duckline is the pipeline inside Social OS; the skills keep the `sos-` prefix.", readme)
         self.assertNotIn("nil/social-os", readme)
 
     def test_the_command_loads_the_pipeline_skill(self):
-        text = (ROOT / ".claude" / "commands" / "pipling.md").read_text(encoding="utf-8")
+        text = (ROOT / ".claude" / "commands" / "duckline.md").read_text(encoding="utf-8")
         self.assertIn("\ndisable-model-invocation: true\n", text.split("---")[1])     # only the owner starts it
         skill = (ROOT / ".claude" / "skills" / "sos-pipeline" / "SKILL.md").read_text(encoding="utf-8")
-        self.assertNotIn("disable-model-invocation", skill)                 # a spoken "Pipling" still works
+        self.assertNotIn("disable-model-invocation", skill)                 # a spoken "Duckline" still works
         for words in ("`sos-pipeline`", "$ARGUMENTS", "resume"):
             self.assertIn(words, text)
 

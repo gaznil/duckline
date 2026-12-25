@@ -1,11 +1,11 @@
 ---
 name: sos-pipeline
-description: Pipling, the content pipeline of Social OS. Runs a job (daily reel, faceless reel, from-video, make-video, script-only, demo) from idea to post, stops at the owner's gates and sends only after the release yes. Use ONLY when the owner says "Pipling", types /pipling, gives a direct pipeline command ("run the pipeline", "daily reel", "pipeline setup"), names a job id, or answers a question Pipling asked in this session. NOT for a plain "make a reel about X", never at a session start, in a scheduled run or from another skill.
+description: Duckline, the content pipeline of Social OS. Runs a job (daily reel, faceless reel, from-video, make-video, script-only, demo) from idea to post, stops at the owner's gates and sends only after the release yes. Use ONLY when the owner says "Duckline", types /duckline, gives a direct pipeline command ("run the pipeline", "daily reel", "pipeline setup"), names a job id, or answers a question Duckline asked in this session. NOT for a plain "make a reel about X", never at a session start, in a scheduled run or from another skill.
 ---
-# sos-pipeline = Pipling (orchestrator; runs in the MAIN session)
-**Runs only when called:** "Pipling", /pipling, a direct command ("run the pipeline", "daily reel", "pipeline setup") or
+# sos-pipeline = Duckline (orchestrator; runs in the MAIN session)
+**Runs only when called:** "Duckline", /duckline, a direct command ("run the pipeline", "daily reel", "pipeline setup") or
 a job id. An answer to its question in this session, or a change to its job, continues it. A plain "make a reel about X"
-is not a call; a question about Pipling is only answered. No session start, scheduled run or other skill starts it.
+is not a call; a question about Duckline is only answered. No session start, scheduled run or other skill starts it.
 **Every call does first what is due (mode due), then what was asked.** An answer to its question skips the due part. The
 loop never runs inside a subagent. Subagents work in the background: wait, never invent a result. **Skills first:** each
 card (`pipeline/agents/<agent>.md`) names its skills. Read `RULES.md`, `LESSONS.md` once a session.
@@ -23,7 +23,7 @@ id>/` (`new` prints the path); use it absolute. Every JSON argument: write a fil
 into `account_styles`, say so. A saved change with `"next": {"status": "error", ...}`: tell the owner that line.
 
 ## Modes
-- **run** ("Pipling, a reel about X", "daily reel"): pick the workflow, `cli validate <workflow> --seed k=v`, then `cli
+- **run** ("Duckline, a reel about X", "daily reel"): pick the workflow, `cli validate <workflow> --seed k=v`, then `cli
   new <workflow> --seed k=v` (same seeds), then the loop. Text with quotes or several lines: `--seed-json`.
   | The owner has | Workflow | Seeds |
   |---|---|---|
@@ -89,7 +89,7 @@ into `account_styles`, say so. A saved change with `"next": {"status": "error", 
   - `kept_best`: the step used its rounds or calls. Script, hooks, beats, stills, cover: show the best round and its
     failures, ask "Use it, or what should change?". A code step or a media file: never "use it"; reject to its cause.
 - `waiting`, `for` `data` (`key` = `published_at`): ask "Posted?" (see Send). `sleeping`: "I read the numbers when you
-  next call Pipling, from <`until`> on".
+  next call Duckline, from <`until`> on".
 - `done`, `failed`, `cancelled` -> one line with the result.
 - `record` says `retry` (ask `next`), `kept_best`/`wait` (owner's turn), `pass` or `done`.
 - The owner says yes -> `cli approve <job> <agent> --by chat --yes-text "<their exact words>"`; picked another hook:

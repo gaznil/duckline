@@ -1,11 +1,11 @@
 {
-  "name": "pipling",
+  "name": "duckline",
   "version": "0.3.0",
-  "description": "Pipling, the content pipeline of Social OS: research, plan, write, make, post (after approval) and measure content for many social accounts. Rulebook = RULES.md; works inside the pipling repo.",
+  "description": "Duckline, the content pipeline of Social OS: research, plan, write, make, post (after approval) and measure content for many social accounts. Rulebook = RULES.md; works inside the duckline repo.",
   "author": {
     "name": "Gaznil"
   },
-  "repository": "https://github.com/gaznil/pipling",
+  "repository": "https://github.com/gaznil/duckline",
   "license": "MIT",
   "skills": [
     "./.claude/skills/sos-account",

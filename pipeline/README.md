@@ -1,9 +1,9 @@
-# Pipling: the pipeline
+# Duckline: the pipeline
 
 Agents do one job each, workflows chain them, and a job file carries the state, so a run can stop and resume.
 The Python CLI only tracks job state; Claude does the work.
 
-Start a job by calling Pipling: "Pipling, a reel about <topic>", "daily reel", or `/pipling`. The `sos-pipeline` skill
+Start a job by calling Duckline: "Duckline, a reel about <topic>", "daily reel", or `/duckline`. The `sos-pipeline` skill
 drives it. **Nothing runs by itself:** no session start, no schedule and no other skill starts it, and a plain "make a
 reel about <topic>" does not either. Each call first does what is due (open steps, YouTube copies, results), then what
 you asked for.
@@ -14,7 +14,7 @@ python -m tools.pipeline.cli new script-only --seed "topic=free PDF readers"
 python -m tools.pipeline.cli list
 ```
 This creates a real job and shows its next step; Claude still has to do the step. An open job is picked up the
-next time you call Pipling, so remove a trial one with `python -m tools.pipeline.cli cancel <job id>`.
+next time you call Duckline, so remove a trial one with `python -m tools.pipeline.cli cancel <job id>`.
 
 ## Workflows
 | Workflow | Steps | You do |
@@ -27,7 +27,7 @@ next time you call Pipling, so remove a trial one with `python -m tools.pipeline
 | `make-video` | align, storyboard, render | give the recording and its script, approve the stills |
 
 With manual posting, "send" hands you the video, caption and steps; you post it and answer "Posted?". The results
-step is due 24 hours after posting, runs the next time you call Pipling after that, and reads numbers with the `sos-results` skill, which
+step is due 24 hours after posting, runs the next time you call Duckline after that, and reads numbers with the `sos-results` skill, which
 needs a Composio connection and the dashboard's account list. Without them there are no numbers to compare. Claude may
 also ask you to check caption timing, or to decide when a step used up its retries.
 
@@ -57,13 +57,13 @@ also ask you to check caption timing, or to decide when a step used up its retri
 - **route**: how a target (like `instagram.reel`) is posted: `manual` (by hand), `composio` or `postiz`, set in
   `publish_route`. What each one costs and can do: [POSTING.md](POSTING.md).
   YouTube is never a route: with the setting `youtube_plan`, the video joins the upload queue of the dashboard's
-  Posting Hub (its page for queuing posts to other platforms), and Pipling uploads it from there, in a session on your
+  Posting Hub (its page for queuing posts to other platforms), and Duckline uploads it from there, in a session on your
   own computer ([youtube.md](youtube.md)).
 - **release**: the last gate: one message with the video, cover, caption, DM keyword (the comment word that gets
   someone a message) and where it goes. One yes covers everything listed.
 - **send**: the step after that yes. It writes down what went where (`sent`), so a repeat does not post twice.
 - **word clock**: the time of every caption word in the voice recording, made by the `align` step.
-- **due**: the check at the start of every Pipling call for jobs that can go on (`python -m tools.pipeline.cli list
+- **due**: the check at the start of every Duckline call for jobs that can go on (`python -m tools.pipeline.cli list
   --due`). It never runs by itself.
 
 ## Kit contract

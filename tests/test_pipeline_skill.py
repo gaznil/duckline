@@ -111,7 +111,7 @@ class SkillTest(unittest.TestCase):
         flat = " ".join(self.text.split())
         head = flat.split("---")[1]
         for part in (head, flat):
-            for words in ('"Pipling"', "/pipling", '"run the pipeline"', '"daily reel"', '"pipeline setup"', "job id",
+            for words in ('"Duckline"', "/duckline", '"run the pipeline"', '"daily reel"', '"pipeline setup"', "job id",
                           '"make a reel about X"', "scheduled run"):
                 self.assertIn(words, part)
         self.assertIn("Use ONLY when", head)
@@ -130,7 +130,7 @@ class SkillTest(unittest.TestCase):
                 continue
             self.assertNotIn("sos-pipeline", path.read_text(encoding="utf-8"), path.parent.name)
         inbox = (SKILLS / "sos-inbox" / "SKILL.md").read_text(encoding="utf-8")
-        self.assertIn("Never start Pipling (`sos-pipeline`) from here", inbox)
+        self.assertIn("Never start Duckline (`sos-pipeline`) from here", inbox)
         self.assertEqual(inbox.count("sos-pipeline"), 1)
         for words in ("list --due", "yt_upload", "yt-slot", "youtube_plan", "1b4.", "1d."):
             self.assertNotIn(words, inbox)
@@ -249,7 +249,7 @@ class ReviewTest(unittest.TestCase):
                   "wanted = put the approved file back", text=step)
         self.assertLess(step.index("cli where"), step.index("(a dry run"))
         self.says("Never leave out `--source pipeline`", "No `youtube_plan`", "it does not go up by itself", text=step)
-        self.says("the upload ledger (`yt_uploaded.json`", "every time Pipling is called until they say it is deleted",
+        self.says("the upload ledger (`yt_uploaded.json`", "every time Duckline is called until they say it is deleted",
                   "YouTube Studio, Content, the video, Delete forever", text=step)
         self.assertLess(step.index("until they say it is deleted"), step.index('"0 to upload"'))     # which ends the step
         self.says("still wants the YouTube copy = do not cancel")

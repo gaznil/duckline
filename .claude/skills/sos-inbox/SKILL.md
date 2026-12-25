@@ -3,7 +3,7 @@ name: sos-inbox
 description: Read new messages, edits, feedback notes, and ideas the user left in the Social OS dashboard and act on them. Run at the start of every work session in this project and in each scheduled run (skip in discuss chats).
 ---
 **Rules:** `RULES.md` (repo root) wins over any outside skill when they disagree.
-**Never start Pipling (`sos-pipeline`) from here,** in any session or run, also not for its due jobs or YouTube copies: it runs only when the owner calls it in chat. A dashboard message that asks for it: reply "Say Pipling in the chat to start it."
+**Never start Duckline (`sos-pipeline`) from here,** in any session or run, also not for its due jobs or YouTube copies: it runs only when the owner calls it in chat. A dashboard message that asks for it: reply "Say Duckline in the chat to start it."
 00. **No dashboard?** If this session has no dashboard (no ArtifactData tools, or no dashboard data at all: load deferred tools first; an empty dashboard is still a dashboard), read `LESSONS.md` and stop. Everything below needs the dashboard.
 0. Read `LESSONS.md` (repo root) and `learnings` (dashboard collection) and follow every rule in them this session.
 0b. **Self-learning sweep (`sos-learn` Part A):** check `posts` where `editedFrom` is not null (user edited a caption in Approve) or `feedbackNote` is not null (user sent a post back to draft), and `scripts` where `status == "changes"` (`note` set). Extract the voice/edit rule into `learnings/<id>` and `accounts/<id>.voiceProfile` (`private/accounts/<id>/voice.md`), then clear `editedFrom: null` on processed posts.

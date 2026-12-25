@@ -1,6 +1,6 @@
-# Pipling (the agent pipeline): status
+# Duckline (the agent pipeline): status
 
-**Where we are (25 Dec 2026):** built, reviewed and merged. It is called **Pipling**, like this repo. It runs only when
+**Where we are (25 Dec 2026):** built, reviewed and merged. It is called **Duckline**, like this repo. It runs only when
 the owner calls it, never at a session start or in a scheduled run. A finished reel goes out by hand (the default), with
 Composio or with Postiz: `publish_route`, `pipeline/POSTING.md`, `tools/sos/uploaders.py`.
 

@@ -562,7 +562,7 @@ class StatusTest(UploadBase):
         self.assertEqual([(p["post_id"], p["text"]) for p in out["posts"]], [("p1", "R&D #a")])
 
     def test_it_looks_back_a_month_and_says_so(self):
-        """The owner may call Pipling days after a send without an answer: the post still waits in Postiz."""
+        """The owner may call Duckline days after a send without an answer: the post still waits in Postiz."""
         for argv in (("--channel", "ch1"), ("p9",)):
             self.server.seen.clear()
             self.posts()
