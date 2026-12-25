@@ -17,6 +17,24 @@ class PluginManifestTest(unittest.TestCase):
         for p in manifest["skills"]:
             self.assertTrue((ROOT / p / "SKILL.md").exists(), p)
 
+    def test_the_name_is_the_same_everywhere(self):
+        plugin = json.loads((ROOT / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8"))
+        market = json.loads((ROOT / ".claude-plugin" / "marketplace.json").read_text(encoding="utf-8"))
+        entry = market["plugins"][0]
+        self.assertEqual({plugin["name"], market["name"], entry["name"]}, {"pipling"})
+        self.assertEqual({plugin["version"], entry["version"]}, {"0.3.0"})
+        self.assertTrue(plugin["repository"].endswith("/pipling"))
+        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        self.assertTrue(readme.startswith("# Pipling\n"))
+        self.assertIn("/plugin install pipling@pipling", readme)
+        self.assertIn("Pipling is the pipeline inside Social OS; the skills keep the `sos-` prefix.", readme)
+        self.assertNotIn("nil/social-os", readme)
+
+    def test_the_command_loads_the_pipeline_skill(self):
+        text = (ROOT / ".claude" / "commands" / "pipling.md").read_text(encoding="utf-8")
+        for words in ("`sos-pipeline`", "$ARGUMENTS", "resume"):
+            self.assertIn(words, text)
+
 
 if __name__ == "__main__":
     unittest.main()

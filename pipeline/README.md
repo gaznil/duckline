@@ -1,4 +1,4 @@
-# Pipeline
+# Pipling: the pipeline
 
 Agents do one job each, workflows chain them, and a job file carries the state, so a run can stop and resume.
 The Python CLI only tracks job state; Claude does the work.

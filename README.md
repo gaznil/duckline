@@ -1,10 +1,12 @@
-# Social OS
+# Pipling
 
-A content system that Claude Code runs for your own social accounts: research, plan, write, make the video,
-approve, post, measure, learn. Nothing is posted without your yes.
+Pipling is a small crew of Claude helpers that takes a content idea all the way: script, voice, video, cover, your
+yes, post, numbers, lessons. It makes short vertical videos and is set up for Instagram reels first. Nothing is
+posted without your yes.
 
-The part that runs jobs from start to finish (the pipeline) makes short vertical videos and is set up for
-Instagram reels first. The repo also holds writing skills for Instagram, YouTube, LinkedIn and X.
+Pipling is the pipeline inside Social OS; the skills keep the `sos-` prefix. Social OS is the whole content system in
+this repo, run by Claude Code for your own social accounts: it also researches, plans and measures, and holds writing
+skills for Instagram, YouTube, LinkedIn and X.
 
 ## Status
 - The pipeline has automated tests and a demo. It has not yet had a live end-to-end run with Claude's maker and
@@ -28,11 +30,11 @@ Instagram reels first. The repo also holds writing skills for Instagram, YouTube
   for reading your numbers back (that also needs the dashboard).
 
 ## Install
-Type these in a terminal. Or open Claude Code and say: "clone https://github.com/gaznil/social-os and run its
+Type these in a terminal. Or open Claude Code and say: "clone https://github.com/gaznil/pipling and run its
 doctor", then reopen Claude Code in the new folder.
 ```
-git clone https://github.com/gaznil/social-os
-cd social-os
+git clone https://github.com/gaznil/pipling
+cd pipling
 python -m tools.pipeline.cli doctor
 ```
 `doctor` lists what is installed and gives the install line for anything missing. `"ok_for_pipeline": true` means
@@ -102,8 +104,8 @@ still go to tracked files, so read them before you push anywhere public.
 You do not need this if you open Claude Code inside the clone: the skills load by themselves. The skills need this
 repo's files. In Claude Code:
 ```
-/plugin marketplace add gaznil/social-os
-/plugin install social-os@social-os
+/plugin marketplace add gaznil/pipling
+/plugin install pipling@pipling
 ```
 The plugin holds the `sos-*` skills only, not the maker and critic helpers in `.claude/agents/`. For the full
 pipeline, open Claude Code inside the clone, where they load by themselves.

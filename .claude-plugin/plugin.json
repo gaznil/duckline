@@ -1,11 +1,11 @@
 {
-  "name": "social-os",
-  "version": "0.2.0",
-  "description": "Social OS: research, plan, write, make, post (after approval) and measure content for many social accounts. Rulebook = RULES.md; works inside the social-os repo.",
+  "name": "pipling",
+  "version": "0.3.0",
+  "description": "Pipling, the content pipeline of Social OS: research, plan, write, make, post (after approval) and measure content for many social accounts. Rulebook = RULES.md; works inside the pipling repo.",
   "author": {
     "name": "Gaznil"
   },
-  "repository": "https://github.com/gaznil/social-os",
+  "repository": "https://github.com/gaznil/pipling",
   "license": "MIT",
   "skills": [
     "./.claude/skills/sos-account",
