@@ -27,9 +27,9 @@ repeats get `seen xN`, not a new entry. Rules here are already copied into the s
 - **Mistake:** the Phase 3 dry run (a TEST job) started a full Prompt Guy run: read the 703 prompts and MOTION.md and wrote
   a whole reel prompt, built on the Cluely v2 prompt. User: "who said to give prompt now?" and "v2 is 0/100".
 - **Rule:** dry runs use a one-line placeholder marked TEST. A real prompt (or any creative output) is made only when the
-  user asks for that piece. Never build on a prompt with no score in prompt-guy `log.md`; it is unproven.
-- **Fixed in:** `.claude/skills/sos-studio/SKILL.md` step 4; Phase 3 plan Task 4; prompt-guy `SKILL.md` (unscored = unproven);
-  v2 score in prompt-guy `log.md` + MOTION.md "Learned".
+  user asks for that piece. Never build on a prompt with no score in the Prompt Guy skill's `log.md`; it is unproven.
+- **Fixed in:** `.claude/skills/sos-studio/SKILL.md` step 4; Phase 3 plan Task 4; Prompt Guy `SKILL.md` (unscored = unproven);
+  v2 score in Prompt Guy `log.md` + MOTION.md "Learned".
 
 ## 2026-10-31 · MEDIUM · Where to find good carousels
 - **Mistake:** scraped the 12 competitors for carousels (~$0.65): they post reels, their "carousels" were event photo dumps.
@@ -44,7 +44,7 @@ repeats get `seen xN`, not a new entry. Rules here are already copied into the s
   a 3-line prompt; no real result shown; the idea was a pattern copied loosely, not something we tested.
 - **Rule:** a carousel promises exactly what each slide shows (a "code"/"command" = one short line you can type).
   Every tip must be tested by us, with a real example (real screenshot or real before/after output). No result we
-  didn't produce. Design from real competitor carousels in `C:\Gaznil\social-os-media\carousel-library\`, not from scratch.
+  didn't produce. Design from real competitor carousels in `$SOS_MEDIA_DIR/carousel-library/`, not from scratch.
   If we can't show it working, it isn't a post.
 - **Fixed in:** `.claude/skills/sos-create/SKILL.md` step 2 + 4; `.claude/skills/sos-research/SKILL.md` step 5.
 
@@ -102,6 +102,6 @@ repeats get `seen xN`, not a new entry. Rules here are already copied into the s
 
 - **29 Nov 2026 (cost audit, user ask):** every chat started at ~125K tokens; CLAUDE.md alone was 57 KB of dated diary re-read on every message, dashboard chats read the 300 KB page in big chunks (one hit ~840K context), a radar agent read 11 MB of full-size slide images. Rule: status is a tree (root CLAUDE.md -> `docs/status/<branch>.md` -> `history.md` leaf); read only the branch needed; grep before reading big files; shrink images; skip sos-inbox in discuss chats. See CLAUDE.md "Cost rules".
 
-- **29 Nov 2026 (user):** Vakkachan reel came out 85 s; user needed 45 s and had to ask for cuts. Rule: short-form video = 45 s max by default, shorter is better; longer only when needed, asked, or long-form. Time every script before handing it over. Same day: never tighten what the user shared or asked to improve; ask first. Fixed in RULES.md "Length rule" + sos-create step 0b.
+- **29 Nov 2026 (user):** a reel came out 85 s; user needed 45 s and had to ask for cuts. Rule: short-form video = 45 s max by default, shorter is better; longer only when needed, asked, or long-form. Time every script before handing it over. Same day: never tighten what the user shared or asked to improve; ask first. Fixed in RULES.md "Length rule" + sos-create step 0b.
 
 - **10 Dec 2026 (user):** I held back old "free offer" reels from the YouTube repost queue to avoid angry comments; user wants them posted (people love "free"). Rule: repost offer reels; put "this offer ended on <date>" in the description only when the end date is verified; no date known = no note, still post. Comment complaints are fine.

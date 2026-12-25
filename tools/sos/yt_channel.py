@@ -4,7 +4,7 @@
   python -m tools.sos.yt_channel apply CHANNEL.json --yes    (applies; needs the user's yes)
 
 CHANNEL.json (keep it in private/): {"description": "...", "keywords": ["AI tools", ...],
-  "banner": "C:/.../banner.png", "playlists": [{"title": "...", "description": "..."}]}
+  "banner": "images/banner.png", "playlists": [{"title": "...", "description": "..."}]}
 Playlists that already exist (same title) are skipped. Created playlist ids are printed and saved next to
 CHANNEL.json as playlists.json so the upload plan can use them. Not settable by API: avatar, links, handle.
 """

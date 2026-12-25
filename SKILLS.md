@@ -15,7 +15,7 @@ but never decided anything alone. Re-check when a pack updates or a new contende
 | Strategy, copy, analytics | `coreyhaines31/marketingskills` (~57K stars) | Already installed globally: content-strategy, copywriting, analytics, ab-testing | `social-media-skills/skills`, `blacktwist/social-media-skills` (broader, shallower) |
 | Publishing | Composio connector (already in Claude) | Free plan 100,000 actions/month, managed logins, several accounts per platform, Instagram/Facebook/YouTube/LinkedIn/X tools | Postiz (needs a server + own developer apps), Publora (15 posts/month free), PostLake/PublishQ/1Social (paid APIs) |
 | Video | Prompt Guy ONLY (user rule 31 Oct): writes the prompt, never builds the video | Already tuned to the user; Edit King / Motion King stay outside Social OS | `Jakeschincariol/video-production-skills` (same HyperFrames base, less tuned) |
-| Instagram DMs/replies | Porotta (the user's own app) | Already live | — |
+| Instagram DMs/replies | The DM tool (config `dm_route`; the user's own app) | Already live | — |
 
 ## Not found
 - **Facebook** and **Threads**: no free, quality pack exists. Candidates found either post through browser automation
@@ -49,14 +49,14 @@ Not installed whole; the useful parts are built into our own `sos-*` skills.
 |---|---|
 | `llm-council` | Big calls: picking a niche, a new format, a pivot (5 advisors argue it out) |
 | `niche-content-strategist` | Choosing each new account's niche and pillars |
-| `prompt-guy` | The ONLY video tool: a paste-ready video prompt, never a finished video (user rule 31 Oct) |
+| Prompt Guy | The ONLY video tool: a paste-ready video prompt, never a finished video (user rule 31 Oct) |
 | `competitive-ads-extractor` | What competitors run as paid ads (Meta ad library) |
-| `blog-repurpose` | Best posts into gaznil.com blog articles |
+| `blog-repurpose` | Best posts into the owner's blog articles |
 | `content-humanizer` (in `~/.agents/skills`) | Second humanizer for Facebook/Threads text |
 | `dataviz` | Dashboard charts |
-| Porotta (own app, API) | After an Instagram post with "comment KEYWORD", auto-create the matching DM automation |
+| The DM tool (config `dm_route`; own app, API) | After an Instagram post with "comment KEYWORD", auto-create the matching DM automation |
 
-**Language note:** the humanizer scripts are tuned for English. For Malayalam posts the account's `voice.md` and the
+**Language note:** the humanizer scripts are tuned for English. For posts in the account's second language the account's `voice.md` and the
 user's review carry the weight.
 
 ## Installed where

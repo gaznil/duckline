@@ -3,8 +3,8 @@ from datetime import datetime, timezone, timedelta
 
 from tools.sos import queue
 
-IST = timezone(timedelta(hours=5, minutes=30))
-NOW = datetime(2026, 11, 2, 19, 0, tzinfo=IST)
+LOCAL_OFFSET = timezone(timedelta(hours=5, minutes=30))
+NOW = datetime(2026, 11, 2, 19, 0, tzinfo=LOCAL_OFFSET)
 
 
 def post(**kw):
@@ -42,7 +42,7 @@ class ParseTime(unittest.TestCase):
 
     def test_z_suffix(self):
         self.assertEqual(queue.parse_time("2026-11-02T12:30:00Z"),
-                         datetime(2026, 11, 2, 18, 0, tzinfo=IST))
+                         datetime(2026, 11, 2, 18, 0, tzinfo=LOCAL_OFFSET))
 
 
 class DuePosts(unittest.TestCase):

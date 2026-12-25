@@ -1,0 +1,1 @@
+{"description": "Only make the video from a script and a recording; post nothing.", "seed": ["script", "media", "preset", "camera"], "steps": ["align", "storyboard", "render"]}

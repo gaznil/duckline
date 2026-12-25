@@ -1,0 +1,9 @@
+{"trail": [{"step": "script", "checks_ok": true, "decision": "wait"},
+           {"step": "script", "approved": true},
+           {"step": "beat-sheet", "checks_ok": true, "decision": "pass"},
+           {"step": "package", "decision": "pass"},
+           {"step": "release", "decision": "wait"},
+           {"step": "send", "target": "instagram.reel", "decision": "done"}],
+ "status": "done",
+ "message_has": ["Ready to post: free PDF readers", "DM keyword: PDF", "Goes to: instagram.reel now (manual)",
+                 "Post it everywhere listed? (yes / tell me what to change)"]}

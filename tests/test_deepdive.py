@@ -1,3 +1,4 @@
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -12,6 +13,7 @@ def make_video(path, seconds=3):
                     "-shortest", str(path)], check=True)
 
 
+@unittest.skipIf(shutil.which("ffmpeg") is None or shutil.which("ffprobe") is None, "ffmpeg/ffprobe not on PATH")
 class DeepDive(unittest.TestCase):
     def setUp(self):
         self.dir = Path(tempfile.mkdtemp())
@@ -29,6 +31,7 @@ class DeepDive(unittest.TestCase):
         w, h = map(int, out.stdout.strip().split(","))
         self.assertEqual((w, h), (360 * 3, 202 * 2))
 
+class DeepDiveText(unittest.TestCase):
     def test_card_lists_timestamps_and_blank_formula(self):
         t = {"language": "en", "segments": [{"start": 0.0, "end": 1.2, "text": "Stop scrolling"}]}
         text = deepdive.card(t, "https://example.com/p/1")

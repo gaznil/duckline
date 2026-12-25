@@ -13,7 +13,7 @@
 | Profile score | `ig-profile` |
 | Post-mortem | `ig-audit` |
 | Turn one long piece into many | `ig-repurpose` |
-| Comments, replies, DMs | `ig-comment`, `ig-reply`, `ig-dm` (drafts only; live auto-replies = Porotta) |
+| Comments, replies, DMs | `ig-comment`, `ig-reply`, `ig-dm` (drafts only; live auto-replies = the DM tool (config `dm_route`)) |
 
 **Publish:** Composio `instagram` toolkit — create container (`INSTAGRAM_POST_IG_USER_MEDIA`), then publish
 (`INSTAGRAM_POST_IG_USER_MEDIA_PUBLISH`). Carousels: `INSTAGRAM_CREATE_CAROUSEL_CONTAINER`.

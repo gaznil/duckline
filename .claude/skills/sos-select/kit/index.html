@@ -1,0 +1,18 @@
+<!DOCTYPE html>
+<!-- sos-select public preset - composition shell. MIT License (see repo LICENSE).
+     data-duration is written from SCENES.duration by the pipeline (tools/pipeline/video.set_duration).
+     data-no-timeline: there is no GSAP timeline, assets/select.js draws every frame from hf-seek. -->
+<html><head><meta charset="utf-8"><title>sos-select</title>
+<link rel="stylesheet" href="assets/select.css"></head>
+<body>
+<div id="root" data-composition-id="sos-select" data-start="0" data-duration="9" data-width="1080" data-height="1920" data-no-timeline>
+  <div id="stage"></div>
+  <div id="caption" data-probe="caption" data-probe-kind="caption"></div>
+  <audio id="voice" class="clip" src="assets/voice.wav" data-start="0" data-track-index="1" data-volume="1"></audio>
+</div>
+<pre id="probe"></pre>
+<script src="assets/core.js"></script>
+<script src="assets/scenes.js"></script>
+<script src="assets/probe.js"></script>
+<script src="assets/select.js"></script>
+</body></html>

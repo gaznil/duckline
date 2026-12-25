@@ -1,0 +1,9 @@
+{
+  "timezone": "UTC",
+  "language": "en",
+  "stt": "auto",
+  "publish_route": {"instagram.reel": "manual", "*": "manual"},
+  "targets": ["instagram.reel"],
+  "defaults": {"preset": "select", "camera": "faceless", "niche": "free AI tools", "account": "ig-example"},
+  "account_styles": {"ig-example": "select"}
+}

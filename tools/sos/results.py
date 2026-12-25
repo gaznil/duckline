@@ -1,11 +1,13 @@
-"""Results loop: best posting hours per account, Growth tiles, and Analytics Heaters (>= 2x median + 90d evergreen recycling)."""
+"""Results loop: best posting hours per account, Growth tiles, and Analytics Heaters (>= 2x median + 90d evergreen recycling).
+
+Posting hours use LOCAL_OFFSET, the owner default; a `timezone` config read is a later change."""
 from collections import defaultdict
 from datetime import date, datetime, timedelta, timezone
 from statistics import median
 
 from tools.sos.queue import parse_time
 
-IST = timedelta(hours=5, minutes=30)
+LOCAL_OFFSET = timedelta(hours=5, minutes=30)
 MIN_POSTS = 6  # fewer posted items than this = not enough to pick times
 EVERGREEN_RECYCLE_DAYS = 90
 
@@ -16,7 +18,7 @@ def best_times(posts, top=3):
         views = (p.get("metrics") or {}).get("views")
         if p.get("status") != "posted" or not p.get("postedAt") or views is None:
             continue
-        hour = (parse_time(p["postedAt"]) + IST).hour
+        hour = (parse_time(p["postedAt"]) + LOCAL_OFFSET).hour
         by_acc[p["accountId"]][hour].append(views)
     result = {}
     for acc, hours in by_acc.items():

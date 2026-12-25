@@ -1,8 +1,8 @@
 # Agent pipeline: status
 
-**Where we are (21 Dec 2026):** plan v6 is FINAL. Review loop converged: round 1 (3 critics, ~115 findings) -> round 2 (2 critics, ~45) -> round 3 (5) -> v5 check (2) -> v6 check: no blockers or majors; its 3 minors folded in by hand. The owner's decisions F1-F8 and
-G1-G4 are in `private/pipeline/2026-12-21-review-r3.md` (earlier rounds: D1-D17 in `...-review-r1.md`, E1-E26 in
-`...-review-r2.md`). Nothing is built yet.
+**Where we are (25 Dec 2026):** Phases 0-7 are built and the findings of the final whole-branch review are fixed; no live
+run with real maker and critic helpers yet, and nothing has been posted through it. The owner's decisions F1-F8 and G1-G4 are in `private/pipeline/2026-12-21-review-r3.md` (earlier rounds: D1-D17 in `...-review-r1.md`, E1-E26 in
+`...-review-r2.md`).
 - Design: `docs/plans/2026-12-20-agent-pipeline-design.md` (v3-v6 sections at the end).
 - Plan (the queue, v6): `docs/plans/2026-12-20-agent-pipeline.md`.
   - Phases: 0 fact checks, 1 foundation, 2 runner, 3 checks/tools, 4 agents, 5 `sos-select`, 6 orchestrator,

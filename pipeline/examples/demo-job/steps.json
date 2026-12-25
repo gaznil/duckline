@@ -1,0 +1,83 @@
+{
+  "note": "Canned outputs for `python -m tools.pipeline.cli demo`. In a real run the maker and critic subagents write these; here they are fixed so the demo needs no account and no model.",
+  "seed": {
+    "topic": "free PDF readers"
+  },
+  "outputs": {
+    "script": {
+      "hooks": [
+        {
+          "text": "I tested 9 free PDF readers",
+          "formula": "number"
+        },
+        {
+          "text": "Stop paying for PDF summaries",
+          "formula": "command"
+        },
+        {
+          "text": "This free tool reads 300 pages",
+          "formula": "proof"
+        }
+      ],
+      "script": "I tested 9 free PDF readers on one 300-page report. Seven froze. One didn't. It read all 300 pages in 58 seconds, pulled out 12 key numbers, and showed the page each one came from. I'd pay for that. It's free up to 50 files a month. Here's the catch: it won't open scanned pages, so run those through a free OCR first. I've put all 9, ranked, with the one I'd skip, in a list. Comment PDF and I'll send it.",
+      "spoken": null,
+      "goal": "lead",
+      "keyword": "PDF",
+      "ask": {
+        "type": "comment-keyword",
+        "line": "Comment PDF and I'll send it."
+      },
+      "post_captions": [
+        "Nine readers, one winner. Comment PDF for the list.",
+        "I read 300 pages in a minute. Free. Comment PDF.",
+        "Stop paying for PDF summaries. Comment PDF for the free list."
+      ],
+      "hashtags": [
+        "#pdf",
+        "#ai",
+        "#tools"
+      ],
+      "dm_message": null,
+      "dm_link": null
+    },
+    "critic:script": {
+      "lines": [
+        {
+          "line": "hook names a number",
+          "pass": true,
+          "reason": "9 readers"
+        },
+        {
+          "line": "one clear ask",
+          "pass": true,
+          "reason": "comment PDF"
+        }
+      ],
+      "vs_previous": null,
+      "vs_top": null
+    },
+    "beat-sheet": {
+      "beats": [
+        {
+          "t": 0,
+          "text": "I tested",
+          "onscreen": "9 free PDF readers"
+        },
+        {
+          "t": 2,
+          "text": "one read",
+          "onscreen": "300 pages"
+        },
+        {
+          "t": 4,
+          "text": "comment PDF",
+          "onscreen": "Comment PDF"
+        }
+      ]
+    }
+  },
+  "approvals": {
+    "script": "yes",
+    "release": "yes post it"
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "select": {
+    "skill": "sos-select",
+    "notes": "pipeline/lessons/select.md",
+    "cameras": ["faceless"],
+    "fps": 30,
+    "probe": true,
+    "description": "Calm dark explainer: phrase captions with a soft highlight on the key word, invented UI cards, smooth eased moves. Faceless (voice only)."
+  }
+}

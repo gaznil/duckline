@@ -2886,6 +2886,58 @@ if __name__ == "__main__":
 
 ---
 
+### Task 2.5: Edit style per account, switchable, ask when in doubt (owner's request, 24 Dec 2026)
+**Files:** Modify `tools/pipeline/config.py`, `pipeline/CONFIG.md`, `tools/pipeline/presets.py`, `tools/pipeline/job.py`,
+`tools/pipeline/cli.py` and their tests.
+
+Every account has its own edit style. An agent never guesses a style: when it is not clear which one is meant, the owner is
+asked. When it is clear, nobody is asked.
+
+An edit style = a preset. The owner can switch the style of a reel at any time until something is sent; the script,
+the voice and the word clock stay.
+
+**Interfaces:**
+- `job.switch_preset(job, registry, name, camera=None)`:
+  - the workflow has no `storyboard` step -> `JobError` ("this workflow makes no video");
+  - same preset and camera as now -> `JobError` that says so, nothing changes;
+  - before `storyboard`: only `data["preset"]` (and `data["camera"]`) change;
+  - at or after `storyboard`: change them, then the same rewind as an owner reject to `storyboard` with the note
+    "edit style switched from <old> to <new>: plan new stills in the new style". So the later steps lose their rounds and
+    approvals, the call budget grows like any owner reject, and a sent, handed-off or queued post refuses the switch;
+  - done, failed and cancelled jobs refuse. A refused switch leaves the job exactly as it was.
+- `cli style <job> <preset> [--camera faceless|facecam]`: runs `check_preset` for the job's workflow first (unknown style,
+  not `pipeline_ready`, wrong camera are refused with the list of ready styles), then `switch_preset` under the lock, and
+  prints the usual next action.
+- Config key `account_styles` (default `{}`): `{"<account id>": "<preset>"}`. Same strict validation as the other keys.
+- `presets.pick_style(presets, cfg, seed, steps)` -> `{"preset": name, "why": "asked"|"account"|"only_one"|"default"}` or
+  `{"ask": "style", "reason": text, "choices": [{"name", "description"}]}`. Order, first match wins:
+  1. the seed names a style (the owner or an agent asked for it) -> use it;
+  2. the account has one in `account_styles` -> use it;
+  3. only one ready style fits this workflow and camera -> use it;
+  4. the job has no account -> `defaults.preset`;
+  5. else -> ask. `defaults.preset` never decides silently for an account that has no style of its own.
+  Doubt also covers: a named style that does not exist or is not ready, and an account style that is not ready (the reason
+  says which, and the choices are the ready ones). It never falls back to another style by itself.
+- `cli new` and `cli validate` use `pick_style` for workflows that make a video. An `ask` result creates no job and prints
+  `{"ask": "style", ...}` with exit code 3, so it cannot be mistaken for an error or a success. A created job stores the
+  style and `style_why`.
+- `cli style` answers a doubtful name the same way (`ask`, exit code 3) and changes nothing. A switch is for that one reel
+  only; it never edits `account_styles`.
+- `cli presets` adds `"ready": true|false` to every style, so Claude can offer only the ones that work.
+
+**Follow-ups in later tasks:** `video-prep` (3.1/4.2) empties the old kit out of `<job>/video/` before copying the new one,
+keeping `assets/voice.wav`; the stills gate message in `sos-pipeline` (6.1) names the current style and the other ready
+styles, and "switch to <style>" or "try <style>" in chat runs `cli style`. On `ask`, `sos-pipeline` asks the owner ONE plain
+question with the choices (name + one line each), then goes on with the answer. It also asks when a request is vague
+("make it cooler", "the other style") or when it is unclear whether a style is for this reel or for the account from now on.
+"From now on" is saved in `account_styles`. Agents and subagents (maker, critic) never pick or change a style; they hand the
+doubt back to the main session, which asks. `sos-account` (new account setup) asks for the account's style once.
+
+- [ ] Step 1: Tests first: every bullet above (one test per rule of `pick_style`, including each kind of doubt), plus: the new style survives save and load; the old storyboard approval is
+  gone after a switch; a switch at the release gate makes a new render, cover and release yes necessary.
+- [ ] Step 2: Implement, reusing `reject` for the rewind (no second copy of that logic).
+- [ ] Step 3: Commit `"Pipeline: edit style per account, switchable per reel, ask when in doubt"`.
+
 ## Phase 3: measured checks and tools (D5, D10, D11, E2-E5, E8, E10, E15-E17, E25)
 
 ### Task 3.1: Public specs, the probe schema, `checks.py`, the video folder

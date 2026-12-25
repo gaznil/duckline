@@ -23,7 +23,7 @@ Status: APPROVED (8 Nov 2026). Steps 1, 1b, 2 (dashboard v24) + v25 Reel Radar &
         |  user picks one (or swaps a slot for own content)                  |
         v                                                                    |
  SCRIPT: written with one of the 10 story formats (Kallaway PDF)             |
-   two versions with a toggle: English | Malayalam-English mix             |
+   two versions with a toggle: English | second-language mix               |
         |  USER APPROVES SCRIPT  (gate 1)                                    |
         v                                                                    v
  PRODUCTION                                                       Prompt Guy edit prompt
@@ -50,7 +50,7 @@ Plan view (door A): week + month calendar; every slot has "Use my own content" (
 6. **Versions for every platform** after script approval (existing pack-plan reused).
 
 ## Skill audit (step 1)
-- Read every skill the system touches, fully: 57 vendored (~48K words) + ~25 global ones used (prompt-guy, humanizers,
+- Read every skill the system touches, fully: 57 vendored (~48K words) + ~25 global ones used (Prompt Guy, humanizers,
   design, research). Each skill read whole, not skimmed.
 - Output: `docs/skill-audit.md` = for every task (hook, caption length, hashtags, posting time, carousel slides, CTA,
   script length...) what each skill says, where they conflict, and the ONE rule Social OS uses (with source).
@@ -62,7 +62,7 @@ Plan view (door A): week + month calendar; every slot has "Use my own content" (
 - Codex image_gen uses the user's ChatGPT plan limits (no API key).
 
 ## Dashboard lessons from the user's reference carousel (8 Nov, @tenfoldmarc "You need a content dashboard", 9 slides
-saved in `C:\Gaznil\social-os-media\carousel-libraryrom-gaznil	enfoldmarc-content-dashboard\`)
+saved in `$SOS_MEDIA_DIR/carousel-libraryrom-own-posts	enfoldmarc-content-dashboard\`)
 Add to dashboard v24 (with the account switch):
 1. **Overview** greeting line with counts ("3 reels queued, 2 hooks heating") + 3 stat tiles with sparklines.
 2. **Hook Vault (missing today):** every strong hook from competitors/trends/our winners, turned into a template
