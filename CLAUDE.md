@@ -20,8 +20,10 @@
 - **Rulebook:** `RULES.md` = one rule per task; it beats any outside skill.
 - **Skills first:** every `sos-*` skill names the skill for each step; load them before the work.
   A new `sos-*` skill must be listed in `.claude-plugin/plugin.json` (`tests/test_plugin.py`).
-- **Session start:** in a work session run `sos-inbox` first (it reads `LESSONS.md` and ticks due pipeline jobs).
-  Skip it in a chat that only asks questions.
+- **Session start:** in a work session run `sos-inbox` first (it reads `LESSONS.md`). Skip it in a chat that only
+  asks questions.
+- **Pipling (the pipeline) runs only when the owner calls it:** "Pipling", /pipling, a direct pipeline command or a job
+  id. Never at a session start, in a scheduled run or from another skill; "make a reel about X" is not a call.
 - **Learn from every mistake:** any correction or failed step -> `sos-learn` in the same turn (lesson in
   `LESSONS.md` + fix the skill that caused it).
 - **Cost:** grep big files before reading; shrink images to 1000 px before reading; fetch/summarise with small
@@ -32,6 +34,7 @@
 - Instagram API: max 100 API posts per account per 24 h; Creator or Business account; media = public URL or a
   staged file.
 - LinkedIn: one personal profile per human; extra accounts must be company pages.
-- Claude cloud scheduled tasks run at most once an hour; the pipeline tick runs only in local sessions.
+- Claude cloud scheduled tasks run at most once an hour. None of them runs Pipling: due jobs, YouTube copies and results
+  wait until it is called in a session on the owner's computer (results: 24 h or more after the post).
 
 @private/CLAUDE.md

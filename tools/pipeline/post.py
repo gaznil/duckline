@@ -2,7 +2,7 @@
 Makers never post. Only the send step does, after the release gate holds approved_by/at/yes_text.
 YouTube has ONE owner, the Posting Hub (E5): with `youtube_plan` set, the post gets a `youtube.hub` target whose
 send = add the fresh item to the plan + write the hub piece (source "pipeline"). The pipeline never uploads:
-sos-inbox step 1b4 does, through yt_upload.
+the YouTube step (pipeline/youtube.md) does, through yt_upload.
 The ledger is the double-post guard: `posted` is final, a handed-off target is never sent again, and a target
 left `sending` is only sent again by a caller who looked on the platform and found nothing. On the composio route
 that look is not enough: the send must be CUT_OFF_WAIT old and the owner must say yes again.

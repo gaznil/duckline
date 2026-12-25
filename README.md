@@ -70,19 +70,22 @@ in a file in this repo.
 ## Everyday use
 | You want | Say |
 |---|---|
-| a reel about something | "make a reel about <topic>" |
+| a reel about something | "Pipling, a reel about <topic>" |
 | today's reel | "daily reel" |
 | a video from your own recording, without posting it | "run the pipeline: make a video only from <path to your recording>. The script is: <your script>" |
-| to carry on later | "resume" |
-| another edit style for this video | "switch to <style name>" |
+| to carry on later | "Pipling" or `/pipling` |
+| another edit style for this video | "Pipling, switch to <style name>" |
 
 By default Claude writes the script and you OK it, you record the voice and give Claude the file, you OK still
 pictures of the video, one render follows, and a last yes gives you the post to publish by hand. Reels are at most
 45 seconds and 110 words unless you change that. Send the original recording (cable, cloud drive, or "send as
 file"): a compressed chat copy is refused.
 
-No dashboard is needed for the pipeline: without one, a session start only reads `LESSONS.md` and checks for
-jobs that are due.
+**Nothing runs by itself.** Pipling starts only when you say its name, type `/pipling`, or give one of the commands
+above. "Make a reel about X" without the name does not start it. When you call it, it first does what is due, then what
+you asked. So the numbers of a reel are read the next time you call it, 24 hours or more after the post.
+
+No dashboard is needed: without one, a session start only reads `LESSONS.md`.
 
 ## Where things are
 | Path | What |

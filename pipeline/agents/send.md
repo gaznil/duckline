@@ -12,7 +12,9 @@ Send each target once, after the release yes, and write the ledger after every i
    -> wait until its `not_before`, ask its `ask_owner`, and only on yes add `--again-yes-text "<their words>"` (the
    command refuses without it, and before that time). No -> `cli cancel <job>` after they confirm, doc `status:
    "rejected"` (never `failed`: its button would post it). A dashboard doc already `posting` while the ledger is not
-   `posted` (also `failed`): the same rule. Refused = someone else sent it again since you looked: run
+   `posted` (also `failed`): the same rule; with no `verify` item for it, wait until 15 minutes after the ledger's `at`
+   or the doc's `updatedAt`, ask "Posting '<topic>' was cut off and I cannot see it on Instagram. Post it now?", and on
+   yes a plain `sent --status sending` (no `--verified-absent`: the ledger is not `sending`). Refused = someone else sent it again since you looked: run
    `send-plan` again, do not send. Refuses without the release yes. `already_sent` lists what an earlier copy of this
    job sent.
    `ask`: another copy of this reel (its source, or a copy of it) sent or is sending that target, and it was after
@@ -37,19 +39,19 @@ Send each target once, after the release yes, and write the ledger after every i
    "<what changed>"`, `release <job>`, show the new message, ask again. Once the reel is out, `changed` lists the targets
    the yes no longer covers, each with its `why`: tell the owner, and after their OK do what it says.
 2. Right BEFORE each platform call: `cli sent <job> --target <t> --status sending`. Then per target by its route:
-   - `manual`: write `<job>/post.md` (copy-ready caption + numbered phone steps), status `handed_off`. The next tick
-     asks "Posted?"; yes -> Claude finds the media id -> `sent --status posted --id <id> --at <time>` -> then the DM automation.
+   - `manual`: write `<job>/post.md` (copy-ready caption + numbered phone steps), status `handed_off`. The
+     next time Pipling is called it asks "Posted?"; yes -> Claude finds the media id -> `sent --status posted --id <id> --at <time>` -> then the DM automation.
    - `composio`: the reel's dashboard doc is written as `posting`, never `approved` (a publisher run takes `approved`
      docs and would post it twice). This session publishes it at once: `platforms/<platform>/PUBLISH.md`, status
      `posted` + id. A doc already `approved`: change nothing, send nothing, no `sending`; tell the owner "the publisher
      will post it, say 'publish' if it has not gone out", and record `posted` once the doc says so. A `tell_owner` line
      after `posted` = pass it on.
-   - `youtube.hub` (only when config `youtube_plan` is set): the Posting Hub owns YouTube; `sos-inbox` step 1b4 uploads.
+   - `youtube.hub` (only when config `youtube_plan` is set): the Posting Hub owns YouTube; `pipeline/youtube.md` uploads.
      `cli yt-slot --job <job> --write` adds the fresh item (send-plan's `item`, `source: "pipeline"`) first in the plan,
      then the dashboard: the piece is the item's `piece`; set `pieceId` = it on the reel's doc (no second Instagram doc)
      and add its YouTube doc with that `pieceId`, `source: "pipeline"`, `status: "handed_off"`. Then `sent --status
      handed_off` + the plan file as id.
-     It only edits the plan: do `sos-inbox` step 1b4 right after (it uploads this one item). `reschedule` in its
+     It only edits the plan: do `pipeline/youtube.md` right after (it uploads this one item). `reschedule` in its
      result lists commands for reposts that are already on YouTube and had to move: run each one, or the old and the
      new video go out at the same time (they are listed again on every `yt-slot` until done). `moved_by_hand` lists
      videos whose time differed: the time in the upload ledger wins; to move an uploaded video use `yt_upload
@@ -70,4 +72,4 @@ Send each target once, after the release yes, and write the ledger after every i
 
 ## Never
 Send without the stored yes, send a `verify` item blind, retry a `posted` item, upload to YouTube other than through
-`sos-inbox` 1b4, or fast-retry a "too many actions" error.
+`pipeline/youtube.md`, or fast-retry a "too many actions" error.
