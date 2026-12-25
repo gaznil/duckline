@@ -27,7 +27,7 @@ caption-hash <job>    sent-ids    dup-check --reel J --docs J          the doubl
 yt-slot (--approved-at ISO | --job ID) [--plan F --add J --write --ledger F --now ISO] | --retry FILE
                                         edits the YouTube plan file and prints commands; never uploads
 health    winners --agent A [--account X --n N]    log <job>
-Added later: demo (Phase 7)."""
+demo [--example DIR]                    the demo workflow with canned outputs: posts nothing, keeps nothing"""
 import argparse
 import contextlib
 import hashlib
@@ -295,6 +295,8 @@ def build_parser():
     p = sub.add_parser("style")
     p.add_argument("job"); p.add_argument("preset"); p.add_argument("--camera", choices=("faceless", "facecam"))
     _tool_parsers(sub)
+    p = sub.add_parser("demo", help="run the demo workflow with canned outputs (no account, no model)")
+    p.add_argument("--example", default="pipeline/examples/demo-job")
     # PARSERS-END (Phase 3 tasks add their parsers above this line)
     return ap
 
@@ -665,6 +667,53 @@ TOOL_COMMANDS = {"check": _check, "video-prep": _video_prep, "align": _align, "p
                  "health": _health, "winners": _winners, "log": _log}
 
 
+def _demo(args, root):
+    """Replay the canned outputs of --example through the real commands, checks and gates. Its jobs folder is a
+    temporary one and its config is pure defaults: the owner's config is never read (no DM route, no Hub plan, no
+    presets file) and no real job or results log is written (E20, F2). The yes texts are the example's."""
+    ex = load_json(root / args.example / "steps.json")
+    trail = []
+    with tempfile.TemporaryDirectory(prefix="sos-demo-", ignore_cleanup_errors=True) as tmp:
+        demo = Ctx(root, cfg=default_config(root, jobs_dir=tmp, results_log=str(Path(tmp) / "results.jsonl")))
+
+        def step(*argv):
+            buf = io.StringIO()
+            try:
+                with contextlib.redirect_stdout(buf):
+                    code = run(build_parser().parse_args(argv), root, ctx=demo)
+            except Exception as e:
+                raise ValueError(f"demo stopped at {argv[0]}: {_message(e)}") from None
+            res = json.loads(buf.getvalue())
+            if code:
+                raise ValueError(f"demo stopped at {argv[0]}: {res}")
+            return res
+
+        jid = step("new", "demo", *(f"--seed={k}={v}" for k, v in ex["seed"].items()))["id"]
+        for agent in ("script", "beat-sheet"):
+            out = json.dumps(ex["outputs"][agent])
+            checks = step("check", jid, agent, "--output", out)["checks"]
+            if not checks["ok"]:
+                raise ValueError(f"demo stopped at {agent}: its checks failed: {'; '.join(checks['failures'])}")
+            critic = ex["outputs"].get(f"critic:{agent}")
+            res = step("record", jid, agent, "--output", out,
+                       *(["--critic", json.dumps(critic)] if critic else []))
+            trail.append({"step": agent, "checks_ok": checks["ok"], "decision": res["decision"]})
+            if agent in ex["approvals"]:
+                step("approve", jid, agent, "--by", "cli", "--yes-text", ex["approvals"][agent])
+                trail.append({"step": agent, "approved": True})
+        for cmd in ("package", "release"):
+            res = step(cmd, jid)
+            trail.append({"step": cmd, "decision": res["decision"]})
+        message = res["message"]
+        step("approve", jid, "release", "--by", "cli", "--yes-text", ex["approvals"]["release"])
+        for t in step("send-plan", jid)["todo"]:            # the manual route: handed to the owner, nothing sent
+            attempt = step("sent", jid, "--target", t["target"], "--status", "sending")["attempt"]
+            res = step("sent", jid, "--target", t["target"], "--status", "handed_off", "--attempt", str(attempt))
+            trail.append({"step": "send", "target": t["target"], "decision": res["decision"]})
+    _out({"job": jid, "trail": trail, "release_message": message, "status": res["next"]["status"]})
+    return 0
+
+
 def run(args, root, ctx=None):
     if args.cmd == "doctor":
         cfg, err = None, None
@@ -675,6 +724,8 @@ def run(args, root, ctx=None):
         table = D.rows(cfg_error=err, cfg=cfg)
         _out({"ok_for_pipeline": D.ok_for_pipeline(table), "checks": table})
         return 0
+    if args.cmd == "demo":                  # before Ctx(root), which reads the owner's config
+        return _demo(args, root)
     ctx = ctx or Ctx(root)
     if args.cmd in ("validate", "new"):
         wf = ctx.workflow(args.workflow)
