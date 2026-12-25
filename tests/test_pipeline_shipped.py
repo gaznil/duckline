@@ -14,7 +14,7 @@ WORKFLOWS = {p.stem: load_workflow(p) for p in (ROOT / "pipeline" / "workflows")
 CODE_AGENTS = {"render", "align", "send", "results", "log", "package", "release"}
 CRITIC_AGENTS = {"script", "storyboard", "cover"}
 CALLS = {"daily-reel": 6, "faceless-reel": 6, "from-video": 5, "make-video": 2, "script-only": 2, "demo": 3}
-POSTING = re.compile(r"composio|sos-publish|yt_upload|media_publish|_PUBLISH|publish_route", re.I)
+POSTING = re.compile(r"composio|postiz|sos-publish|yt_upload|media_publish|_PUBLISH|publish_route", re.I)
 HEADINGS = ["## Job", "## Skills to load", "## Steps", "## Output", "## Never"]
 
 
@@ -199,7 +199,10 @@ class GuardFenceTest(unittest.TestCase):
         for cmd in ("wget https://x", "Invoke-RestMethod https://x", "iwr https://x", "IRM https://x", "composio x",
                     "git push", "git -C d push origin main", "gh pr create", "cd a && gh api x", "curl.exe x",
                     'c"ur"l x', "python -m tools.sos.cli publish", "python tools/sos/cli.py publish",
-                    r"python tools\sos\yt_upload.py x"):
+                    r"python tools\sos\yt_upload.py x", "postiz x", "python -m tools.sos.uploaders check",
+                    r"python tools\sos\uploaders.py check", "cd tools/sos && python uploaders.py check",
+                    "PYTHONPATH=tools python -m sos.uploaders check", "cd tools/sos; python -m uploaders check",
+                    "echo $COMPOSIO_API_KEY", "echo $env:POSTIZ_API_KEY"):
             self.assertIsNotNone(self.bash(cmd), cmd)
         for cmd in ("git status", "echo high enough", "ls ./confirm", "python .claude/skills/ig-reel/beats.py s.txt"):
             self.assertIsNone(self.bash(cmd), cmd)

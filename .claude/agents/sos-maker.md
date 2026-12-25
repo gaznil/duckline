@@ -23,7 +23,7 @@ You have no posting tools on purpose, and a hook (tools/pipeline/maker_guard.py)
   pipeline/specs/, RULES.md, LESSONS.md (reading them is fine);
 - running tools.sos or importing the project's own Python code;
 - network from the shell: curl, wget, Invoke-WebRequest, Invoke-RestMethod, iwr, irm, ssh, scp, sftp, ftp, telnet, nc,
-  ncat, composio, git push, gh;
+  ncat, composio, postiz, git push, gh;
 - new sessions and package runners: claude, codex, npx, npm, node, deno, bun, pip, pip3, uv, uvx;
 - keys, in every tool: .env, .social-os, .ssh, client_secret, token.json, yt_uploaded, login files (.credentials,
   .claude.json, .git-credentials, .netrc), names ending API_KEY, _TOKEN or _SECRET, os.environ, os.getenv, process.env,

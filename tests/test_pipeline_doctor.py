@@ -28,6 +28,18 @@ class DoctorTest(unittest.TestCase):
         self.assertEqual(by["stt"]["status"], "MISSING")                  # E26: auto, no key, no whisper
         self.assertEqual(by["stt"]["need"], "optional")
 
+    def test_the_posting_keys_are_optional_and_never_shown(self):
+        for environ, said in (({}, "key not set"), ({"COMPOSIO_API_KEY": "s3cret", "POSTIZ_API_KEY": "s3cret"}, "key set"),
+                              ({"COMPOSIO_API_KEY": " ", "POSTIZ_API_KEY": ""}, "key not set")):
+            table = doctor.rows(which=lambda n: "/x/" + n, run=fake_run({}), find_spec=lambda n: None,
+                                version=(3, 12, 0), exists=lambda p: False, environ=environ)
+            by = {r["name"]: r for r in table}
+            for name in ("composio_key", "postiz_key"):
+                self.assertEqual((by[name]["need"], by[name]["detail"]), ("posting", said))
+                self.assertEqual(by[name]["install"] is None, said == "key set")
+            self.assertTrue(doctor.ok_for_pipeline(table))
+            self.assertNotIn("s3cret", str(table))
+
     def test_ffmpeg_dir_and_chrome_bin_from_config(self):                 # E10
         table = doctor.rows(cfg={"ffmpeg_dir": "/ff", "chrome_bin": "/c/chrome"}, which=lambda n: None,
                             run=fake_run({}), find_spec=lambda n: None, version=(3, 13, 0),

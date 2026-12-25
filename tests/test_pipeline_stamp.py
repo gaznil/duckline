@@ -492,8 +492,8 @@ class NoToYoutubeTest(StampBase):
 
 
 class PackageAccountTest(StampBase):
-    def test_a_composio_post_needs_an_account(self):
-        self.cfg(publish_route={REEL: "composio"})
+    def test_a_composio_post_needs_an_account(self, route="composio"):
+        self.cfg(publish_route={REEL: route})
         self.make()
         job = self.job("j1")
         job["steps"], job["seed"] = ["package", "release", "send"], ["account"]
@@ -504,6 +504,20 @@ class PackageAccountTest(StampBase):
         self.assertEqual(self.job("j1")["history"], {})
         self.assertEqual(run(["set", "j1", "account=ig-example"])[0], 0)       # an empty seed does not lock it
         self.assertEqual(run(["package", "j1"])[0], 0)
+
+    def test_a_postiz_post_needs_one_too(self):
+        self.test_a_composio_post_needs_an_account("postiz")
+
+    def test_the_route_is_switched_through_a_new_release_message(self):
+        """What the skill does for "post with postiz": the old yes does not cover the new way."""
+        self.test_a_composio_post_needs_an_account()
+        self.release()
+        self.assertEqual(self.approve()[0], 0)
+        self.cfg(publish_route={REEL: "postiz"})
+        self.assertEqual(run(["reject", "j1", "release", "--to", "package", "--notes", "post with postiz"])[0], 0)
+        self.assertNotEqual(run(["send-plan", "j1"])[0], 0)
+        self.assertEqual(run(["package", "j1"])[0], 0)
+        self.assertIn("postiz", self.release())
 
 
 if __name__ == "__main__":

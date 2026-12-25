@@ -257,7 +257,7 @@ class CliTest(unittest.TestCase):
         _, out = run(["doctor"], self.root)
         for row in out["checks"]:
             self.assertEqual(set(row), {"name", "status", "need", "detail", "install"})
-            self.assertIn(row["need"], ("required", "video", "optional"))
+            self.assertIn(row["need"], ("required", "video", "posting", "optional"))
 
     def test_errors_are_one_json_line(self):
         for argv in (["nope"], ["record"], ["next", "nope"], ["record", "x", "y", "--output", "{bad"]):

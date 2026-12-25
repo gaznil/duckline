@@ -1,4 +1,4 @@
-# Contributing
+# Contributing to Duckline
 
 A skill is a folder of instructions Claude loads; an agent is one pipeline step. More words:
 [glossary](pipeline/README.md#glossary).

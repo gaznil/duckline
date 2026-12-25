@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parent.parent
 SKILLS = ROOT / ".claude" / "skills"
 SKILL = SKILLS / "sos-pipeline" / "SKILL.md"
 DOCS = [SKILL, SKILLS / "sos-inbox" / "SKILL.md", SKILLS / "sos-account" / "SKILL.md",
-        SKILLS / "sos-select" / "SKILL.md", *sorted((ROOT / "pipeline" / "agents").glob("*.md"))]
+        SKILLS / "sos-select" / "SKILL.md", ROOT / "pipeline" / "youtube.md", *sorted((ROOT / "pipeline" / "agents").glob("*.md"))]
 
 
 def parsers():
@@ -102,10 +102,43 @@ class SkillTest(unittest.TestCase):
         manifest = json.loads((ROOT / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8"))
         self.assertEqual(manifest["skills"].count("./.claude/skills/sos-pipeline"), 1)
 
-    def test_inbox_runs_the_tick_and_guards_the_import(self):
+    def test_inbox_guards_the_import(self):
         inbox = (SKILLS / "sos-inbox" / "SKILL.md").read_text(encoding="utf-8")
-        for words in ("No dashboard?", "list --due", "dup-check", "sent-ids", 'source: "pipeline"'):
+        for words in ("No dashboard?", "dup-check", "sent-ids", 'source: "pipeline"'):
             self.assertIn(words, inbox)
+
+    def test_the_pipeline_runs_only_when_it_is_called(self):
+        flat = " ".join(self.text.split())
+        head = flat.split("---")[1]
+        for part in (head, flat):
+            for words in ('"Duckline"', "/duckline", '"run the pipeline"', '"daily reel"', '"pipeline setup"', "job id",
+                          '"make a reel about X"', "scheduled run"):
+                self.assertIn(words, part)
+        self.assertIn("Use ONLY when", head)
+        self.assertIn('NOT for a plain "make a reel about X"', head)
+        self.assertIn("is not a call", flat)
+        self.assertIn("first what is due", flat)
+        due = flat[flat.index("- **due**"):flat.index("- **setup**")]
+        for words in ("cli list --due", "pipeline/youtube.md", "never the cloud run"):
+            self.assertIn(words, due)
+        self.assertLess(due.index("cli list --due"), due.index("pipeline/youtube.md"))
+
+    def test_nothing_else_starts_the_pipeline(self):
+        """No session start, scheduled run or other skill: only the two shipped places that hand a job on name it."""
+        for path in sorted(SKILLS.glob("sos-*/SKILL.md")):
+            if path.parent.name in ("sos-pipeline", "sos-inbox", "sos-select"):
+                continue
+            self.assertNotIn("sos-pipeline", path.read_text(encoding="utf-8"), path.parent.name)
+        inbox = (SKILLS / "sos-inbox" / "SKILL.md").read_text(encoding="utf-8")
+        self.assertIn("Never start Duckline (`sos-pipeline`) from here", inbox)
+        self.assertEqual(inbox.count("sos-pipeline"), 1)
+        for words in ("list --due", "yt_upload", "yt-slot", "youtube_plan", "1b4.", "1d."):
+            self.assertNotIn(words, inbox)
+        for name in ("README.md", "pipeline/README.md"):
+            self.assertIn("Nothing runs by itself", (ROOT / name).read_text(encoding="utf-8"), name)
+        rules = (ROOT / "CLAUDE.md").read_text(encoding="utf-8")
+        self.assertIn("runs only when the owner calls it", rules)
+        self.assertNotIn("ticks due pipeline jobs", rules)
 
     def test_a_new_account_is_asked_its_edit_style(self):
         text = (SKILLS / "sos-account" / "SKILL.md").read_text(encoding="utf-8")
@@ -136,7 +169,7 @@ class ReviewTest(unittest.TestCase):
         self.says("`ask_owner`", "`not_before`", "already `approved`", text=send)
 
     def test_resume_says_a_broken_job(self):
-        resume = self.text[self.text.index("**resume**"):self.text.index("**tick**")]
+        resume = self.text[self.text.index("**resume**"):self.text.index("**due**")]
         self.says("`error` = say it, skip that job", text=resume)
 
     def test_the_cover_reaches_instagram_or_the_owner(self):
@@ -188,7 +221,7 @@ class ReviewTest(unittest.TestCase):
         self.assertEqual(nullable, {"speech_language", "inbox_dir", "voice_file"})
         answers = {"timezone": ["UTC", "+05:30"], "language": ["en"], "speech_language": ["de"],
                    "caption_mode": ["spoken", "translated"], "stt": ["elevenlabs", "whisper", "auto", "none"],
-                   "inbox_dir": ["inbox"], "publish_route": ["manual", "composio"], "voice_file": ["voice.md"]}
+                   "inbox_dir": ["inbox"], "publish_route": ["manual", "composio", "postiz"], "voice_file": ["voice.md"]}
         for key in answers:
             self.assertIn(f"`{key}`", setup, key)
         self.assertIn('Never write ""', setup)
@@ -205,25 +238,25 @@ class ReviewTest(unittest.TestCase):
 
     def test_inbox_review_points(self):
         self.says("load deferred tools first", "an empty dashboard is still a dashboard", "do not import",
-                  "do not load `sos-pipeline`", "No Python in this run", text=self.inbox)
+                  "read `LESSONS.md` and stop", "No Python in this run", text=self.inbox)
 
-    def test_the_youtube_copy_is_uploaded_by_the_inbox_step_only(self):
-        step = self.inbox.split("1b4. ")[1].split(" 1c. ")[0]
+    def test_the_youtube_copy_is_uploaded_by_its_own_step_only(self):
+        step = " ".join((ROOT / "pipeline" / "youtube.md").read_text(encoding="utf-8").split())
         self.says("never in the scheduled cloud run", "--source pipeline --limit 1 --yes", "yt-slot --retry",
                   "`reschedule`", "not the video the owner said yes to", "NOT saved", text=step)
         self.says('"cancelled" or "YouTube copy declined" = never upload it', "take the item out of the plan file now",
-                  "leave it out = `python -m tools.pipeline.cli sent <job> --target youtube.hub --status skipped`; still "
+                  "Leave it out = `python -m tools.pipeline.cli sent <job> --target youtube.hub --status skipped`; still "
                   "wanted = put the approved file back", text=step)
         self.assertLess(step.index("cli where"), step.index("(a dry run"))
-        self.says("the upload ledger (`yt_uploaded.json`", "every session until they say it is deleted",
+        self.says("Never leave out `--source pipeline`", "No `youtube_plan`", "it does not go up by itself", text=step)
+        self.says("the upload ledger (`yt_uploaded.json`", "every time Duckline is called until they say it is deleted",
                   "YouTube Studio, Content, the video, Delete forever", text=step)
         self.assertLess(step.index("until they say it is deleted"), step.index('"0 to upload"'))     # which ends the step
         self.says("still wants the YouTube copy = do not cancel")
-        self.says("steps 1b4 and 1d", text=self.inbox)                 # it needs no dashboard
-        self.says("`sos-inbox` step 1b4 now")
+        self.says("then do `pipeline/youtube.md` now")
         send = (ROOT / "pipeline" / "agents" / "send.md").read_text(encoding="utf-8")
         for text in (self.text, send):
-            self.assertIn("upload to YouTube other than through `sos-inbox` 1b4", " ".join(text.split("## Never")[1].split()))
+            self.assertIn("upload to YouTube other than through `pipeline/youtube.md`", " ".join(text.split("## Never")[1].split()))
 
     def test_every_no_and_every_failed_send_has_its_way_on(self):
         card = {n: " ".join((ROOT / "pipeline" / "agents" / f"{n}.md").read_text(encoding="utf-8").split())

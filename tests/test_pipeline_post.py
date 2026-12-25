@@ -3,9 +3,10 @@ import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from unittest import mock
 
 from tools.pipeline.config import DEFAULTS
-from tools.pipeline.post import (HUB, build_post, caption_hash, hub_item, load_plan, mark_sent,
+from tools.pipeline.post import (HUB, build_post, caption_hash, hub_item, load_plan, mark_sent, require_sending,
                                  pipeline_media_ids,
                                  release_message, send_plan, skip_import, stamp)
 
@@ -511,6 +512,51 @@ class CutOffTest(unittest.TestCase):
         mark_sent(j, "instagram.reel", "sending", verified_absent=1)
 
 
+class PostizCutOffTest(CutOffTest):
+    """The same guards for the other automatic route: every test above again with `postiz`."""
+    def setUp(self):
+        patch = mock.patch.dict(CFG, publish_route={"instagram.reel": "postiz"})
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def test_its_doc_is_never_approved(self):
+        self.assertEqual(send_plan(self.job())["todo"][0]["dashboard_status"], "posting")
+
+
+class RequireSendingTest(unittest.TestCase):
+    """What a tool that publishes by itself has to ask first."""
+    NOW = datetime(2026, 12, 20, 10, 5, tzinfo=timezone.utc)
+    job = GuardTest.job
+
+    def ask(self, j, route="composio", minutes=1):
+        return require_sending(j, "instagram.reel", route, now=self.NOW + timedelta(minutes=minutes))
+
+    def test_only_what_is_being_sent_right_now(self):
+        j = self.job()
+        with self.assertRaisesRegex(ValueError, "not sent yet, not `sending`"):
+            self.ask(j)
+        mark_sent(j, "instagram.reel", "sending", at=self.NOW.isoformat())
+        self.assertEqual(self.ask(j), 1)
+        with self.assertRaisesRegex(ValueError, "goes out by composio, not by postiz"):
+            self.ask(j, "postiz")
+        for minutes in (14, 60, -5):
+            with self.assertRaisesRegex(ValueError, "too long ago"):
+                self.ask(j, minutes=minutes)
+        j["data"]["post"]["caption"] += "!"
+        with self.assertRaisesRegex(ValueError, "changed since"):
+            self.ask(j)
+
+    def test_never_without_the_yes_or_after_a_stop(self):
+        j = job_with_post()
+        with self.assertRaisesRegex(ValueError, "release"):
+            self.ask(j)
+        j = self.job()
+        mark_sent(j, "instagram.reel", "sending", at=self.NOW.isoformat())
+        j["status"] = "cancelled"
+        with self.assertRaisesRegex(ValueError, "cancelled"):
+            self.ask(j)
+
+
 class CoverTest(unittest.TestCase):
     NOTE = ("(this route cannot upload it: Instagram shows a frame of the video until you set the cover in the app: "
             "open the reel, three dots, Edit, Cover (menu names can differ))")
@@ -527,6 +573,10 @@ class CoverTest(unittest.TestCase):
     def test_an_https_cover_is_kept_as_it_is(self):
         url = "https://example.com/c.jpg"
         self.assertEqual(self.line(url), f"Cover: {url}")
+
+    def test_postiz_takes_no_cover_at_all(self):
+        for cover in ("jobs/x/cover.png", "https://example.com/c.jpg"):
+            self.assertTrue(self.line(cover, "postiz").endswith(self.NOTE), cover)
 
 
 if __name__ == "__main__":

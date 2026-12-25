@@ -15,8 +15,7 @@ PATHS = re.compile(r"(?<![A-Za-z])[A-Z]:[\\/]|Users[\\/]|api" + r"_key=")
 VENDORED = ("ig-", "yt-", "x-", "linkedin-", "last30days")   # third-party packs: owner words only
 SKIP_DIRS = {".git", "private", "node_modules", "__pycache__", ".playwright-mcp"}
 ALLOW = [  # exact lines that may name the owner's public GitHub login
-    re.compile(r"github\.com/gaz" + r"nil/social-os"),
-    re.compile(r"gaz" + r"nil/social-os"),
+    re.compile(r"gaz" + r"nil/(?:duckline|social-os)\b"),      # with or without github.com/ (old plans: the old name)
     re.compile(r"\"name\":\s*\"Gaz" + r"nil\""),
     re.compile(r"Copyright \(c\) 2026 Gaz" + r"nil"),
 ]
@@ -61,7 +60,8 @@ class PublicLeaks(unittest.TestCase):
         self.assertFalse(hits("a.md", "trigger words and tr" + "ig_short"))
         self.assertFalse(hits("a.md", "the list is mlenient, indiana, Istanbul"))
         self.assertFalse(hits("a.py", "OFFSET = 5.5  # " + "leak" + "-ok: owner default, see docstring"))
-        self.assertFalse(hits("a.md", "see https://example.com and github.com/gaz" + "nil/social-os"))
+        self.assertFalse(hits("a.md", "see https://example.com and github.com/gaz" + "nil/duckline"))
+        self.assertTrue(hits("a.md", "github.com/gaz" + "nil/other"))
         self.assertFalse(hits(".claude/skills/ig-reel/x.md", "API_KEY=" + "x in Us" + "ers/"))
 
     def test_no_leaks_in_tracked_files(self):
