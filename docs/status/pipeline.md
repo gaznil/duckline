@@ -1,11 +1,21 @@
-# Agent pipeline: status
+# Pipling (the agent pipeline): status
 
-**Where we are (25 Dec 2026):** Phases 0-7 are built and the findings of the final whole-branch review are fixed; no live
-run with real maker and critic helpers yet, and nothing has been posted through it. New: the pipeline is called **Pipling**,
-it runs only when the owner calls it (nothing at a session start or in a scheduled run), and `publish_route` has two
-automatic options, `composio` and `postiz` (`pipeline/POSTING.md`, `tools/sos/uploaders.py`). Neither PC upload has been
-tested with a real key. The owner's decisions F1-F8 and G1-G4 are in `private/pipeline/2026-12-21-review-r3.md` (earlier rounds: D1-D17 in `...-review-r1.md`, E1-E26 in
-`...-review-r2.md`).
+**Where we are (25 Dec 2026):** built, reviewed and merged. It is called **Pipling**, like this repo. It runs only when
+the owner calls it, never at a session start or in a scheduled run. A finished reel goes out by hand (the default), with
+Composio or with Postiz: `publish_route`, `pipeline/POSTING.md`, `tools/sos/uploaders.py`.
+
+**Not proven yet:** a live run with real maker and critic helpers, and an upload from a computer to Composio or Postiz
+with a real key. Nothing has been posted through it.
+
+**Next, in this order:**
+1. The owner gets a free Composio project key; then the test that publishes nothing (`pipeline/POSTING.md`). It passes =
+   his `publish_route` becomes `composio`. Postiz stays as a choice (it costs money).
+2. The first live run, in a fresh session (new subagents load only at a session start).
+3. The first real reel, then the tweaks it shows.
+
+**Small things left:** `tools/pipeline/maker_guard.py` blocks the plain word "uploaders" in a maker's shell command, also
+when it is only text (the Write tool is not affected).
+
 - Design: `docs/plans/2026-12-20-agent-pipeline-design.md` (v3-v6 sections at the end).
 - Plan (the queue, v6): `docs/plans/2026-12-20-agent-pipeline.md`.
   - Phases: 0 fact checks, 1 foundation, 2 runner, 3 checks/tools, 4 agents, 5 `sos-select`, 6 orchestrator,
@@ -18,22 +28,8 @@ tested with a real key. The owner's decisions F1-F8 and G1-G4 are in `private/pi
   used; the first real reel is a `faceless-reel` on the public preset or the ported kit).
 - Source: a reference reel showing a 7-agent workflow. Transcript and frames were made with
   `python -m tools.sos.deepdive` (needs real ffmpeg on PATH; see Gotchas).
-
-**24 Dec 2026 (owner's decision, replaces the "3 reels by hand first" order):** build the whole plan now, Phase 0 to 8,
-subagent-driven. Test reels come after the build. Work happens in the worktree `.worktrees/agent-pipeline` (branch
-`agent-pipeline`); progress ledger there: `.superpowers/sdd/2026-12-20-agent-pipeline/progress.md` + `git log`. Topic research for the test account is in the private repo (`research/2026-12-24-*`).
-
-**Progress (25 Dec):** Phases 1-7 are complete and reviewed on branch `agent-pipeline` (not merged, not pushed):
-foundation, jobs, edit styles (each account has its own, switchable per reel, the agent asks when in doubt), measured checks,
-word timing, agents and cards, all commands, and the double-post guard (late results, crashes, and other copies of the same reel).
-Phase 5 (`sos-select`): first render works (9 s, 1080x1920, 16 s to render). Phase 6 (`sos-pipeline` skill): done.
-Phase 7 (`cli demo`, README, glossary): done. Final whole-branch review and fixes: done, ready to merge at 25f0e3a (753 tests).
-Waiting for the owner's yes to push, run CI and merge. Settings to make before
-the merge and before the next dashboard publish: `private/pipeline/facts.md`. A live run of the maker/critic subagents needs a
-fresh session after the merge.
-
-**Still needs the owner:** a key for one posting service (free Composio project key, or Postiz, which costs money) and
-the test that publishes nothing (`pipeline/POSTING.md`), before the first automatic post. Posting by hand needs neither.
+- Decisions: `private/pipeline/2026-12-2*-review-r*.md` (D1-D17, E1-E26, F1-F8, G1-G4). Settings to make before the next
+  dashboard publish: `private/pipeline/facts.md`.
 
 ## Facts (checked 20 Dec 2026)
 - Instagram trial reels through the API: `trial_params` `{"graduation_strategy": "MANUAL"|"SS_PERFORMANCE"}` on a

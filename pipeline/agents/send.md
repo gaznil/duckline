@@ -65,7 +65,8 @@ Send each target once, after the release yes, and write the ledger after every i
      - `"outcome": "unknown"` = leave it `sending`, never run it again: it is a `verify` item now.
      Looking up a `verify` item: `postiz-<target>-a<N>.json` in the job folder holds the `post_id` when there was one
      (`postiz-status <post_id>`); else `python -m tools.sos.uploaders postiz-status --channel <id>` lists the posts of
-     the last 30 days: compare the text. Then look on Instagram. `unclear`, `cut_short`, or a `sending` older than 30
+     the last 30 days: compare the text; a post dated before this attempt's `sending` time is an older
+     copy, not this one. Then look on Instagram. `unclear`, `cut_short`, or a `sending` older than 30
      days: the owner looks in the Postiz calendar.
      Still `QUEUE` or `DRAFT` = not absent: never send it again. After 15 minutes, or when the owner says stop: ask them
      to open the calendar in Postiz and delete the post (never do it for them). Only when `postiz-status` says `not
