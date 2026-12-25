@@ -211,11 +211,10 @@ class ReviewTest(unittest.TestCase):
         step = self.inbox.split("1b4. ")[1].split(" 1c. ")[0]
         self.says("never in the scheduled cloud run", "--source pipeline --limit 1 --yes", "yt-slot --retry",
                   "`reschedule`", "not the video the owner said yes to", "NOT saved", text=step)
-        self.says("First `cli where <the item's job>`: cancelled, or the owner said no to YouTube = do not upload, take "
-                  "the item out of the plan file.",
-                  "leave it out = take its item out of the plan file; still wanted = put the approved file back",
-                  text=step)
-        self.assertLess(step.index("cli where"), step.index("Else upload"))
+        self.says('"cancelled" or "YouTube copy declined" = never upload it', "take the item out of the plan file now",
+                  "leave it out = `python -m tools.pipeline.cli sent <job> --target youtube.hub --status skipped`; still "
+                  "wanted = put the approved file back", text=step)
+        self.assertLess(step.index("cli where"), step.index("(a dry run"))
         self.says("the upload ledger (`yt_uploaded.json`", "every session until they say it is deleted",
                   "YouTube Studio, Content, the video, Delete forever", text=step)
         self.assertLess(step.index("until they say it is deleted"), step.index('"0 to upload"'))     # which ends the step

@@ -322,8 +322,9 @@ def _list_row(ctx, path, due):
     return None if due and row["next"]["status"] != "run" else row
 
 
-def _mutate(ctx, jid, fn):
-    """Lock the job, change it, save it atomically, print {result..., next}."""
+def _mutate(ctx, jid, fn, after=None):
+    """Lock the job, change it, save it atomically, print {result..., next}. after(job) runs once it is saved and adds
+    to the result."""
     path = ctx.job_path(jid)
     if not path.exists():                        # locking would create an empty folder for a typo
         raise J.JobError(f"no job file at {path}")
@@ -331,6 +332,7 @@ def _mutate(ctx, jid, fn):
         job = J.load(path)
         result = fn(job)
         J.save(job, path)
+        result.update(after(job) if after else {})
     result["next"] = _next_saved(job, ctx)
     _out(result)
     return 0
@@ -537,20 +539,14 @@ def _send_plan(args, ctx):
     return 0
 
 
-def _hub_done(job):
-    """Is this job's YouTube copy handed to the plan (so `skipped` is refused for it)?"""
-    return any(s["target"] == P.HUB and s["status"] == "handed_off" for s in job["data"].get("sent") or [])
-
-
 def _sent(args, ctx):
+    was = None                                      # the YouTube copy before this command
+
     def do(job):
+        nonlocal was
+        was = J.hub_status(job)
         # only a send (or a declined one) needs the other copies: a result is always recordable
         family = _family(ctx, job) if args.status in ("sending", "handed_off", "skipped") else ()
-        if args.status == "skipped" and args.target == P.HUB and Y.fresh_of(P.load_plan(ctx.cfg["youtube_plan"]), job["id"]):
-            planned = _hub_done(job)
-            raise ValueError(f"this video is already in the YouTube plan {ctx.cfg['youtube_plan']} and would be uploaded: take "
-                             "its item out of that file" + (", nothing else is needed" if planned else
-                                                            " first, then skip it (already uploaded = record `handed_off`)"))
         done = P.mark_sent(job, args.target, args.status, ref=args.id, error=args.error, at=args.at,
                            verified_absent=args.verified_absent, attempt=args.attempt, family=family,
                            again_yes_text=args.again_yes_text, bases=_file_bases(ctx, args.job))
@@ -567,7 +563,8 @@ def _sent(args, ctx):
                 "sent": job["data"]["sent"], "published_at": job["data"].get("published_at"),
                 "published": job["data"].get("published", {})})
         return out
-    return _mutate(ctx, args.job, do)
+    no = args.status == "skipped" and args.target == P.HUB
+    return _mutate(ctx, args.job, do, after=(lambda job: _stop_youtube(ctx, job, was)) if no else None)
 
 
 def _plan_file(args, ctx):
@@ -597,14 +594,59 @@ def _upload_ledger(path=None):
     return {yt_upload._key(k): v for k, v in data.items()}
 
 
-def _cancel_tell(job):
-    """What the owner must hear about the YouTube copy of a cancelled job. The ledger only makes it more exact: one
-    that cannot be read never stops a cancel."""
+def _stop_youtube(ctx, job, was):
+    """The owner's no (a cancel, or `skipped` for the Hub): this job's own item leaves the YouTube plan, or, already
+    uploaded, stays there and the owner is told to delete the video. was = the Hub's ledger status before the no.
+    Runs when the no is saved: a `yt-slot` at that moment either reads the no or still holds the plan. The no stands
+    whatever is wrong with the plan or the upload ledger; the answer then names what is left to do."""
+    post = job["data"].get("post") or {}
+    if P.HUB not in [t.get("target") for t in post.get("targets") or []]:
+        return {}                                                   # its video was never for YouTube
     try:
-        up = _upload_ledger().get(yt_upload._key(job["data"]["post"].get("video") or ""))
+        ledger = _upload_ledger() if yt_upload.LEDGER.exists() else None
     except (OSError, ValueError):
-        up = None
-    return P.CANCEL_UPLOADED.format(id=up.get("id")) if up else P.CANCEL_TELL
+        ledger = None                                               # unknown: the item goes, the owner looks
+    started = was not in (None, "failed", "skipped")
+    plan_file = Path(ctx.cfg["youtube_plan"]) if ctx.cfg["youtube_plan"] else None
+    mine, taken, stuck = [], False, None
+
+    def uploaded(*files):
+        keys = [yt_upload._key(f) for f in files if f and isinstance(f, str)]
+        return next((ledger[k] for k in keys if k in (ledger or {})), None)
+
+    up = uploaded(post.get("video"))
+    try:
+        with J.locked(plan_file) if plan_file and plan_file.parent.is_dir() else contextlib.nullcontext():
+            if started and not (plan_file and plan_file.exists()):
+                raise ValueError("it is not there")
+            plan = P.load_plan(plan_file)                           # not there and never written to = nothing to take out
+            mine = [p for p in plan if p.get("source") == "pipeline" and p.get("job") == job["id"]]
+            up = up or uploaded(*(p.get("file") for p in mine))
+            if mine and not up:
+                _write_plan(plan_file, [p for p in plan if p not in mine])
+                taken = True
+    except (OSError, ValueError) as e:
+        stuck = _message(e)
+    if up and not (mine or started) and any(s["target"] == P.HUB for s in _family(ctx, job)):
+        up = None                                                   # the same file, uploaded for another copy of the reel
+    if up:
+        return {"tell_owner": P.HUB_UPLOADED.format(id=up.get("id"))}
+    tell = (P.HUB_STUCK.format(plan=plan_file or "(no `youtube_plan` in the config)", why=stuck, job=job["id"]) if stuck
+            else P.HUB_CHECK if ledger is None and (mine or started) else None)
+    return {**({"youtube": "taken out of the plan"} if taken else {}), **({"tell_owner": tell} if tell else {})}
+
+
+def _refuse_no(ctx, item):
+    """A pipeline item gets no slot when the owner said no to it, or when nobody can tell."""
+    if not (isinstance(item, dict) and item.get("source") == "pipeline"):
+        return
+    try:
+        no = P.hub_no(ctx.open(item.get("job")))
+    except (OSError, ValueError) as e:
+        raise ValueError(f"'{item.get('file')}' gets no slot: its job cannot be read, so nobody can tell whether the owner "
+                         f"said no to YouTube ({e})") from None
+    if no:
+        raise ValueError(no)
 
 
 def _yt_add(args, ctx, plan, now, tz, times):
@@ -615,13 +657,16 @@ def _yt_add(args, ctx, plan, now, tz, times):
     if not approved:
         raise ValueError("yt-slot needs --approved-at or --job (a job with an approved release)")
     item = json_arg(args.add) if args.add else (P.hub_item(job) if job and args.write else None)
+    if args.add:
+        _refuse_no(ctx, item)
     if not open_for_hub:
         have = Y.fresh_of(plan, args.job)
         return {"slot": have and have["publishAt"], "displaced": [], "already": True, "added": False}
     return Y.schedule(plan, item, args.job, datetime.fromisoformat(approved), now, tz, *times)
 
 
-def _yt_retry(args, plan, now, tz, times):
+def _yt_retry(args, ctx, plan, now, tz, times):
+    _refuse_no(ctx, Y.fresh_of(plan, None, args.retry))
     new = Y.retry_slot(plan, args.retry, now, tz, *times)           # None = the slot is kept (E5)
     return {"slot": new and new["slot"].isoformat(), "displaced": new["moved"] if new else [], "already": False,
             "added": bool(new)}
@@ -640,7 +685,7 @@ def _yt_slot(args, ctx):
         plan = P.load_plan(path)
         on_disk = [dict(p) for p in plan]
         by_hand = Y.sync_ledger(plan, ledger, now, key=yt_upload._key)    # before anything is placed around them
-        res = _yt_retry(args, plan, now, tz, times) if args.retry else _yt_add(args, ctx, plan, now, tz, times)
+        res = _yt_retry(args, ctx, plan, now, tz, times) if args.retry else _yt_add(args, ctx, plan, now, tz, times)
         written = args.write and res.pop("added")
         # of the plan as it is (or is about to be) on disk: a preview hands out no command for its own moves
         moved = [m["file"] for m in res["displaced"]] if written else []
@@ -851,8 +896,8 @@ def run(args, root, ctx=None):
     elif args.cmd == "cancel":
         def do(job):
             J.cancel(job)
-            return {"status": job["status"], **({"tell_owner": _cancel_tell(job)} if _hub_done(job) else {})}
-        return _mutate(ctx, args.job, do)
+            return {"status": job["status"]}
+        return _mutate(ctx, args.job, do, after=lambda job: _stop_youtube(ctx, job, J.hub_status(job)))
     elif args.cmd == "style":
         def do(job):
             J.ensure_can_switch(job)                    # a job that cannot switch is never asked about

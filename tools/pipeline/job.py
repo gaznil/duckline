@@ -30,6 +30,7 @@ VERDICTS = ("better", "same", "worse", None)
 APPROVERS = ("chat", "dashboard", "cli")
 TERMINAL = ("done", "failed", "cancelled")
 STOPPED = ("failed", "cancelled")       # a done job still takes owner ids (set_data)
+HUB = "youtube.hub"                     # the target that is this job's YouTube copy
 OWNER_IDS = ("scriptId", "postId", "briefId")      # dashboard docs of one job; only `set` writes them
 RUN_KEYS = ("sent", "published_at", "published", "post", "release", "metrics", "log_id", "hook_index",
             "style_why", "already_sent", "from_job", *OWNER_IDS)     # belong to one run: never seeded or `set`; --from-job: see cli._carried
@@ -291,6 +292,11 @@ def _reel_skipped(job):
     targets = (job["data"].get("post") or {}).get("targets") or []
     return bool(targets) and any(s.get("target") == targets[0]["target"] and s.get("status") == "skipped"
                                  for s in job["data"].get("sent") or [])
+
+
+def hub_status(job):
+    """Where the YouTube copy stands in the send ledger, or None. `skipped` = the owner said no to it."""
+    return next((s.get("status") for s in job["data"].get("sent") or [] if s.get("target") == HUB), None)
 
 
 def _skip_unmeasured(job, registry):
@@ -606,4 +612,6 @@ def where_line(job, registry, now=None):
         what = act["status"]
     if job.get("not_needed") and _reel_skipped(job):    # an undone skip: no longer true
         what += f"; {', '.join(job['not_needed'])} not needed: {next(iter(job['not_needed'].values()))}"
+    if hub_status(job) == "skipped":
+        what += "; YouTube copy declined"
     return f"{job['id']} ({job['workflow']}): {pos}, {what}"

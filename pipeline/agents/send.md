@@ -23,8 +23,10 @@ Send each target once, after the release yes, and write the ledger after every i
    other target is still sent as usual. If the reel itself is skipped, its DM and Hub item cannot go out: skip each
    one with its own `sent ... --status skipped` and pass its `tell_owner` line to the owner; for the Hub item, ask the
    owner first when no copy sent it (it is not in `already_sent`). The job then ends without results or lessons.
-   The owner drops YouTube or the DM although nothing of it was sent (no entry, `failed` or `waiting`): the same
-   `--status skipped`, also after the reel is out; the job goes on to its results and lessons.
+   The owner drops the DM although nothing of it was sent (no entry, `failed` or `waiting`), or YouTube at any time
+   (also `handed_off`, also on a done job): the same `--status skipped`; the job goes on to its results and lessons.
+   For YouTube it takes the video out of the plan itself; pass on its `tell_owner` (what is left to do, for example a
+   video to delete). Left `sending`: `failed --attempt N` first.
    A skip is undone with `sent <job> --target <t> --status sending --again-yes-text "<their exact words>"`.
    Undoing the reel's skip: also ask about undoing the DM and Hub skips, and do each one they want. After the job
    ended, an undone skip gets no results or lessons. Skip undone, the send then failed and they say no again:

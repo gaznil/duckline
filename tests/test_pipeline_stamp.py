@@ -1,14 +1,16 @@
 """The owner's yes belongs to exactly the post that was shown: text, files, targets and account. A change after the
 release message needs a new message; what really happened can always be recorded."""
 import hashlib
+import io
 import json
 import sys
 import unittest
+from contextlib import redirect_stdout
 from pathlib import Path
-from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_pipeline_cli_tools import Base, post, run  # noqa: E402
+from tools.pipeline import job as J  # noqa: E402
 from tools.sos import yt_upload  # noqa: E402
 
 REEL, HUB, DM = "instagram.reel", "youtube.hub", "dm.automation"
@@ -267,57 +269,226 @@ class DroppedAfterThePostTest(StampBase):
         self.yes()
         self.refused(self.sent("skipped"), "cannot be skipped")                  # the reel itself: cancel instead
 
-    def test_a_video_already_in_the_youtube_plan_is_taken_out_first(self):
-        plan = self.d / "PLAN.json"
-        self.cfg(youtube_plan=str(plan))
-        self.posted_reel(REEL, HUB)
-        run(["yt-slot", "--job", "j1", "--ledger", str(self.d / "none.json"), "--write"])
-        self.refused(self.sent("skipped", target=HUB), "PLAN.json", "then skip it", "handed_off")
-        plan.write_text("[]", encoding="utf-8")
-        self.assertEqual(self.sent("skipped", target=HUB)[0], 0)
 
-    def test_a_handed_off_youtube_copy_is_only_taken_out(self):
-        """A skip after that is refused, so nothing may promise one; the job goes on without it."""
-        plan = self.d / "PLAN.json"
-        self.cfg(youtube_plan=str(plan))
-        self.posted_reel(REEL, HUB)
-        run(["yt-slot", "--job", "j1", "--ledger", str(self.d / "none.json"), "--write"])
-        self.assertEqual(self.sent("handed_off", target=HUB)[1]["next"]["agent"], "results")
-        answer = self.sent("skipped", target=HUB)
-        self.refused(answer, "PLAN.json", "take its item out of that file", "nothing else")
-        self.assertNotIn("skip it", answer[1]["error"])
-        plan.write_text("[]", encoding="utf-8")
-        self.refused(self.sent("skipped", target=HUB), "already handed_off")
+class NoToYoutubeTest(StampBase):
+    """A cancelled job, or a no to its YouTube copy: the code takes the video out of the plan and keeps it out; one that
+    is already on YouTube has to be deleted there."""
+    OLD = [{"file": "r1.mp4", "title": "r1", "publishAt": "2030-01-01T12:30:00Z", "extra": "\u00e9"},
+           {"file": "r2.mp4", "title": "r2", "publishAt": "2030-01-02T18:00:00Z", "moved_from": ["2030-01-01T18:00:00Z"]}]
+    DELETE = "YouTube Studio, Content, the video, Delete forever."
+    WAYS = {"cancel": ["cancel", "j1"], "decline": ["sent", "j1", "--target", HUB, "--status", "skipped"]}
 
-    def test_cancel_says_what_happens_to_the_youtube_copy(self):
-        ledger = self.d / "yt_uploaded.json"
-        delete = "YouTube Studio, Content, the video, Delete forever."
-        both = ("The YouTube copy is cancelled too: its item is taken out of the plan. If the video is already on YouTube "
-                "(private, waiting for its time), delete it there: " + delete)
-        with mock.patch.object(yt_upload, "LEDGER", ledger):                     # never the real one
-            for text in (None, "{}", "{half"):                                   # a damaged ledger never stops a cancel
-                if text:
-                    ledger.write_text(text, encoding="utf-8")
+    def setUp(self):
+        super().setUp()
+        self.plan = self.d / "PLAN.json"
+        self.cfg(youtube_plan=str(self.plan))
+
+    def items(self):
+        return json.loads(self.plan.read_text(encoding="utf-8"))
+
+    def slot(self, *extra):
+        return run(["yt-slot", *extra, "--write"])
+
+    def planned(self, status="handed_off"):
+        """The reel is out and its YouTube item is in the plan, between two older reposts; nothing is uploaded."""
+        self.ledger.write_text("{}", encoding="utf-8")
+        self.plan.write_text(json.dumps(self.OLD), encoding="utf-8")
+        self.posted_reel(REEL, HUB)
+        code, res = self.slot("--job", "j1")
+        self.assertEqual((code, res["written"]), (0, True), res)
+        mine, *old = self.items()
+        self.plan.write_text(json.dumps([old[0], mine, old[1]]), encoding="utf-8")
+        if status:
+            self.assertEqual(self.sent(status, target=HUB)[0], 0)
+
+    def uploaded(self):
+        self.ledger.write_text(json.dumps({str(self.video): {"id": "VID1", "publishAt": "2030-01-01T18:00:00Z"}}),
+                               encoding="utf-8")
+
+    def ways(self):
+        for argv in self.WAYS.values():
+            for status in ("handed_off", None):                 # None = the session stopped before it was recorded
+                self.planned(status)
+                yield argv
+
+    def stopped(self, argv):
+        """The no itself always works, and the job is where it belongs."""
+        code, res = run(argv)
+        self.assertEqual(code, 0, res)
+        if argv[0] == "cancel":
+            self.assertEqual((res["status"], self.job("j1")["status"]), ("cancelled", "cancelled"))
+        else:
+            self.assertEqual((res["done"], res["next"]["agent"]), (True, "results"))
+        return res
+
+    def to_upload(self):
+        """How many videos yt_upload would send next, by its own dry run."""
+        with redirect_stdout(io.StringIO()) as out:
+            yt_upload.upload(str(self.plan), 1, False, source="pipeline")
+        return out.getvalue().split(" to upload")[0]
+
+    def test_not_uploaded_is_taken_out_and_the_rest_stays(self):
+        for argv in self.ways():
+            res = self.stopped(argv)
+            self.assertEqual((res["youtube"], self.items()), ("taken out of the plan", self.OLD))
+            self.assertNotIn("elete", res.get("tell_owner", ""))
+            self.assertEqual(self.to_upload(), "0")
+
+    def test_uploaded_has_to_be_deleted_there(self):
+        for argv in self.ways():
+            self.uploaded()
+            before = self.items()
+            res = self.stopped(argv)
+            self.assertEqual((res["tell_owner"], self.items()), (
+                f"The video is already on YouTube (id VID1, private until its time). Delete it there: {self.DELETE}",
+                before))
+            self.assertNotIn("youtube", res)
+
+    def test_uploaded_is_told_without_an_item_too(self):                         # review 3, B4
+        for argv in self.WAYS.values():
+            self.posted_reel(REEL, HUB)
+            self.uploaded()
+            self.assertIn("VID1", self.stopped(argv)["tell_owner"])
+
+    def test_a_ledger_nobody_can_read_takes_it_out_and_names_the_other_case(self):
+        for text in ("{half", "[1]", None):
+            for argv in self.ways():
+                self.ledger.write_text(text, encoding="utf-8") if text else self.ledger.unlink()
+                res = self.stopped(argv)
+                self.assertEqual((res["youtube"], self.items()), ("taken out of the plan", self.OLD))
+                self.assertIn("If the video is already on YouTube", res["tell_owner"])
+                self.assertIn(self.DELETE, res["tell_owner"])
+
+    def test_a_damaged_plan_says_what_is_left_to_do(self):
+        for argv in self.ways():
+            self.plan.write_text("[half", encoding="utf-8")
+            told = self.stopped(argv)["tell_owner"]
+            for words in (str(self.plan), "j1", "out of that file", "If the video is already on YouTube", self.DELETE):
+                self.assertIn(words, told)
+            self.assertEqual(self.plan.read_text(encoding="utf-8"), "[half")
+
+    def test_a_locked_plan_says_so_and_the_item_gets_no_new_slot(self):
+        for argv in self.ways():
+            before = self.items()
+            with J.locked(self.plan):
+                told = self.stopped(argv)["tell_owner"]
+            self.assertIn("out of that file", told)
+            self.assertIn("If the video is already on YouTube", told)
+            self.assertEqual(self.items(), before)
+            self.refused(self.slot("--retry", str(self.video)), "j1")
+
+    def test_a_missing_plan_never_stops_a_no(self):
+        for argv in self.WAYS.values():
+            self.planned()
+            self.plan.unlink()
+            told = self.stopped(argv)["tell_owner"]
+            self.assertIn("not there", told)
+            self.assertIn("If the video is already on YouTube", told)
+            self.assertFalse(self.plan.exists())
+
+    def test_a_no_repeated_after_the_plan_was_locked_takes_it_out(self):
+        self.planned()
+        with J.locked(self.plan):
+            self.stopped(self.WAYS["decline"])
+        self.assertEqual(self.stopped(self.WAYS["decline"])["youtube"], "taken out of the plan")
+        self.assertEqual(self.items(), self.OLD)
+
+    def test_a_passed_slot_never_brings_it_back(self):                           # review 3, B1 and B2
+        for argv in self.ways():
+            plan = self.items()
+            plan[1]["publishAt"] = "2020-01-01T18:00:00Z"                        # the upload failed that day
+            self.plan.write_text(json.dumps(plan), encoding="utf-8")
+            self.stopped(argv)
+            kept = self.items()
+            self.refused(self.slot("--retry", str(self.video)), "no fresh item")
+            self.refused(self.slot("--job", "j1"), "j1")
+            self.assertEqual((self.items(), self.to_upload()), (kept, "0"))
+            self.plan.write_text(json.dumps(plan), encoding="utf-8")             # an old copy of the plan comes back
+            self.refused(self.slot("--retry", str(self.video)), "j1", "out of the plan")
+            self.assertEqual(self.items(), plan)
+            item = json.dumps({k: v for k, v in plan[1].items() if k not in ("publishAt", "fresh")})
+            self.plan.write_text("[]", encoding="utf-8")
+            self.refused(self.slot("--approved-at", "2026-12-20T10:00:00Z", "--add", item), "j1")
+            self.assertEqual(self.items(), [])
+
+    def test_a_job_that_cannot_be_read_gets_no_new_slot(self):
+        for text in ("{half", None):
+            self.planned()
+            before, file = self.items(), self.d / "jobs" / "j1" / "job.json"
+            file.write_text(text, encoding="utf-8") if text else file.unlink()
+            self.refused(self.slot("--retry", str(self.video)), "cannot be read", "j1")
+            self.refused(self.slot("--job", "j1"), "j1")
+            self.assertEqual(self.items(), before)
+
+    def test_a_wanted_copy_still_gets_its_new_slot(self):
+        self.planned()
+        plan = self.items()
+        plan[1]["publishAt"] = "2020-01-01T18:00:00Z"
+        self.plan.write_text(json.dumps(plan), encoding="utf-8")
+        code, res = self.slot("--retry", str(self.video))
+        self.assertEqual((code, res["written"], self.to_upload()), (0, True, "1"), res)
+
+    def test_a_decline_can_be_undone(self):
+        self.planned()
+        self.stopped(self.WAYS["decline"])
+        self.assertIn("YouTube copy declined", run(["where", "j1"])[1]["line"])  # what sos-inbox 1b4 looks at
+        self.refused(self.slot("--job", "j1"), "--again-yes-text")
+        self.assertEqual(self.sent("sending", "--again-yes-text", "do post it", target=HUB)[0], 0)
+        self.assertNotIn("declined", run(["where", "j1"])[1]["line"])
+        self.assertTrue(self.slot("--job", "j1")[1]["written"])
+        self.assertEqual(self.sent("handed_off", target=HUB)[0], 0)
+
+    def test_a_copy_marked_sending_names_the_way_that_works(self):               # review 3, B3
+        self.planned("sending")
+        self.refused(run(self.WAYS["decline"]), "cannot be skipped", "--status failed --attempt 1", "--status skipped")
+        self.assertEqual(self.sent("failed", "--attempt", "1", target=HUB)[0], 0)
+        self.assertEqual(self.stopped(self.WAYS["decline"])["youtube"], "taken out of the plan")
+        self.planned("sending")
+        self.assertEqual(self.stopped(self.WAYS["cancel"])["youtube"], "taken out of the plan")
+
+    def test_a_copy_recorded_as_posted_names_the_way_to_delete_it(self):
+        self.planned()
+        self.assertEqual(self.sent("posted", "--id", "VID1", target=HUB)[0], 0)
+        self.refused(run(self.WAYS["decline"]), "already posted", self.DELETE)
+
+    def test_a_finished_job_can_still_be_declined(self):
+        self.planned()
+        self.put({**self.job("j1"), "status": "done", "step": 5})
+        code, res = run(self.WAYS["decline"])
+        self.assertEqual((code, res["youtube"], self.items()), (0, "taken out of the plan", self.OLD), res)
+
+    def test_before_the_item_was_written_there_is_nothing_to_do(self):
+        for plan in (self.OLD, None):
+            for argv in self.WAYS.values():
+                self.plan.write_text(json.dumps(plan), encoding="utf-8") if plan else self.plan.unlink(missing_ok=True)
                 self.posted_reel(REEL, HUB)
-                self.sent("handed_off", target=HUB)
-                code, res = run(["cancel", "j1"])
-                self.assertEqual((code, res["status"], res["tell_owner"]), (0, "cancelled", both))
-            self.assertIn("cancelled", json.dumps(run(["where", "j1"])[1]))      # what sos-inbox 1b4 looks at
-            self.assertEqual([r["status"] for r in run(["list"])[1]], ["cancelled"])
-            self.posted_reel(REEL, HUB)
-            self.sent("handed_off", target=HUB)
-            ledger.write_text(json.dumps({str(self.video): {"id": "VID1", "publishAt": "2030-01-01T18:00:00Z"}}),
-                              encoding="utf-8")
-            told = run(["cancel", "j1"])[1]["tell_owner"]
-            self.assertIn("VID1", told)
-            self.assertTrue(told.endswith(delete), told)
-            self.assertNotIn("If the video", told)
-            self.posted_reel(REEL, HUB)
-            self.sent("handed_off", target=HUB)
-            self.change(post={**self.job("j1")["data"]["post"], "video": None})  # nor does a damaged job
-            self.assertEqual(run(["cancel", "j1"])[1]["tell_owner"], both)
-            self.posted_reel(REEL, HUB)
-            self.assertNotIn("tell_owner", run(["cancel", "j1"])[1])             # nothing of it was planned
+                res = self.stopped(argv)
+                self.assertNotIn("youtube", res)
+                self.assertEqual(res.get("tell_owner"),
+                                 None if argv[0] == "cancel" else "YouTube will not get this reel from this job")
+                self.assertEqual(self.items() if self.plan.exists() else None, plan)
+                self.refused(self.slot("--job", "j1"), "j1")
+
+    def test_a_job_without_a_youtube_target_never_looks_there(self):
+        self.plan.write_text("[half", encoding="utf-8")
+        self.ledger.write_text("{half", encoding="utf-8")
+        self.posted_reel(REEL, DM)
+        self.assertEqual(sorted(run(["cancel", "j1"])[1]), ["next", "status"])
+        self.posted_reel(REEL, DM)
+        self.assertEqual(self.sent("skipped", target=DM)[1]["tell_owner"],
+                         "The comment DM will not be set up from this job")
+
+    def test_a_copy_of_the_reel_does_not_answer_for_the_first_one(self):
+        """Both jobs use one video file. The first one's upload is wanted: a no to the second must not ask to delete it."""
+        self.planned()
+        self.uploaded()
+        first, before = self.job("j1"), self.items()
+        data = {k: v for k, v in first["data"].items() if k not in ("sent", "published", "published_at")}
+        self.hand_job("j2", step=1, data={**data, "from_job": "j1"}, history=first["history"])
+        code, res = run(["sent", "j2", "--target", HUB, "--status", "skipped"])
+        self.assertEqual((code, res.get("tell_owner")), (0, "YouTube will not get this reel from this job"), res)
+        self.assertNotIn("tell_owner", run(["cancel", "j2"])[1])
+        self.assertEqual(self.items(), before)
 
 
 class PackageAccountTest(StampBase):

@@ -154,8 +154,8 @@ id>`, then `cli set <job> postId=<job id>`). It stops a second import.
 **Manual route.** Give the video's path (if any), the caption and the `post.md` steps. A `verify` item: the lookup is
 one question, "Did you already post this one?". Later: "Posted '<topic>'? Paste the link if yes."
 - Not yet = record nothing, stop. Will not post = `cli cancel <job>` after they confirm, doc `status: "rejected"`.
-- The owner drops YouTube or the DM and it was not sent: `cli sent <job> --target <t> --status skipped`; results still
-  come.
+- The owner drops YouTube (any time, also on a done job) or an unsent DM: `cli sent <job> --target <t> --status
+  skipped`, pass on its `tell_owner`; results still come.
 - Yes: find the media id (Composio read, matched to the link, else to the caption), then `cli sent <job> --target
   instagram.reel --status posted --id <id> --at <time with zone>`.
 - No id findable: record `posted` without it, results, DM and YouTube wait for the link; ask "Paste the reel's link?",

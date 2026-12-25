@@ -13,23 +13,23 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from tools.pipeline.config import parse_tz, route_for
-from tools.pipeline.job import STOPPED, parse_dt
+from tools.pipeline.job import HUB, STOPPED, hub_status, parse_dt
 from tools.pipeline.yt_slot import fresh_slot
 
 CUT_OFF_WAIT = timedelta(minutes=15)          # a composio send younger than this may still be running
 DONE = ("posted", "handed_off")
 CLOSED = DONE + ("skipped",)                  # nothing more to do: `skipped` = the owner declined a second post
 STATUSES = CLOSED + ("queued", "failed", "sending")
-HUB = "youtube.hub"
 DM = "dm.automation"
 EARLIER = {"posted": "Already posted", "handed_off": "Already handed off", "queued": "Already queued",
            "sending": "Possibly posted (send not confirmed)"}       # strongest first
 SKIP_TELL = {HUB: "YouTube will not get this reel from this job",
              DM: "The comment DM will not be set up from this job"}     # what the owner must hear about a skip
 DELETE_THERE = "YouTube Studio, Content, the video, Delete forever."
-CANCEL_TELL = ("The YouTube copy is cancelled too: its item is taken out of the plan. If the video is already on YouTube "
-               f"(private, waiting for its time), delete it there: {DELETE_THERE}")            # taken out by sos-inbox 1b4
-CANCEL_UPLOADED = f"The video is already on YouTube (id {{id}}, private until its time). Delete it there: {DELETE_THERE}"
+HUB_UPLOADED = f"The video is already on YouTube (id {{id}}, private until its time). Delete it there: {DELETE_THERE}"
+HUB_CHECK = f"If the video is already on YouTube (the list of uploads cannot be read), delete it there: {DELETE_THERE}"
+HUB_STUCK = ("The YouTube plan {plan} could not be changed ({why}). Take the item of job {job} out of that file before the next "
+             f"upload. If the video is already on YouTube, delete it there: {DELETE_THERE}")
 
 
 def _ai_parts(data):
@@ -493,9 +493,23 @@ def send_plan(job, family=(), now=None, bases=()):
     return plan
 
 
+def hub_no(job):
+    """Why this job's video may not go to YouTube any more (the owner's no), or None."""
+    left = "An item of it that is still there has to be taken out of the plan"
+    if job.get("status") == "cancelled":
+        return f"job {job['id']} is cancelled: its video does not go to YouTube. {left}"
+    if hub_status(job) == "skipped":
+        return (f"the owner said no to the YouTube copy of job {job['id']}. {left}. Wanted after all: `sent {job['id']} "
+                f"--target {HUB} --status sending --again-yes-text \"<their exact words>\"` first")
+    return None
+
+
 def hub_open(job, family=(), bases=()):
     """May this job's fresh item go into the YouTube plan? Raises unless the post has a Hub target, the owner said
-    yes to exactly this post and the reel is posted with its media id. False when the ledger already has it done."""
+    yes to exactly this post (and no `hub_no` since) and the reel is posted with its media id. False when the ledger
+    already has it done."""
+    if hub_no(job):
+        raise ValueError(hub_no(job))
     if HUB not in [t["target"] for t in _targets(job)]:
         raise ValueError(f"job {job.get('id')} has no {HUB} target: its video is not for the YouTube plan")
     if not job["data"]["post"].get("video"):
@@ -568,7 +582,8 @@ def _check_flags(status, verified_absent, attempt, again_yes_text):
 def mark_sent(job, target, status, ref=None, error=None, at=None, verified_absent=None, attempt=None, family=(),
               again_yes_text=None, now=None, bases=()):
     """Ledger write. Call with status 'sending' right BEFORE each platform call, then the real result.
-    `posted` is final (a repeat may only fill in a missing id); `handed_off` can only become `posted`;
+    `posted` is final (a repeat may only fill in a missing id); `handed_off` can only become `posted` (the Hub item
+    also `skipped`);
     `failed` only follows sending, queued or nothing. sending / queued / handed_off need the release yes and a job
     that is not stopped. The DM and the Hub item are not sent, handed off or posted before the IG reel has its
     media id. A send (and a hand-off that no `sending` came before) is refused when the post is not the approved one
@@ -580,8 +595,8 @@ def mark_sent(job, target, status, ref=None, error=None, at=None, verified_absen
     family = family_sends(job): sending (or handing off) a target that another copy sent without the owner knowing
     (unknown_sends) needs again_yes_text, the owner's words for posting it again; they are stored on the entry. On the
     composio route a copy's `sending` younger than CUT_OFF_WAIT is waited for first, whatever the owner said.
-    `skipped` records that the owner said no to that, or to the DM or the Hub item while nothing of it was sent. A
-    skip is undone with `sending` and again_yes_text.
+    `skipped` records that the owner said no to that, to the DM while nothing of it was sent, or to the Hub item (the
+    CLI then takes it out of the YouTube plan). A skip is undone with `sending` and again_yes_text.
     verified_absent=N: the caller looked up attempt N on the platform (or got an answer that proves nothing went
     out, like an upload limit) and the post is not there. Only then may `sending` become `sending` or `queued`,
     and only while the entry is still at attempt N: of two runners recovering one crash, one gets through.
@@ -594,10 +609,12 @@ def mark_sent(job, target, status, ref=None, error=None, at=None, verified_absen
         raise ValueError(f"'{target}' is not a target of this post: {targets}")
     prev = next((s for s in job["data"].get("sent", []) if s["target"] == target), {})
     old = prev.get("status")
-    if ((old == "posted" and status != "posted") or (old == "handed_off" and status not in DONE)
+    dropped = target == HUB and old == "handed_off" and status == "skipped"     # waits in the plan, or is deleted by hand
+    if ((old == "posted" and status != "posted") or (old == "handed_off" and status not in DONE and not dropped)
             or (old == "skipped" and status not in ("posted", "skipped", "sending"))
             or (old == "failed" and status == "failed")):
-        raise ValueError(f"'{target}' is already {old}: it cannot become {status}")
+        raise ValueError(f"'{target}' is already {old}: it cannot become {status}"
+                         + (f". Not wanted on YouTube any more: {DELETE_THERE}" if target == HUB and old == "posted" else ""))
     if old == "posted" and ref and prev.get("id") and ref != prev["id"]:
         raise ValueError(f"'{target}' is already posted with id '{prev['id']}', not '{ref}'")
     _check_flags(status, verified_absent, attempt, again_yes_text)
@@ -637,7 +654,12 @@ def mark_sent(job, target, status, ref=None, error=None, at=None, verified_absen
         reel_skipped = target in (HUB, DM) and any(
             s["target"] == "instagram.reel" and s["status"] == "skipped" for s in job["data"].get("sent", []))
         never_sent = target in (HUB, DM) and old in (None, "failed")
-        if old == "sending" or not (never_sent or reel_skipped or unknown_sends(job, target, family, prev)):
+        if target in (HUB, DM) and old == "sending":
+            look = "" if target == HUB else "Look it up. Not there: "
+            raise ValueError(f"'{target}' cannot be skipped while it is marked sending. {look}`sent "
+                             f"{job['id']} --target {target} --status failed --attempt {number}`, then `sent {job['id']} "
+                             f"--target {target} --status skipped`")
+        if old == "sending" or not (dropped or never_sent or reel_skipped or unknown_sends(job, target, family, prev)):
             raise ValueError(f"'{target}' cannot be skipped: `skipped` is the owner's no to posting what another "
                              "copy of this reel already sent, or to a YouTube copy or DM that never went out")
     if (target in (HUB, DM) and status in ("sending", "handed_off", "posted") and "instagram.reel" in targets

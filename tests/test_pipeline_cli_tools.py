@@ -58,6 +58,10 @@ class Base(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.d = Path(self.tmp.name)
+        self.ledger = self.d / "yt_uploaded.json"
+        patch = mock.patch("tools.sos.yt_upload.LEDGER", self.ledger)     # never the owner's real one
+        patch.start()
+        self.addCleanup(patch.stop)
         self.cfg()
 
     def tearDown(self):
@@ -812,11 +816,7 @@ class SlotTest(Base):
         super().setUp()
         self.plan = self.d / "PLAN.json"
         self.plan.write_text(json.dumps([{"file": "r1", "title": "r1", "publishAt": "2026-12-20T18:00:00Z"}]))
-        self.ledger = self.d / "yt_uploaded.json"
         self.ledger.write_text(json.dumps({"r1": {"id": "VID1", "publishAt": "2026-12-20T18:00:00Z"}}))
-        patch = mock.patch("tools.sos.yt_upload.LEDGER", self.ledger)     # never the owner's real one
-        patch.start()
-        self.addCleanup(patch.stop)
 
     def slot(self, *extra, now=AT):
         return run(["yt-slot", "--plan", str(self.plan), "--ledger", str(self.ledger), "--now", now, *extra])
