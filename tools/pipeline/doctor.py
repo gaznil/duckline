@@ -18,7 +18,7 @@ INSTALL = {
     "faster_whisper": "pip install faster-whisper   (optional: free local speech-to-text)",
     "tzdata": "pip install tzdata   (only for IANA timezone names on Windows)",
     "chrome": env.INSTALL["chrome"],
-    "stt": "speech-to-text: set ELEVENLABS_API_KEY or pip install faster-whisper (else captions are timed from "
+    "stt": "speech-to-text: set the environment variable ELEVENLABS_API_KEY or pip install faster-whisper (else captions are timed from "
            "the script and you are asked to check them)",
     "config": "fix pipeline.config.json (see pipeline/CONFIG.md)",
 }

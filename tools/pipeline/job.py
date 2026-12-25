@@ -286,12 +286,17 @@ def _advance(job):
     return job["status"]
 
 
+def _reel_skipped(job):
+    """The owner declined to post the reel (the post's first target) again."""
+    targets = (job["data"].get("post") or {}).get("targets") or []
+    return bool(targets) and any(s.get("target") == targets[0]["target"] and s.get("status") == "skipped"
+                                 for s in job["data"].get("sent") or [])
+
+
 def _skip_unmeasured(job, registry):
     """After `send`: a reel the owner declined to post again has no post of this job's own to measure, so the steps
     that would wait for one (results, then learn) are marked not needed. -> the job's status."""
-    targets = (job["data"].get("post") or {}).get("targets") or []
-    if targets and any(s.get("target") == targets[0]["target"] and s.get("status") == "skipped"
-                       for s in job["data"].get("sent") or []):
+    if _reel_skipped(job):
         while (agent := current_agent(job)) and (registry[agent].get("wait_from") == "published_at"
                                                   or agent == "learn"):
             job.setdefault("not_needed", {})[agent] = "posted by another copy"
@@ -412,7 +417,26 @@ def later_calls(job, registry):
 
 def editable(card):
     """Keys an approval may change: the card's writes, its extra `edits` (release -> post) and hook_index."""
-    return set(card.get("writes", [])) | set(card.get("edits", [])) | {"hook_index"}
+    writes = [] if card.get("checks") == "align" else card.get("writes", [])     # measured: no word editing
+    return set(writes) | set(card.get("edits", [])) | {"hook_index"}
+
+
+def _refuse_failed_checks(job, registry, agent, h):
+    """A kept-best media or code step whose checks failed has nothing usable: a yes cannot repair it."""
+    card = registry[agent]
+    checks = h["rounds"][h["best"]]["checks"] if h.get("waiting_reason") == "kept_best" else {"ok": True}
+    if checks["ok"] or card.get("model") not in ("human", "code"):
+        return
+    why = "; ".join(map(str, checks.get("failures") or [])) or "checks failed"
+    if card.get("model") == "human":
+        fix = f"Use `reject {job['id']} {agent}` with notes and send the original file."
+    else:
+        back = [s for s in reversed(job["steps"][:job["step"]]) if registry[s].get("model") != "code"
+                and set(registry[s].get("writes", [])) & {k.lstrip("?") for k in card.get("reads", [])}]
+        fix = (f"Go back with `reject {job['id']} {agent} --to {back[0]}`"
+               + "".join(f" (or `--to {s}`)" for s in back[1:]) + " and notes." if back else
+               "No step of this job can change its input: cancel it and start a new job with a new file.")
+    raise JobError(f"{agent} failed its checks and cannot be approved: {why}. {fix}")
 
 
 def approve(job, registry, agent, by, yes_text, edits=None, now=None):
@@ -424,10 +448,13 @@ def approve(job, registry, agent, by, yes_text, edits=None, now=None):
         raise JobError(f"--by must be one of {APPROVERS}")
     if not (yes_text or "").strip():
         raise JobError("--yes-text must hold the owner's exact words")
+    _refuse_failed_checks(job, registry, agent, h)
     if edits:
         bad = sorted(set(edits) - editable(registry[agent]))
         if bad:
-            raise JobError(f"{agent} approval cannot change {bad}; allowed: {sorted(editable(registry[agent]))}")
+            hint = (" A wrong word: reject back to voice or record."
+                    if registry[agent].get("checks") == "align" else "")
+            raise JobError(f"{agent} approval cannot change {bad}; allowed: {sorted(editable(registry[agent]))}.{hint}")
         job["data"].update(edits)
     h.update(awaiting_approval=False, approved=True, approved_by=by, approved_at=_iso(_now(now)),
              yes_text=yes_text.strip())
@@ -459,6 +486,8 @@ def reject(job, registry, agent, notes, to=None, count=True):
     if target not in job["steps"] or (cur is not None and job["steps"].index(target) > job["step"]):
         raise JobError(f"cannot rewind to '{target}': it is not at or before the current step")
     idx = job["steps"].index(target)
+    if target in job.get("not_needed", {}):
+        raise JobError(f"cannot rewind to '{target}': it was marked not needed ({job['not_needed'][target]})")
     _refuse_sent(job, target)
     end = job["step"] if cur is not None else len(job["steps"]) - 1
     job["max_calls"] = job.get("max_calls", 8) + sum(calls_per_round(registry[a]) for a in job["steps"][idx:end + 1]
@@ -552,6 +581,6 @@ def where_line(job, registry, now=None):
         what = f"{act['agent']} sleeps until {act['until']}"
     else:
         what = act["status"]
-    if job.get("not_needed"):
+    if job.get("not_needed") and _reel_skipped(job):    # an undone skip: no longer true
         what += f"; {', '.join(job['not_needed'])} not needed: {next(iter(job['not_needed'].values()))}"
     return f"{job['id']} ({job['workflow']}): {pos}, {what}"

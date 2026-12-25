@@ -127,12 +127,12 @@ class CriticLoop(unittest.TestCase):
         self.assertEqual(j["data"]["script"], "a")
 
     def test_kept_best_on_last_step_does_not_finish(self):
-        wf = {"name": "t", "steps": ["render"]}
-        j = fresh(wf, seed={"script": "s"})
-        J.record(j, REG, "render", {"video": "v1.mp4"}, checks=BAD)
-        self.assertEqual(J.record(j, REG, "render", {"video": "v2.mp4"}, checks=BAD), "kept_best")
+        j = fresh({"name": "t", "steps": ["script"]})       # a maker step: failed media or code cannot be approved
+        J.record(j, REG, "script", {"script": "a"}, checks=BAD)
+        J.record(j, REG, "script", {"script": "b"}, checks=BAD)
+        self.assertEqual(J.record(j, REG, "script", {"script": "c"}, checks=BAD), "kept_best")
         self.assertEqual(j["status"], "waiting")
-        J.approve(j, REG, "render", by="chat", yes_text="ok use it")
+        J.approve(j, REG, "script", by="chat", yes_text="ok use it")
         self.assertEqual(J.next_action(j, REG), {"status": "done"})
 
     def test_budget_stops_retries(self):

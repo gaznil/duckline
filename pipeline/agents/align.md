@@ -11,7 +11,8 @@ Word clock without a human check: speech-to-text at word level, matched to the A
    with no key and no faster-whisper -> script-timed words with `needs_yes` (doctor warns about it first).
    Config `speech_language` (null = auto-detect) goes to STT; `language` is the caption language only.
 3. Result `wait` with reason `needs_yes` = the match is under `align_min_match`: show the owner the misheard words
-   once; their fix goes in `--edits`, then `approve`.
+   once (engine `text` = timed from the script, none to show: say so). Fine -> `approve`; there is no word editing,
+   so a wrong word = `reject <job> align --to voice` (or `--to record`).
 4. An alignment error (empty transcript) is a machine problem: run it again or report it; never ask the owner to
    accept it.
 

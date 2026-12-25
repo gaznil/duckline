@@ -19,6 +19,9 @@ Send each target once, after the release yes, and write the ledger after every i
    one with its own `sent ... --status skipped` and pass its `tell_owner` line to the owner; for the Hub item, ask the
    owner first when no copy sent it (it is not in `already_sent`). The job then ends without results or lessons.
    A skip is undone with `sent <job> --target <t> --status sending --again-yes-text "<their exact words>"`.
+   Undoing the reel's skip: also ask about undoing the DM and Hub skips, and do each one they want. After the job
+   ended, an undone skip gets no results or lessons. Skip undone, the send then failed and they say no again:
+   `cli cancel <job>`.
    `warnings` names family jobs that could not be read: tell the owner.
 2. Right BEFORE each platform call: `cli sent <job> --target <t> --status sending`. Then per target by its route:
    - `manual`: write `<job>/post.md` (copy-ready caption + numbered phone steps), status `handed_off`. The next tick

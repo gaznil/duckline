@@ -18,7 +18,7 @@ a variable that is unset or empty is an error.
 | `language` | ISO code | `en` | the CAPTION language |
 | `speech_language` | ISO code or null | null | the spoken language sent to STT; null = auto-detect |
 | `caption_mode` | `spoken` / `translated` | `spoken` | `translated` = speech in one language, captions in another |
-| `stt` | `auto` / `elevenlabs` / `whisper` / `none` | `auto` | elevenlabs: `ELEVENLABS_API_KEY`; whisper: `pip install faster-whisper` |
+| `stt` | `auto` / `elevenlabs` / `whisper` / `none` | `auto` | elevenlabs: `ELEVENLABS_API_KEY` as an environment variable only (no `.env` file is read); whisper: `pip install faster-whisper` |
 | `scribe_model` | ElevenLabs model id | `scribe_v2` | checked in Phase 0 |
 | `whisper_model` | faster-whisper size | `small` | faster-whisper |
 | `inbox_dir` | folder or null | null | where you drop recordings (newest file is used) |

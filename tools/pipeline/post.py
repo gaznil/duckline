@@ -178,8 +178,8 @@ def release_message(job, cfg, now=None, probe=True, bases=()):
     ai = post["ai_disclosure"]
     dm = post.get("dm") or {}
     lines = [f"Ready to post: {d.get('topic', job['id'])}",
-             f"Video: {_uri(post.get('video'), bases)}",
-             f"Cover: {_uri(post.get('cover'), bases)}",
+             *([f"Video: {_uri(post['video'], bases)}"] if post.get("video") else []),
+             *([f"Cover: {_uri(post['cover'], bases)}"] if post.get("cover") else []),
              "Caption:", post["caption"],
              f"DM keyword: {post['keyword'] or 'none (reach post)'}",
              *([f"DM message: {dm['message']}"] if dm else []),
