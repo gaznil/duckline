@@ -562,6 +562,9 @@ def set_data(job, registry, updates):
     the release message names it (also when the seed had none)."""
     _refuse(job, STOPPED)
     if "account" in updates and job["data"].get("release"):
+        if "account" in job.get("seed", []) and job["data"].get("account"):     # a seed never changes in its job
+            raise JobError(f"cannot set account: this job was made for the one the release message named. `cancel {job['id']}`, "
+                           f"then `new {job['workflow']} --from-job {job['id']} --seed account=<the right one>`")
         raise JobError(f"cannot set account: the release message named it. `reject {job['id']} release --to release "
                        "--notes \"<why>\"` first, set it, then ask again with a new message")
     owned = set(RUN_KEYS) - set(OWNER_IDS)

@@ -26,6 +26,7 @@ EARLIER = {"posted": "Already posted", "handed_off": "Already handed off", "queu
            "sending": "Possibly posted (send not confirmed)"}       # strongest first
 SKIP_TELL = {HUB: "YouTube will not get this reel from this job",
              DM: "The comment DM will not be set up from this job"}     # what the owner must hear about a skip
+CANCEL_TELL = "The YouTube copy is still in the plan; it is taken out unless you want it."     # by sos-inbox 1b4
 
 
 def _ai_parts(data):
@@ -345,12 +346,17 @@ def _mismatch(job, target, now):
     diff = changes(now, job["history"]["release"]["stamp"], files=target != DM)
     if not diff:
         return None
-    sent = {s["target"]: s["status"] for s in job["data"].get("sent", [])}
+    ledger = {s["target"]: s for s in job["data"].get("sent", [])}
+    sent = {name: s["status"] for name, s in ledger.items()}
     head = f"'{target}' is not sent: changed since the owner's yes: {', '.join(diff)}. "
     if all(status == "failed" for status in sent.values()):
         return f"{head}Do {_ask_again(job)}"
     if target in (HUB, DM) and sent.get(target, "failed") in ("failed", "skipped"):
         return (f"{head}The reel may be out, so the job cannot go back. Tell the owner, and after their OK leave it out: "
+                f"`sent {job['id']} --target {target} --status skipped`")
+    if target in (HUB, DM) and sent.get("instagram.reel") == "posted":
+        return (f"{head}The reel is out, so the job cannot go back. Look this one up. There: record it. Not there: tell the "
+                f"owner, then `sent {job['id']} --target {target} --status failed --attempt {_attempt(ledger[target])}` and "
                 f"`sent {job['id']} --target {target} --status skipped`")
     return (f"{head}Something may be out already, so the job cannot go back. Ask the owner, then `cancel {job['id']}` and "
             f"`new <workflow> --from-job {job['id']}`")

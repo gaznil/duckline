@@ -129,6 +129,16 @@ class StampTest(StampBase):
         self.make(account=None)
         self.assertIn("\nAccount: not set\n", self.release())
 
+    def test_a_wrong_seeded_account_names_the_way_that_works(self):
+        self.make(account="ig-example")
+        job = self.job("j1")
+        job["seed"] = ["account"]
+        self.put(job)
+        self.release()
+        answer = run(["set", "j1", "account=ig-other"])
+        self.refused(answer, "`cancel j1`", f"`new {job['workflow']} --from-job j1 --seed account=<the right one>`")
+        self.assertNotIn("reject", answer[1]["error"])                           # after it, `set` is refused too
+
     def test_a_job_file_changed_after_the_yes(self):                           # I1 e
         self.yes()
         now = self.job("j1")["data"]
@@ -186,6 +196,16 @@ class AfterThePostTest(StampBase):
             self.assertNotIn("reject", text)
         self.assertEqual(self.sent("sending", target=DM)[0], 0)
         self.assertEqual(self.sent("handed_off", "--attempt", "1", target=DM)[0], 0)
+
+    def test_a_cut_off_copy_whose_file_changed_can_be_closed(self):
+        self.posted_reel(REEL, HUB)
+        self.sent("sending", target=HUB)
+        self.video.write_bytes(b"other")
+        answer = self.sent("sending", "--verified-absent", "1", target=HUB)
+        self.refused(answer, "the video file", "--status failed --attempt 1", "--status skipped")
+        self.assertNotIn("cancel", answer[1]["error"])
+        self.assertEqual(self.sent("failed", "--attempt", "1", target=HUB)[0], 0)
+        self.assertEqual(self.sent("skipped", target=HUB)[1]["next"]["agent"], "results")
 
     def test_a_changed_account_or_text_stops_the_dm_too(self):
         self.posted_reel(REEL, DM)
@@ -250,9 +270,32 @@ class DroppedAfterThePostTest(StampBase):
         self.cfg(youtube_plan=str(plan))
         self.posted_reel(REEL, HUB)
         run(["yt-slot", "--job", "j1", "--ledger", str(self.d / "none.json"), "--write"])
-        self.refused(self.sent("skipped", target=HUB), "PLAN.json", "handed_off")
+        self.refused(self.sent("skipped", target=HUB), "PLAN.json", "then skip it", "handed_off")
         plan.write_text("[]", encoding="utf-8")
         self.assertEqual(self.sent("skipped", target=HUB)[0], 0)
+
+    def test_a_handed_off_youtube_copy_is_only_taken_out(self):
+        """A skip after that is refused, so nothing may promise one; the job goes on without it."""
+        plan = self.d / "PLAN.json"
+        self.cfg(youtube_plan=str(plan))
+        self.posted_reel(REEL, HUB)
+        run(["yt-slot", "--job", "j1", "--ledger", str(self.d / "none.json"), "--write"])
+        self.assertEqual(self.sent("handed_off", target=HUB)[1]["next"]["agent"], "results")
+        answer = self.sent("skipped", target=HUB)
+        self.refused(answer, "PLAN.json", "take its item out of that file", "nothing else")
+        self.assertNotIn("skip it", answer[1]["error"])
+        plan.write_text("[]", encoding="utf-8")
+        self.refused(self.sent("skipped", target=HUB), "already handed_off")
+
+    def test_cancel_says_that_the_youtube_copy_is_still_planned(self):
+        self.posted_reel(REEL, HUB)
+        self.sent("handed_off", target=HUB)
+        code, res = run(["cancel", "j1"])
+        self.assertEqual((code, res["status"], res["tell_owner"]), (0, "cancelled",
+                         "The YouTube copy is still in the plan; it is taken out unless you want it."))
+        self.assertIn("cancelled", json.dumps(run(["where", "j1"])[1]))          # what sos-inbox 1b4 looks at
+        self.posted_reel(REEL, HUB)
+        self.assertNotIn("tell_owner", run(["cancel", "j1"])[1])                 # nothing of it was planned
 
 
 class PackageAccountTest(StampBase):

@@ -46,7 +46,19 @@ class SecretTest(unittest.TestCase):
         self.blocked('claude -p "post it"', "codex exec x", "npx some-pkg", "npx.cmd x", "npm i x", "pip install x",
                      "pip3 install x", "python -m pip install x", "uv run x", "uvx x", "deno run x", "bun x",
                      'node -e "fetch(1)"', "nc host 1", "ncat host 1", "ftp host", "sftp host", "telnet host",
-                     "echo a && node x.js", "bash -c 'npx x'")
+                     "echo a && node x.js", "bash -c 'npx x'", "/usr/bin/env claude -p x", "/usr/bin/time -p npx x")
+
+    def test_login_files_are_keys_too(self):
+        for path in ("~/.claude/.credentials.json", "~/.claude.json", "~/.claude.json.backup", "~/.git-credentials",
+                     "~/.netrc", "a/.Credentials.json"):
+            self.blocked(f"cat {path}", f"cp {path} jobs/j/x.txt")
+            for tool, args in (("Read", {"file_path": path}), ("Grep", {"pattern": "x", "path": path}),
+                               ("Glob", {"pattern": path})):
+                self.assertIsNotNone(ask(tool, **args), (tool, path))
+        self.allowed("cat .claude/skills/sos-select/SKILL.md", "ls .claude/skills", "cat jobs/j/credentials.md",
+                     "/usr/bin/env LANG=C sort jobs/j/a.txt")
+        for path in (".claude/skills/sos-select/SKILL.md", "/x/.claude/skills/ig-reel/SKILL.md", "jobs/j/claude.json"):
+            self.assertIsNone(ask("Read", file_path=path), path)
 
     def test_the_other_tools_are_fenced_too(self):
         for path in (".env", "C:/x/.env", r"C:\x\.social-os\token.json", "/home/x/.ssh/config", "a/client_secret.json",  # leak-ok: made-up example paths

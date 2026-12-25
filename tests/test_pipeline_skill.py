@@ -211,6 +211,11 @@ class ReviewTest(unittest.TestCase):
         step = self.inbox.split("1b4. ")[1].split(" 1c. ")[0]
         self.says("never in the scheduled cloud run", "--source pipeline --limit 1 --yes", "yt-slot --retry",
                   "`reschedule`", "not the video the owner said yes to", "NOT saved", text=step)
+        self.says("First `cli where <the item's job>`: cancelled, or the owner said no to YouTube = do not upload, take "
+                  "the item out of the plan file.",
+                  "leave it out = take its item out of the plan file; still wanted = put the approved file back",
+                  text=step)
+        self.assertLess(step.index("cli where"), step.index("Else upload"))
         self.says("steps 1b4 and 1d", text=self.inbox)                 # it needs no dashboard
         self.says("`sos-inbox` step 1b4 now")
         send = (ROOT / "pipeline" / "agents" / "send.md").read_text(encoding="utf-8")

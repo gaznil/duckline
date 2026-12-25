@@ -94,8 +94,8 @@ into `account_styles`, say so. A saved change with `"next": {"status": "error", 
   `--edits <file>` = `{"hook_index": 1}` (0 = the first). A matching dashboard doc: set `approvedBy: "chat"` (a script
   doc also `status: "done"`, so `sos-inbox` makes no second post from it), then `cli set <job> scriptId=<id>` (or
   `postId`, `briefId`).
-- Stop -> `cli cancel <job>`. A change -> `cli reject <job> <agent> --notes "<their words>"`; `--to <earlier agent>` goes
-  back further. Refused once something is posted and on a done job: `cli new <workflow> --from-job <id>`.
+- Stop -> `cli cancel <job>` (pass on its `tell_owner`). A change -> `cli reject <job> <agent> --notes "<their
+  words>"`; `--to <earlier agent>` = further back. Refused once posted or done: `cli new <workflow> --from-job <id>`.
 
 ## Gates
 Every gate: run `cli where <job>`. Your message opens in plain words, "<topic>: <what is waiting for you>", then that

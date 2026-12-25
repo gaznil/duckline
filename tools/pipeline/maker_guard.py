@@ -25,7 +25,8 @@ CODE_DENY = re.compile(r"tools[./]+sos(?![\w-])|yt_upload|from\s+tools(?:\s+impo
                        r"import\s+tools\.|-m\s+(?:pip|uv)(?![\w-])")
 # secrets files and the environment that holds keys; the words "token" or "API key" in a text are fine
 SECRET = re.compile(r"(?i:\.env(?:rc)?(?![A-Za-z0-9_])(?!\.example(?![\w-]))|\.social-os(?![\w-])|client_secret|"
-                    r"(?<![\w-])token\.json|yt_uploaded|(?<!\w)\.ssh(?![\w-])|(?<!\w)env:)|"
+                    r"(?<![\w-])token\.json|yt_uploaded|(?<!\w)\.ssh(?![\w-])|(?<!\w)env:|"
+                    r"\.credentials|\.claude\.json|\.git-credentials|\.netrc)|"
                     r"\b(?:environ|getenv)\b|\bSOS_HOME\b|\b[A-Z0-9_]*(?:API_KEY|_TOKEN|_SECRET)\b|"
                     r"%\w*(?i:api_key|_token|_secret)%")
 SECRET_NAME = re.compile(r"KEY|TOKEN|SECRET", re.I)     # environment variables whose value must not leave
@@ -204,7 +205,7 @@ def _segment(words, targets):
     i, prefixed = 0, False
     while i < len(words):
         w = words[i]
-        if w.lower() in PREFIXES:
+        if w.rsplit("/", 1)[-1].lower() in PREFIXES:
             prefixed = True
         elif not (re.match(r"\w+=", w) or (prefixed and (w.startswith("-") or w[:1].isdigit() or w == "{}"))):
             break

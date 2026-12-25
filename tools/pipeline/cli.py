@@ -537,13 +537,20 @@ def _send_plan(args, ctx):
     return 0
 
 
+def _hub_done(job):
+    """Is this job's YouTube copy handed to the plan (so `skipped` is refused for it)?"""
+    return any(s["target"] == P.HUB and s["status"] == "handed_off" for s in job["data"].get("sent") or [])
+
+
 def _sent(args, ctx):
     def do(job):
         # only a send (or a declined one) needs the other copies: a result is always recordable
         family = _family(ctx, job) if args.status in ("sending", "handed_off", "skipped") else ()
         if args.status == "skipped" and args.target == P.HUB and Y.fresh_of(P.load_plan(ctx.cfg["youtube_plan"]), job["id"]):
+            planned = _hub_done(job)
             raise ValueError(f"this video is already in the YouTube plan {ctx.cfg['youtube_plan']} and would be uploaded: take "
-                             "its item out of that file first, then skip it (already uploaded = record `handed_off`)")
+                             "its item out of that file" + (", nothing else is needed" if planned else
+                                                            " first, then skip it (already uploaded = record `handed_off`)"))
         done = P.mark_sent(job, args.target, args.status, ref=args.id, error=args.error, at=args.at,
                            verified_absent=args.verified_absent, attempt=args.attempt, family=family,
                            again_yes_text=args.again_yes_text, bases=_file_bases(ctx, args.job))
@@ -832,7 +839,10 @@ def run(args, root, ctx=None):
     elif args.cmd == "fail":
         return _mutate(ctx, args.job, lambda job: (J.fail(job, args.reason), {"status": job["status"]})[1])
     elif args.cmd == "cancel":
-        return _mutate(ctx, args.job, lambda job: (J.cancel(job), {"status": job["status"]})[1])
+        def do(job):
+            J.cancel(job)
+            return {"status": job["status"], **({"tell_owner": P.CANCEL_TELL} if _hub_done(job) else {})}
+        return _mutate(ctx, args.job, do)
     elif args.cmd == "style":
         def do(job):
             J.ensure_can_switch(job)                    # a job that cannot switch is never asked about
