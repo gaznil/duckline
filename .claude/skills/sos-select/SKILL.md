@@ -27,7 +27,7 @@ that `video-prep` prints. Use it as an absolute path.
 | `pan` | sideways camera move over the shot, px | 0 | -40 to 40 |
 | `cards` | the shot's cards | none (the old card stays) | the first shot needs one |
 | `at` | card comes in, seconds FROM THE SHOT'S START (not video time) | 0 | 0 or more, less than `b - a`; the first card of the video is there from 0 |
-| `out` | card leaves, seconds from the shot's start | stays to the end | after `at`; within 0.25 s of the shot's end it stays until the next card is in |
+| `out` | card leaves, seconds from the shot's start | stays to the end | after `at`; within 0.25 s of the shot's end it stays until the next card is in (unless a card of its own shot replaces it) |
 | `y` | card top, px of the 1080x1920 frame | 520 | kept between 300 and 950 minus the card's height |
 | `label`, `title` | small tag and headline of the card | empty | title up to two lines |
 | `rows` | `[["key", "value"], ...]` under the title | none | about three; a card over 650 px shrinks, then fails |
@@ -35,7 +35,8 @@ that `video-prep` prints. Use it as an absolute path.
 | `box` | on one word of a phrase: highlight that many words from it | no box | one per phrase |
 
 The first phrase is on screen from 0 (dimmed until spoken). More than 0.25 s with no card AND no caption is a
-problem (a caption alone is fine). A card that is held over a cut keeps its own shot's camera. `?probe=1`, and so the check, names every broken rule.
+problem (a caption alone is fine). A card that is held over a cut keeps its own shot's camera (a shot without cards moves with its own).
+Text direction follows most of the letters: a short Arabic word with a long Latin brand name goes left to right. `?probe=1`, and so the check, names every broken rule.
 
 
 ## Storyboard step

@@ -1147,6 +1147,36 @@ class ChromeProbe(unittest.TestCase):
             self.assertEqual(self.ask(f"?t={t}", camera), "translate(-30px, 0px) scale(1.05)", t)
         self.assertNotEqual(self.ask("?t=5", camera), "translate(-30px, 0px) scale(1.05)")
 
+    def test_a_card_replaced_in_its_own_shot_is_not_held(self):                # round 3, B1
+        card = {"y": 520, "title": "A card"}
+        shots = [{"a": 0, "b": 3, "cards": [{**card, "out": 2.8}, {**card, "at": 2.8}]},
+                 {"a": 3, "b": 9, "cards": [{**card, "at": 2}]}]
+        said, seen = self.says(shots, [], (3, 4, 4.9999))
+        self.assertEqual((said, seen), ("", [[0, 1, 0]] * 3))
+
+    def test_a_shot_without_cards_keeps_its_own_camera_move(self):              # round 3, B3
+        self.scenes([{"a": 0, "b": 3, "pan": -30, "cards": [{"title": "A card"}]},
+                     {"a": 3, "b": 9, "pan": 30}], self.SAID)
+        got = self.ask("?t=5", '[document.getElementById("stage").style.transform, (function () {'
+                               ' var c = window.SELCORE.camera(5, {a: 3, b: 9, pan: 30});'
+                               ' var e = document.createElement("div");'
+                               ' e.style.transform = "translate(" + c.x + "px, " + c.y + "px) scale(" + c.s + ")";'
+                               ' return e.style.transform; })()]')
+        self.assertEqual(got[0], got[1])
+
+    @unittest.skipUnless(env.find_tool("ffmpeg"), "ffmpeg not installed")
+    def test_a_caption_alone_is_not_a_black_frame(self):                        # round 3, B2
+        self.scenes([{"a": 0, "b": 9, "cards": [{"title": "A card", "out": 1}]}],
+                    [[{"w": "Just", "s": 0.0, "e": 3.0}, {"w": "ask", "s": 3.0, "e": 6.0},
+                      {"w": "it", "s": 6.0, "e": 9.0}]])
+        still, clip = self.dir / "alone.png", self.dir / "alone.mp4"
+        subprocess.run([self.chrome, "--headless=new", "--disable-gpu", "--hide-scrollbars",
+                        "--window-size=1080,1920", "--virtual-time-budget=5000", f"--screenshot={still}",
+                        (self.dir / "index.html").as_uri() + "?t=4"], capture_output=True, timeout=120)
+        subprocess.run([env.tool("ffmpeg"), "-v", "error", "-y", "-loop", "1", "-i", str(still), "-t", "1",
+                        "-r", "30", "-c:v", "libx264", "-pix_fmt", "yuv420p", str(clip)], check=True, timeout=120)
+        self.assertEqual(K.intervals(clip, "black", DEFAULTS), [])
+
     def highlight_boxes(self, ws, box, start=0):
         """[highlight rect, rects of every word] once the wipe is over."""
         self.scenes([{"a": 0, "b": 9, "pan": 0, "cards": []}],

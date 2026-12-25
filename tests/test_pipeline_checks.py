@@ -397,6 +397,18 @@ class OtherChecks(unittest.TestCase):
             self.assertLess(K.peak(clip), -60)
 
     @unittest.skipUnless(env.find_tool("ffmpeg"), "ffmpeg not installed")
+    def test_the_dark_background_is_not_black_but_black_is(self):               # sos-select round 3, B2
+        with tempfile.TemporaryDirectory() as d:
+            for name, colour, black in (("dark", "0x0f1115", False), ("black", "black", True)):
+                clip = Path(d) / f"{name}.mp4"
+                # a small white box stands for a short caption (under 2% of the picture); video-range H.264
+                vf = "drawbox=x=40:y=130:w=20:h=3:color=white:t=fill" if not black else "null"
+                subprocess.run([env.tool("ffmpeg"), "-v", "error", "-y", "-f", "lavfi", "-i",
+                                f"color=c={colour}:size=108x192:rate=30:d=1", "-vf", vf, "-c:v", "libx264",
+                                "-pix_fmt", "yuv420p", str(clip)], check=True, timeout=120)
+                self.assertEqual(bool(K.intervals(clip, "black", CFG)), black, name)
+
+    @unittest.skipUnless(env.find_tool("ffmpeg"), "ffmpeg not installed")
     def test_a_failed_ffmpeg_run_is_an_error_never_a_pass(self):
         for call in (lambda p: K.intervals(p, "black", CFG), K.peak, K.loudness):
             with self.assertRaises(OSError):

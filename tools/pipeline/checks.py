@@ -405,7 +405,8 @@ def loudness(path, cfg=None):
 
 
 def intervals(path, kind, cfg):
-    filt = {"black": "blackdetect=d=0.5", "freeze": f"freezedetect=d={cfg['max_freeze_s']}",
+    # pix_th 0.05: real black is still caught, a dark flat background (#0f1115) with a short caption is not
+    filt = {"black": "blackdetect=d=0.5:pix_th=0.05", "freeze": f"freezedetect=d={cfg['max_freeze_s']}",
             "silence": f"silencedetect=n=-35dB:d={cfg['silence_min_s']}"}[kind]
     flag = "-af" if kind == "silence" else "-vf"
     return parse_intervals(_ffmpeg_stderr(["-i", str(path), flag, filt, "-f", "null", "-"], cfg), kind)

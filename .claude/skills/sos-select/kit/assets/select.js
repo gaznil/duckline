@@ -31,7 +31,8 @@
       shot.b = shot.a + 1;
     }
     const len = shot.b - shot.a;
-    shot.cards = list(shot, "cards", n + ": cards").map((c, j) => {
+    const given = list(shot, "cards", n + ": cards");
+    shot.cards = given.map((c, j) => {
       const who = n + " card " + (j + 1);
       if (!isObj(c)) { problems.push(who + " is not a card."); return null; }
       const card = Object.assign({ at: 0, y: 520 }, c);
@@ -43,8 +44,11 @@
         problems.push(`${who}: at ${card.at} s is not inside the shot (${sec(len)} long); at counts from the shot's start.`);
       else if (card.out != null && !(isNum(card.out) && card.out > card.at))
         problems.push(`${who}: out ${card.out} s is not after at (${sec(card.at)}); out counts from the shot's start too.`);
-      // a card that would leave right at the end of its shot stays on until the next card is in
-      card.end = isNum(card.out) && !(i < all.length - 1 && card.out >= len - L.stretchS - EPS) ? card.out : null;
+      // a card that would leave right at the end of its shot stays on until the next card is in,
+      // unless a card of its own shot takes its place
+      const late = i < all.length - 1 && card.out >= len - L.stretchS - EPS
+        && !given.some(o => o !== c && isObj(o) && o.at >= card.out - EPS);
+      card.end = isNum(card.out) && !late ? card.out : null;
       card.who = who;
       return card;
     }).filter(Boolean);
@@ -227,7 +231,7 @@
       // until this shot's lead is in, the cards of the last shot that had any stay: no empty frame at a cut
       const held = shot.lead && t + EPS >= shot.a + shot.lead.at ? -1 : heldFrom(now);
       // ... and they stay where their own shot left them
-      const cam = held < 0 ? C.camera(t, shot) : C.camera(shots[held].b, shots[held]);
+      const cam = held < 0 || !shot.lead ? C.camera(t, shot) : C.camera(shots[held].b, shots[held]);
       stage.style.transform = `translate(${cam.x}px, ${cam.y}px) scale(${cam.s})`;
       cards.forEach(({ el, c, i }) => {
         let u = 0, rise = 1;
