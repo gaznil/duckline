@@ -7,7 +7,9 @@ import re
 from datetime import timedelta, timezone
 from pathlib import Path
 
-ROUTES = ("manual", "composio")          # YouTube goes through the Posting Hub (E5), never a route here
+AUTO_ROUTES = ("composio", "postiz")     # the session posts it itself: every guard of a send holds for all of them
+ROUTES = ("manual",) + AUTO_ROUTES       # YouTube goes through the Posting Hub (E5), never a route here
+POSTIZ_TARGETS = ("instagram.reel",)     # what tools/sos/uploaders.py can post
 STT = ("auto", "elevenlabs", "whisper", "none")
 CAPTION_MODES = ("spoken", "translated")
 PATH_KEYS = ("jobs_dir", "results_log", "presets_file", "specs_file", "inbox_dir", "voice_file",
@@ -159,6 +161,9 @@ def validate(cfg):
             used += list(cfg[key])
     if any(map(_is_youtube, used)):
         errs.append("YouTube is not a pipeline target or route: the Posting Hub owns it. Set youtube_plan instead")
+    if "targets" not in bad and not _route_errors(cfg["publish_route"]):
+        errs += [f"publish_route: postiz posts only {', '.join(POSTIZ_TARGETS)} for now, so give '{t}' another route"
+                 for t in cfg["targets"] if route_for(cfg, t) == "postiz" and t not in POSTIZ_TARGETS]
     if "youtube_slot" not in bad:
         slot = cfg["youtube_slot"]
         errs += [f"unknown config key 'youtube_slot.{k}' (only cutoff and time)" for k in slot

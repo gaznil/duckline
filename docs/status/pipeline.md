@@ -1,7 +1,10 @@
 # Agent pipeline: status
 
 **Where we are (25 Dec 2026):** Phases 0-7 are built and the findings of the final whole-branch review are fixed; no live
-run with real maker and critic helpers yet, and nothing has been posted through it. The owner's decisions F1-F8 and G1-G4 are in `private/pipeline/2026-12-21-review-r3.md` (earlier rounds: D1-D17 in `...-review-r1.md`, E1-E26 in
+run with real maker and critic helpers yet, and nothing has been posted through it. New: the pipeline is called **Pipling**,
+it runs only when the owner calls it (nothing at a session start or in a scheduled run), and `publish_route` has two
+automatic options, `composio` and `postiz` (`pipeline/POSTING.md`, `tools/sos/uploaders.py`). Neither PC upload has been
+tested with a real key. The owner's decisions F1-F8 and G1-G4 are in `private/pipeline/2026-12-21-review-r3.md` (earlier rounds: D1-D17 in `...-review-r1.md`, E1-E26 in
 `...-review-r2.md`).
 - Design: `docs/plans/2026-12-20-agent-pipeline-design.md` (v3-v6 sections at the end).
 - Plan (the queue, v6): `docs/plans/2026-12-20-agent-pipeline.md`.
@@ -29,7 +32,8 @@ Waiting for the owner's yes to push, run CI and merge. Settings to make before
 the merge and before the next dashboard publish: `private/pipeline/facts.md`. A live run of the maker/critic subagents needs a
 fresh session after the merge.
 
-**Still needs the owner:** a free Composio project API key for PC uploads (fact 0.1), before the first real post.
+**Still needs the owner:** a key for one posting service (free Composio project key, or Postiz, which costs money) and
+the test that publishes nothing (`pipeline/POSTING.md`), before the first automatic post. Posting by hand needs neither.
 
 ## Facts (checked 20 Dec 2026)
 - Instagram trial reels through the API: `trial_params` `{"graduation_strategy": "MANUAL"|"SS_PERFORMANCE"}` on a

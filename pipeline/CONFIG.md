@@ -24,7 +24,7 @@ a variable that is unset or empty is an error.
 | `inbox_dir` | folder or null | null | where you drop recordings (newest file is used) |
 | `voice_file` | file or null | null | your account voice notes |
 | `cover_notes` | file or null | null | your cover rules |
-| `publish_route` | `manual` / `composio`, or an object keyed by `platform.format`, `platform` or `"*"` (most exact wins, else `manual`) | `manual` | composio: a connected account. YouTube is never a route: see `youtube_plan` |
+| `publish_route` | `manual` / `composio` / `postiz`, or an object keyed by `platform.format`, `platform` or `"*"` (most exact wins, else `manual`) | `manual` | composio, postiz: an account and a key, see [POSTING.md](POSTING.md); postiz posts only `instagram.reel`. YouTube is never a route: see `youtube_plan` |
 | `targets` | list of `platform.format` | `["instagram.reel"]` | a route for each |
 | `youtube_plan` | JSON plan file whose name ends in `PLAN.json` (e.g. `REPOST-PLAN.json`; the maker guard protects that ending, checked), or null | null | the Posting Hub's YouTube queue; set = each finished reel gets a fresh YouTube slot (`yt_slot`) |
 | `daily_workflow` | workflow name, or `{"<account>": name, "*": name}` | `faceless-reel` | voice only = `faceless-reel`; filmed = `daily-reel` (needs a preset with `facecam`) |

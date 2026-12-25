@@ -221,7 +221,7 @@ class ReviewTest(unittest.TestCase):
         self.assertEqual(nullable, {"speech_language", "inbox_dir", "voice_file"})
         answers = {"timezone": ["UTC", "+05:30"], "language": ["en"], "speech_language": ["de"],
                    "caption_mode": ["spoken", "translated"], "stt": ["elevenlabs", "whisper", "auto", "none"],
-                   "inbox_dir": ["inbox"], "publish_route": ["manual", "composio"], "voice_file": ["voice.md"]}
+                   "inbox_dir": ["inbox"], "publish_route": ["manual", "composio", "postiz"], "voice_file": ["voice.md"]}
         for key in answers:
             self.assertIn(f"`{key}`", setup, key)
         self.assertIn('Never write ""', setup)

@@ -11,8 +11,9 @@ skills for Instagram, YouTube, LinkedIn and X.
 ## Status
 - The pipeline has automated tests and a demo. It has not yet had a live end-to-end run with Claude's maker and
   critic helpers (the subagents that do the work and judge it).
-- You post by hand (the default). Automatic Instagram posting from a PC is not proven yet, and that route cannot
-  upload a cover file.
+- You post by hand (the default). Two services can post for you after your yes: Composio (free plan) or Postiz (paid).
+  Uploading a video to them from a PC is not tested yet, and neither takes a cover file.
+  See [the three ways to post](pipeline/POSTING.md).
 - The one public edit style (video look) is plain and faceless: it uses your voice, not your picture.
 
 ## Requirements
@@ -27,7 +28,7 @@ skills for Instagram, YouTube, LinkedIn and X.
 - Optional: speech-to-text to time captions to your voice, either an ElevenLabs key or the free local
   `pip install faster-whisper`. Without it the timing is estimated from the script and you are asked to check it.
 - Optional: a Composio account (a service that connects Claude to your social accounts) for automatic posting and
-  for reading your numbers back (that also needs the dashboard).
+  for reading your numbers back (that also needs the dashboard). Or Postiz for posting only; it costs money.
 
 ## Install
 Type these in a terminal. Or open Claude Code and say: "clone https://github.com/gaznil/pipling and run its
@@ -65,7 +66,7 @@ voice file (optional, notes on how you write). The answers go into `pipeline.con
 All settings: [pipeline/CONFIG.md](pipeline/CONFIG.md).
 
 An ElevenLabs key goes in the environment variable `ELEVENLABS_API_KEY` only. Never type it in the chat or put it
-in a file in this repo.
+in a file in this repo. The same goes for the keys of [the posting services](pipeline/POSTING.md).
 
 ## Everyday use
 | You want | Say |

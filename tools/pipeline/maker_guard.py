@@ -21,7 +21,7 @@ ALLOWED_CLI = ("presets", "where", "check", "winners", "doctor", "--help", "-h")
 # the CLI being run (module or file), not directly followed by an allowed word
 CLI_DENY = re.compile(r"pipeline(?:\.cli(?![\w-])|/cli\.py(?![\w-]))(?![ \t]+(?:%s)(?![\w.=-]))"
                       % "|".join(ALLOWED_CLI))
-CODE_DENY = re.compile(r"tools[./]+sos(?![\w-])|yt_upload|from\s+tools(?:\s+import|\.(?:pipeline|sos)\b)|"
+CODE_DENY = re.compile(r"tools[./]+sos(?![\w-])|yt_upload|uploaders\.py|from\s+tools(?:\s+import|\.(?:pipeline|sos)\b)|"
                        r"import\s+tools\.|-m\s+(?:pip|uv)(?![\w-])")
 # secrets files and the environment that holds keys; the words "token" or "API key" in a text are fine
 SECRET = re.compile(r"(?i:\.env(?:rc)?(?![A-Za-z0-9_])(?!\.example(?![\w-]))|\.social-os(?![\w-])|client_secret|"
@@ -37,10 +37,10 @@ STATE = re.compile(r"(?i:job\.json|job\.lock|agents\.json|presets\.json|pipeline
                    r"(?<![A-Za-z0-9])PLAN\.(?i:json)")
 # the pipeline's own files: readable, never written
 PROTECTED = re.compile(r"(?:^|/)(?:\.claude|tools/pipeline|tools/sos|pipeline/agents|pipeline/workflows|"
-                       r"pipeline/specs)(?:/|$)|(?:^|/)(?:rules|lessons)\.md$")
+                       r"pipeline/specs)(?:/|$)|(?:^|/)(?:rules|lessons)\.md$|^pipeline/[\w-]+\.md$")
 
-NETWORK = {"curl", "wget", "invoke-webrequest", "invoke-restmethod", "iwr", "irm", "composio", "gh", "ssh", "scp",
-           "sftp", "ftp", "telnet", "nc", "ncat",
+NETWORK = {"curl", "wget", "invoke-webrequest", "invoke-restmethod", "iwr", "irm", "composio", "postiz", "gh", "ssh",
+           "scp", "sftp", "ftp", "telnet", "nc", "ncat",
            "claude", "codex",                                   # a new session is outside this fence
            "npx", "npm", "node", "deno", "bun", "pip", "pip3", "uv", "uvx"}     # no maker card uses them
 SHOW_ENV = {"set", "export", "declare", "typeset"}      # without a name they print every variable

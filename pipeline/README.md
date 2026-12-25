@@ -54,7 +54,8 @@ also ask you to check caption timing, or to decide when a step used up its retri
 - **account_styles**: a setting that gives each account its edit style, as `{"<account id>": "<preset>"}`.
 - **ask**: when it is not clear which edit style you mean, the command changes nothing and returns
   `{"ask": "style", ...}` with the choices. Claude asks you one question.
-- **route**: how a target (like `instagram.reel`) is posted: `manual` or `composio`, set in `publish_route`.
+- **route**: how a target (like `instagram.reel`) is posted: `manual` (by hand), `composio` or `postiz`, set in
+  `publish_route`. What each one costs and can do: [POSTING.md](POSTING.md).
   YouTube is never a route: with the setting `youtube_plan`, the video joins the upload queue of the dashboard's
   Posting Hub (its page for queuing posts to other platforms), and Pipling uploads it from there, in a session on your
   own computer ([youtube.md](youtube.md)).

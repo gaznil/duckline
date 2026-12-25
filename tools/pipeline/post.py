@@ -4,19 +4,20 @@ YouTube has ONE owner, the Posting Hub (E5): with `youtube_plan` set, the post g
 send = add the fresh item to the plan + write the hub piece (source "pipeline"). The pipeline never uploads:
 the YouTube step (pipeline/youtube.md) does, through yt_upload.
 The ledger is the double-post guard: `posted` is final, a handed-off target is never sent again, and a target
-left `sending` is only sent again by a caller who looked on the platform and found nothing. On the composio route
-that look is not enough: the send must be CUT_OFF_WAIT old and the owner must say yes again.
+left `sending` is only sent again by a caller who looked on the platform and found nothing. On an automatic route
+(AUTO_ROUTES) that look is not enough: the send must be CUT_OFF_WAIT old and the owner must say yes again.
 The yes belongs to exactly the post the release message showed (`stamp`): anything else needs a new message."""
 import hashlib
 import json
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from tools.pipeline.config import parse_tz, route_for
+from tools.pipeline.config import AUTO_ROUTES, parse_tz, route_for
 from tools.pipeline.job import HUB, STOPPED, hub_status, parse_dt
 from tools.pipeline.yt_slot import fresh_slot
 
-CUT_OFF_WAIT = timedelta(minutes=15)          # a composio send younger than this may still be running
+CUT_OFF_WAIT = timedelta(minutes=15)          # an automatic send younger than this may still be running
+LAST_CALL = timedelta(minutes=2)               # an automatic send asks the platform at least this long before that ends
 DONE = ("posted", "handed_off")
 CLOSED = DONE + ("skipped",)                  # nothing more to do: `skipped` = the owner declined a second post
 STATUSES = CLOSED + ("queued", "failed", "sending")
@@ -227,10 +228,12 @@ def _earlier_lines(data):
 
 
 def cover_by_hand(post):
-    """The composio route takes a cover as a public https URL only: a cover file is set in the app by the owner."""
+    """An automatic route cannot upload a cover file: the owner sets it in the app. Composio takes a public https URL,
+    Postiz takes no cover at all (only a moment of the video)."""
     cover = post.get("cover")
-    return bool(cover) and not str(cover).startswith("https://") and any(
-        t["target"] == "instagram.reel" and t["route"] == "composio" for t in post.get("targets") or [])
+    route = next((t["route"] for t in post.get("targets") or [] if t["target"] == "instagram.reel"), None)
+    return bool(cover) and route in AUTO_ROUTES and not (
+        route == "composio" and str(cover).startswith("https://"))
 
 
 COVER_STEPS = "in the app: open the reel, three dots, Edit, Cover (menu names can differ)"
@@ -321,7 +324,7 @@ def release_edit_errors(edits, post, bases=()):
 
 def account_error(post, data):
     """A post this session publishes itself must name its account: the owner sees it in the release message."""
-    if data.get("account") or not any(t["route"] == "composio" for t in post["targets"]):
+    if data.get("account") or not any(t["route"] in AUTO_ROUTES for t in post["targets"]):
         return None
     return ("this post goes out by itself and the job has no account: ask the owner which one, then "
             "`set {job} account=<account id>` and run package again")
@@ -408,8 +411,8 @@ def _ask_first(target, unknown):
             f"words>\". No: `sent --target {target} --status skipped`")
 
 
-def _composio(job, target):
-    return target not in (HUB, DM) and any(t["target"] == target and t["route"] == "composio" for t in _targets(job))
+def _auto(job, target):
+    return target not in (HUB, DM) and any(t["target"] == target and t["route"] in AUTO_ROUTES for t in _targets(job))
 
 
 def _wait_until(entry, now):
@@ -440,10 +443,10 @@ def send_plan(job, family=(), now=None, bases=()):
     family_sends, see unknown_sends): the owner is asked before anything goes there,
     "changed" (only when there is one): targets the yes no longer covers, `why` = what changed and the way out}.
     A change while nothing is out yet raises instead: the job goes back to the release message.
-    Platform items in `todo` carry `dashboard_status` for the posts doc: `posting` on the composio route (this
+    Platform items in `todo` carry `dashboard_status` for the posts doc: `posting` on an automatic route (this
     session publishes it at once), `handed_off` on any other. Never `approved`: a publisher run takes `approved`
     docs and would send the reel a second time (F3). `verify` items carry none and say
-    `"dashboard": "do not write"`: nothing may be written for them before they are looked up. A composio one also
+    `"dashboard": "do not write"`: nothing may be written for them before they are looked up. An automatic one also
     carries `ask_owner` (the question to ask when it is not found) and `not_before` (when to ask it)."""
     targets = _targets(job)
     _require_release(job)
@@ -466,7 +469,7 @@ def send_plan(job, family=(), now=None, bases=()):
         if verify:
             item["attempt"] = _attempt(ledger[t["target"]])
             item["dashboard"] = "do not write"
-            if _composio(job, t["target"]):
+            if _auto(job, t["target"]):
                 item["ask_owner"] = _resend_question(job, t["target"], unknown_sends(
                     job, t["target"], family, ledger[t["target"]]))
                 until = _wait_until(ledger[t["target"]], now or datetime.now(timezone.utc))
@@ -488,9 +491,33 @@ def send_plan(job, family=(), now=None, bases=()):
         elif t["target"] == DM:
             item["media_id"] = ig_id
         elif not verify:
-            item["dashboard_status"] = "posting" if t["route"] == "composio" else "handed_off"
+            item["dashboard_status"] = "posting" if t["route"] in AUTO_ROUTES else "handed_off"
         plan["verify" if verify else "todo"].append(item)
     return plan
+
+
+def require_sending(job, target, route, bases=(), now=None):
+    """For a tool that publishes by itself: raises unless the owner said yes to exactly this post and its ledger says
+    this target is being sent on this route right now. -> the attempt. A send that is almost CUT_OFF_WAIT old is
+    refused too: from then on another session may ask the owner and send it again."""
+    route_now = next((t["route"] for t in _targets(job) if t["target"] == target), None)
+    if route_now != route:
+        raise ValueError(f"'{target}' of job {job.get('id')} goes out by {route_now or 'no route'}, not by {route}")
+    _require_release(job)
+    _refuse_stopped(job)
+    entry = next((s for s in job["data"].get("sent", []) if s["target"] == target), {})
+    if entry.get("status") != "sending":
+        raise ValueError(f"'{target}' is {entry.get('status') or 'not sent yet'}, not `sending`: run send-plan, then "
+                         f"`sent {job['id']} --target {target} --status sending` right before this")
+    now = now or datetime.now(timezone.utc)
+    until = _wait_until(entry, now)
+    if not until or now > until - LAST_CALL:
+        raise ValueError(f"'{target}' was marked sending too long ago ({entry.get('at')}): nothing was posted by this "
+                         "call. Run send-plan and do what it says")
+    why = _mismatch(job, target, stamp(job, bases))
+    if why:
+        raise ValueError(why)
+    return _attempt(entry)
 
 
 def hub_no(job):
@@ -593,14 +620,14 @@ def mark_sent(job, target, status, ref=None, error=None, at=None, verified_absen
     is `sending`, need it and are refused when another runner has sent since (a stalled runner must not reopen the
     target). `posted` and `handed_off` are always recorded; a stale N is noted as `late_attempt`.
     family = family_sends(job): sending (or handing off) a target that another copy sent without the owner knowing
-    (unknown_sends) needs again_yes_text, the owner's words for posting it again; they are stored on the entry. On the
-    composio route a copy's `sending` younger than CUT_OFF_WAIT is waited for first, whatever the owner said.
+    (unknown_sends) needs again_yes_text, the owner's words for posting it again; they are stored on the entry. On an
+    automatic route a copy's `sending` younger than CUT_OFF_WAIT is waited for first, whatever the owner said.
     `skipped` records that the owner said no to that, to the DM while nothing of it was sent, or to the Hub item (the
     CLI then takes it out of the YouTube plan). A skip is undone with `sending` and again_yes_text.
     verified_absent=N: the caller looked up attempt N on the platform (or got an answer that proves nothing went
     out, like an upload limit) and the post is not there. Only then may `sending` become `sending` or `queued`,
     and only while the entry is still at attempt N: of two runners recovering one crash, one gets through.
-    On the composio route that `sending` again also needs CUT_OFF_WAIT since the last one, and again_yes_text (the
+    On an automatic route that `sending` again also needs CUT_OFF_WAIT since the last one, and again_yes_text (the
     owner's yes to the cut-off question): the first send may still be running, or have gone out unseen."""
     if status not in STATUSES:
         raise ValueError(f"status must be one of {STATUSES}")
@@ -634,7 +661,7 @@ def mark_sent(job, target, status, ref=None, error=None, at=None, verified_absen
         raise ValueError(f"'{target}' is already marked sending: look it up on the platform first. Found: record "
                          f"`posted` with its id. Not found: repeat `sending` with verified_absent={number}")
     now = now or datetime.now(timezone.utc)
-    if old == "sending" and status == "sending" and _composio(job, target):
+    if old == "sending" and status == "sending" and _auto(job, target):
         until = _wait_until(prev, now)
         if until and now < until:
             raise ValueError(f"'{target}' may still be running in another session; look again after "
@@ -671,7 +698,7 @@ def mark_sent(job, target, status, ref=None, error=None, at=None, verified_absen
             raise ValueError(why)
         unknown = unknown_sends(job, target, family, prev)
         busy = [(e, _wait_until(e, now)) for e in family if e["target"] == target and e["status"] == "sending"
-                and _composio(job, target)]
+                and _auto(job, target)]
         for other, until in busy:                           # two calls at once: not even with the owner's yes
             if until and now < until:
                 raise ValueError(f"'{target}' is being sent by another copy of this reel (job {other.get('job')}) and "

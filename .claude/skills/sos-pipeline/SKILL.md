@@ -50,12 +50,12 @@ into `account_styles`, say so. A saved change with `"next": {"status": "error", 
   other key: leave it out (`auto` is a real value of `stt`). In order: `timezone` (like `Europe/Berlin`, `+05:30` or
   `UTC`), `language` (captions), `speech_language` (what you speak), `caption_mode` (captions in that language =
   `spoken`, or translated), `stt` (`elevenlabs`, `whisper`, `auto`, `none`), `inbox_dir` (where phone videos land),
-  `publish_route` (`manual` or `composio`; YouTube only through the Posting Hub, `youtube_plan`), edit style (`cli
-  presets`, the `ready` ones; `account_styles` or `defaults.preset`), `voice_file` (optional). An ElevenLabs key is
-  never typed in chat or the config file; tell the owner: 1. Press the Windows key, type `environment variables`, open
-  "Edit environment variables for your account". 2. Press New. 3. Name `ELEVENLABS_API_KEY`, value = the key, OK, OK. 4.
-  Reopen the app. (macOS / Linux: `export` it in their shell profile.) Then `cli validate <workflow> --seed topic=test`
-  for `demo` and `faceless-reel`; offer a demo run.
+  `publish_route` (`manual`, `composio` or `postiz`: `pipeline/POSTING.md`; YouTube only by `youtube_plan`), edit style
+  (`cli presets`, the `ready` ones; `account_styles` or `defaults.preset`), `voice_file` (optional). A key is never
+  typed in chat or the config file; tell the owner: 1. Press the Windows key, type `environment variables`, open "Edit
+  environment variables for your account". 2. Press New. 3. Name `ELEVENLABS_API_KEY` (posting: `COMPOSIO_API_KEY` or
+  `POSTIZ_API_KEY`), value = the key, OK, OK. 4. Reopen the app. (macOS / Linux: `export` it in their shell profile.)
+  Then `cli validate <workflow> --seed topic=test` for `demo` and `faceless-reel`; offer a demo run.
 
 ## The loop
 `cli next <job>` -> act on `status`:
@@ -67,8 +67,7 @@ into `account_styles`, say so. A saved change with `"next": {"status": "error", 
      owner in one line what is missing (install only after their yes); the step starts again. No `sos-maker` /
      `sos-critic` here = say "open a new session".
   4. `storyboard.style_problem` or `cover.style_problem` in it = show it to the owner and ask keep or switch first.
-  5. `cli check <job> <agent> --output <file>` (code measures; never ask a model to). It exits 0 either way: read
-     `checks.ok`, show `warnings`.
+  5. `cli check <job> <agent> --output <file>` (never by a model). Exit 0 either way: read `checks.ok`, show `warnings`.
   6. `checks.ok` false, or `critic_model` is null: `cli record <job> <agent> --output <file>`. Passed with a
      `critic_model`: start ONE subagent `sos-critic` (model = `critic_model`): the card's "Critic lines", the output,
      the checks file, `previous`, `top` = the first of `cli winners --agent <agent> --account <account>` (no account:
@@ -88,8 +87,7 @@ into `account_styles`, say so. A saved change with `"next": {"status": "error", 
     speech-to-text): none are marked, say the timing is estimated, not measured. Ask "Use these captions? (yes / no)".
     No = `cli reject <job> align --to voice` (or `record`) `--notes "<why>"`; neither there: a new job and file.
   - `kept_best`: the step used its rounds or calls. Script, hooks, beats, stills, cover: show the best round and its
-    failures, ask "Use it, or what should change?". A code step or a media file: never "use it"; reject to the step that
-    caused it.
+    failures, ask "Use it, or what should change?". A code step or a media file: never "use it"; reject to its cause.
 - `waiting`, `for` `data` (`key` = `published_at`): ask "Posted?" (see Send). `sleeping`: "I read the numbers when you
   next call Pipling, from <`until`> on".
 - `done`, `failed`, `cancelled` -> one line with the result.
@@ -119,12 +117,15 @@ the end. New session: read `job.json` (release text = `data.release.message`).
   that target left out of `targets`. Any other change = `cli reject`. The yes is for exactly this post: "changed since
   ..." (at `approve`, `send-plan` or `sent`) = say what changed, then do the way out it names.
 
-## Edit style
+## Edit style and posting route
 Say "edit style" (= preset) to the owner. A subagent never chooses it. Unclear which: ask, naming the ready ones.
-- "switch to X" / "use X for this one" -> `cli style <job> <X>` (this reel only; after the stills: back to them, script
-  and voice stay; refused once something is posted: `--from-job`). "from now on X" (only once X is `ready`) -> also
-  config `account_styles["<account>"]` (no account on the job: `defaults.account` if set, else `defaults.preset`), and
-  `cli style` if this reel should change too.
+- "switch to X" / "use X for this one" -> `cli style <job> <X>` (this reel only, back to the stills; refused once
+  posted: `--from-job`). "from now on X" (X must be `ready`) -> also config `account_styles["<account>"]` (no account on
+  the job: `defaults.account` if set, else `defaults.preset`), and `cli style` if this reel should change too.
+- "post with postiz / composio / by hand" -> config `publish_route`: an object, `instagram.reel` = that route, other
+  entries kept (a plain value becomes `"*"`). Say it holds from now on. Packaged job: `cli reject <job> release --to
+  package --notes "<their words>"`; the new release message needs its own yes. Refused = already sent: it stays. Check
+  the keys, or test without posting: `pipeline/POSTING.md`.
 
 ## Send (only after the release yes)
 `pipeline/agents/send.md` holds the send rules (attempt numbers, `verify`, `ask`, DM, Hub): follow it. `cli send-plan
@@ -140,16 +141,15 @@ id>`, then `cli set <job> postId=<job id>`). It stops a second import.
   --status posted --id <platformPostId>`. `posting`: Cut off.
 - Then `cli sent ... --status sending`, then ONE write: `accountId` (`data.account`), `platform: "instagram"`, `format:
   "reel"`, `title: ""`, `caption` (`data.post.caption`), `source: "pipeline"`, `captionHash` = `cli caption-hash <job>`,
-  `status` = the item's `dashboard_status`. Composio also `mediaUrls` (the video staged as
-  `platforms/instagram/PUBLISH.md` says), `plannedAt` = now, `approvedAt` = now, `approvedBy: "chat"`, and
-  `thumbnailUrl` = `data.post.cover` when that is an https URL. Every write sets `updatedAt`.
-- Composio: that status is `posting`, never `approved` (a publisher run would send it too). Publish it now in this
-  session: `platforms/instagram/PUBLISH.md` (steps 3, 4 and 7 of `sos-publish`, this doc only). An error answer = `cli
-  sent ... --status failed --attempt N` + `status: "failed"`.
-- **Cut off** (composio: a `verify` item, or a doc already `posting` while the ledger says anything but `posted`): the
-  card's rule. Look it up on the platform. Found = record it (`--status posted --id`). Not found = wait until
+  `status` = its `dashboard_status`. Automatic (`composio`, `postiz`): `plannedAt` and `approvedAt` = now, `approvedBy:
+  "chat"`, composio `mediaUrls` (staged video), `thumbnailUrl` = an https `data.post.cover`. Always set `updatedAt`.
+- Automatic routes: that status is `posting`, never `approved` (a publisher run would send it too). Publish it now in
+  this session: `platforms/instagram/PUBLISH.md` (steps 3, 4 and 7 of `sos-publish`, this doc only; postiz: its own part
+  there). An error answer (postiz: `nothing_posted`) = `cli sent ... --status failed --attempt N` + `status: "failed"`.
+- **Cut off** (automatic routes: a `verify` item, postiz `unknown`, or a doc already `posting` while the ledger says
+  anything but `posted`): the card's rule. Look it up. Found = `--status posted --id`. Not found = wait until
   `not_before`, ask its `ask_owner`, send only on yes. No = `cli cancel <job>` after they confirm, doc `status:
-  "rejected"` (never `failed`: its button would post it).
+  "rejected"` (never `failed`).
 - After every `posted`: the same doc (missing: create it with the fields above) gets `status: "posted"`, `postedAt` and
   `platformPostId` when known. `cli sent` printed `tell_owner` (the cover to set by hand) = pass it on.
 

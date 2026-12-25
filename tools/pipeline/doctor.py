@@ -20,10 +20,13 @@ INSTALL = {
     "chrome": env.INSTALL["chrome"],
     "stt": "speech-to-text: set the environment variable ELEVENLABS_API_KEY or pip install faster-whisper (else captions are timed from "
            "the script and you are asked to check them)",
+    "composio_key": "only to post by itself through Composio: see pipeline/POSTING.md",
+    "postiz_key": "only to post by itself through Postiz (costs money): see pipeline/POSTING.md",
     "config": "fix pipeline.config.json (see pipeline/CONFIG.md)",
 }
 VIDEO_ONLY = {"ffmpeg", "ffprobe", "node", "hyperframes", "chrome"}
 OPTIONAL = {"faster_whisper", "tzdata", "stt"}
+POSTING = {"composio_key": "COMPOSIO_API_KEY", "postiz_key": "POSTIZ_API_KEY"}      # optional: posting by hand needs none
 
 
 def _version(run, cmd):
@@ -43,13 +46,14 @@ def node_major(text):
 
 def rows(cfg_error=None, cfg=None, which=shutil.which, run=subprocess.run,
          find_spec=importlib.util.find_spec, version=sys.version_info, exists=env.runnable, environ=os.environ):
-    """One row per tool: {name, status OK|MISSING, need required|video|optional, detail, install}.
+    """One row per tool: {name, status OK|MISSING, need required|video|posting|optional, detail, install}.
     cfg = the loaded config (or None when it failed to load): chrome_bin, ffmpeg_dir and stt are read from it."""
     cfg = cfg or {}
     out = []
 
     def add(name, ok, detail):
-        need = "optional" if name in OPTIONAL else "video" if name in VIDEO_ONLY else "required"
+        need = ("optional" if name in OPTIONAL else "video" if name in VIDEO_ONLY else "posting" if name in POSTING else
+                "required")
         out.append({"name": name, "status": "OK" if ok else "MISSING", "need": need, "detail": detail,
                     "install": None if ok else INSTALL[name]})
 
@@ -70,6 +74,9 @@ def rows(cfg_error=None, cfg=None, which=shutil.which, run=subprocess.run,
     stt = cfg.get("stt", "auto")
     add("stt", stt == "none" or (stt == "elevenlabs" and key) or (stt == "whisper" and whisper)
         or (stt == "auto" and (key or whisper)), f"stt={stt}")
+    for name, variable in POSTING.items():
+        there = bool(environ.get(variable, "").strip())
+        add(name, there, "key set" if there else "key not set")
     add("tzdata", sys.platform != "win32" or find_spec("tzdata") is not None, "")
     add("config", cfg_error is None, cfg_error or "valid")
     return out

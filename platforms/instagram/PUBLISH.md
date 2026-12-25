@@ -5,3 +5,16 @@
 3. Wait 30 s (video: poll the container until FINISHED), then `INSTAGRAM_POST_IG_USER_MEDIA_PUBLISH` with creation_id.
 4. On error 9007 wait 60 s and publish again once. On error 9 ("too many actions") stop and mark failed: never fast-retry.
 5. `INSTAGRAM_GET_IG_MEDIA` -> permalink.
+
+**A video file on this computer (Composio).** `python -m tools.sos.uploaders composio-file <mp4>` uploads it and prints
+`{"name", "mimetype", "s3key"}`: pass that as `video_file` in step 2 (instead of a video URL). Needs `COMPOSIO_API_KEY`;
+setup and a test that publishes nothing: `pipeline/POSTING.md`. Do it right before step 2. Step 3 for it: read the
+container with `INSTAGRAM_GET_POST_STATUS` (`creation_id`) until `FINISHED`. Not tested yet from a PC: if the tool
+refuses the `s3key`, nothing was posted; mark it failed and tell the owner.
+For the test stop after `FINISHED`: never call `INSTAGRAM_POST_IG_USER_MEDIA_PUBLISH`.
+
+**Reel with Postiz** (only for a pipeline job on the `postiz` route; replaces steps 1-5).
+`python -m tools.sos.uploaders postiz <mp4> --channel <id> --now --job <job>`, then
+`python -m tools.sos.uploaders postiz-status <post_id>`. What each answer means: `pipeline/agents/send.md`, `postiz`. It
+publishes only what the release yes covers, while the ledger says `sending`. No cover: the owner sets it in the app.
+Never post to Instagram any other way with the Postiz key.
