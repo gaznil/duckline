@@ -4,7 +4,9 @@ Makers make files; only the main session moves the job, posts, or edits the pipe
 
 It fails closed: any other exit code would let the call through, so input it cannot read is blocked too.
 The pipeline CLI is an allow list. Matching ignores quotes and slash kinds, and case except for `PLAN.json`.
-Network and posting programs are matched as the command of a shell segment, never inside a quoted text.
+Network and posting programs, new sessions and package runners are matched as the command of a shell segment, never
+inside a quoted text. Keys: no tool may name a secrets file or a key's variable, and no page address may carry the
+value of one (a maker reads web pages, and a page can hold instructions).
 This is a fence against mistakes, not a sandbox: a command can be written so that no text match sees it."""
 import json
 import os
@@ -13,13 +15,21 @@ import re
 import sys
 from fnmatch import fnmatch
 from pathlib import Path
+from urllib.parse import unquote, unquote_plus
 
 ALLOWED_CLI = ("presets", "where", "check", "winners", "doctor", "--help", "-h")
 # the CLI being run (module or file), not directly followed by an allowed word
 CLI_DENY = re.compile(r"pipeline(?:\.cli(?![\w-])|/cli\.py(?![\w-]))(?![ \t]+(?:%s)(?![\w.=-]))"
                       % "|".join(ALLOWED_CLI))
 CODE_DENY = re.compile(r"tools[./]+sos(?![\w-])|yt_upload|from\s+tools(?:\s+import|\.(?:pipeline|sos)\b)|"
-                       r"import\s+tools\.")
+                       r"import\s+tools\.|-m\s+(?:pip|uv)(?![\w-])")
+# secrets files and the environment that holds keys; the words "token" or "API key" in a text are fine
+SECRET = re.compile(r"(?i:\.env(?:rc)?(?![A-Za-z0-9_])(?!\.example(?![\w-]))|\.social-os(?![\w-])|client_secret|"
+                    r"(?<![\w-])token\.json|yt_uploaded|(?<!\w)\.ssh(?![\w-])|(?<!\w)env:)|"
+                    r"\b(?:environ|getenv)\b|\bSOS_HOME\b|\b[A-Z0-9_]*(?:API_KEY|_TOKEN|_SECRET)\b|"
+                    r"%\w*(?i:api_key|_token|_secret)%")
+SECRET_NAME = re.compile(r"KEY|TOKEN|SECRET", re.I)     # environment variables whose value must not leave
+SECRET_MIN = 8                                          # shorter values would match by chance
 # the pipeline's state: never named in a shell command, never written
 STATE = re.compile(r"(?i:job\.json|job\.lock|agents\.json|presets\.json|pipeline\.config|results\.jsonl|"
                    r"checks-[\w*?-]+-r[\d*?]+\.json|workflows/[^\s;&|<>]*\.json)|"
@@ -28,7 +38,11 @@ STATE = re.compile(r"(?i:job\.json|job\.lock|agents\.json|presets\.json|pipeline
 PROTECTED = re.compile(r"(?:^|/)(?:\.claude|tools/pipeline|tools/sos|pipeline/agents|pipeline/workflows|"
                        r"pipeline/specs)(?:/|$)|(?:^|/)(?:rules|lessons)\.md$")
 
-NETWORK = {"curl", "wget", "invoke-webrequest", "invoke-restmethod", "iwr", "irm", "composio", "gh", "ssh", "scp"}
+NETWORK = {"curl", "wget", "invoke-webrequest", "invoke-restmethod", "iwr", "irm", "composio", "gh", "ssh", "scp",
+           "sftp", "ftp", "telnet", "nc", "ncat",
+           "claude", "codex",                                   # a new session is outside this fence
+           "npx", "npm", "node", "deno", "bun", "pip", "pip3", "uv", "uvx"}     # no maker card uses them
+SHOW_ENV = {"set", "export", "declare", "typeset"}      # without a name they print every variable
 READERS = {"cat", "grep", "egrep", "fgrep", "rg", "head", "tail", "wc", "ls", "less", "more", "diff", "type", "git"}
 WRITERS = {"tee", "cp", "mv", "rm", "rmdir", "del", "copy", "move", "install", "ln", "truncate", "dd", "rsync",
            "touch", "remove-item"}
@@ -164,6 +178,25 @@ def _written(cmd, args):
     return [a for a in args if not a.startswith("-")][-1:]
 
 
+BLOCK_ENV = "blocked for makers: listing the environment (it holds keys)"
+
+
+def _secret(*texts):
+    """A named secrets file or key variable in any of the texts. Only the name is repeated, never a value."""
+    for text in texts:
+        hit = SECRET.search(_flat(text))
+        if hit:
+            return f"blocked for makers: `{hit.group(0)}` can lead to a key (say in the Output JSON what is missing)"
+    return None
+
+
+def _carries_key(url):
+    """Does this address hold the value of a key from the environment, as it is or URL-encoded?"""
+    seen = (url, unquote(url), unquote_plus(url))
+    return any(SECRET_NAME.search(name) and len(value) >= SECRET_MIN and any(value in s for s in seen)
+               for name, value in os.environ.items())
+
+
 def _segment(words, targets):
     for t in targets:
         if _protected(t):
@@ -177,9 +210,11 @@ def _segment(words, targets):
             break
         i += 1
     if i >= len(words):
-        return None
-    cmd = re.sub(r"\.exe$", "", words[i].rsplit("/", 1)[-1].lower())
+        return BLOCK_ENV if any(w.rsplit("/", 1)[-1].lower() == "env" for w in words) else None
+    cmd = re.sub(r"\.(?:exe|cmd|bat|ps1)$", "", words[i].rsplit("/", 1)[-1].lower())
     args = words[i + 1:]
+    if cmd == "printenv" or (cmd in SHOW_ENV and all(a in ("-p", "-x", "-px", "-xp") for a in args)):
+        return BLOCK_ENV
     low = [a.lower() for a in args]
     if cmd in NETWORK:
         return f"blocked for makers: `{cmd}` (the main session does this)"
@@ -253,6 +288,9 @@ def verdict(event):
         command = args["command"]
         if not command.strip():
             return "blocked for makers: empty command"
+        why = _secret(command)
+        if why:
+            return why
         hit = STATE.search(_flat(command))
         if hit:
             return f"blocked for makers: `{hit.group(0)}` is pipeline state (the main session handles it)"
@@ -261,8 +299,18 @@ def verdict(event):
         path = args["file_path"]
         if not path.strip():
             return "blocked for makers: empty file path"
+        if _secret(path):
+            return _secret(path)
         if STATE.search(_flat(path)) or _protected(path):
             return f"blocked for makers: {path} belongs to the pipeline (the main session changes it)"
+    if tool == "Read":
+        return _secret(args["file_path"])
+    if tool in ("Grep", "Glob"):
+        return _secret(args["pattern"], args.get("path") or "", args.get("glob") or "")
+    if tool == "WebFetch":
+        if _carries_key(args["url"]):
+            return "blocked for makers: this address carries the value of a key"
+        return _secret(args["url"])
     return None
 
 
