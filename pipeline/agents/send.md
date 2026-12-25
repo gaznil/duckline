@@ -3,7 +3,7 @@
 Send each target once, after the release yes, and write the ledger after every item (a re-run skips what is done).
 
 ## Skills to load
-`sos-publish` (owner route), `platforms/<platform>/PUBLISH.md`.
+`sos-publish` (its failure and quota rules), `platforms/<platform>/PUBLISH.md`.
 
 ## Steps
 1. `cli send-plan <job>` -> `todo` (send these), `verify` (left `sending` by a crash: look the post up on the
@@ -23,7 +23,9 @@ Send each target once, after the release yes, and write the ledger after every i
 2. Right BEFORE each platform call: `cli sent <job> --target <t> --status sending`. Then per target by its route:
    - `manual`: write `<job>/post.md` (copy-ready caption + numbered phone steps), status `handed_off`. The next tick
      asks "Posted?"; yes -> Claude finds the media id -> `sent --status posted --id <id> --at <time>` -> then the DM automation.
-   - `composio`: follow `platforms/<platform>/PUBLISH.md` (owner: hand off to `sos-publish`, which sets `posting` first), status `posted` + id.
+   - `composio`: the reel's dashboard doc is written as `posting`, never `approved` (a publisher run takes `approved`
+     docs and would post it twice). This session publishes it at once: `platforms/<platform>/PUBLISH.md`, status
+     `posted` + id.
    - `youtube.hub` (only when config `youtube_plan` is set): the Posting Hub owns YouTube; the pipeline never uploads.
      `cli yt-slot --job <job> --write` adds the fresh item (send-plan's `item`, `source: "pipeline"`) first in the plan,
      then write the hub piece in the dashboard (`source: "pipeline"`), status `handed_off` + the plan file as id.

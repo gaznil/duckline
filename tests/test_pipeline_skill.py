@@ -1,12 +1,16 @@
 """The sos-pipeline skill against the built code: every command and flag it (and the cards) names exists in the
 real parser, and it says what to do for every gate, exit code and `next` status the code can return."""
 import argparse
+import hashlib
 import json
 import re
+import tempfile
 import unittest
 from pathlib import Path
 
 from tools.pipeline import cli
+from tools.pipeline.config import load_config
+from tools.pipeline.post import caption_hash
 from tools.pipeline.workflow import load_registry
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -109,6 +113,90 @@ class SkillTest(unittest.TestCase):
         text = (SKILLS / "sos-account" / "SKILL.md").read_text(encoding="utf-8")
         self.assertIn("account_styles", text)
         self.assertIn("edit style", text)
+
+
+class ReviewTest(unittest.TestCase):
+    """What the first review found: the sentences that stop a double post, an unseen caption or a stuck job."""
+    @classmethod
+    def setUpClass(cls):
+        cls.text = " ".join(SKILL.read_text(encoding="utf-8").split())
+        cls.inbox = " ".join((SKILLS / "sos-inbox" / "SKILL.md").read_text(encoding="utf-8").split())
+
+    def says(self, *words, text=None):
+        for w in words:
+            self.assertIn(w, text or self.text, w)
+
+    def test_the_dashboard_doc_is_never_flipped_back(self):
+        self.says("Only when `send-plan` lists `instagram.reel` in `todo`", "never for a `verify` item",
+                  "never once the reel is in the ledger", "Read the doc first", "change nothing there")
+
+    def test_a_composio_doc_is_never_approved_so_no_publisher_run_takes_it(self):
+        self.says("`posting`, never `approved`", "PUBLISH.md")
+        send = " ".join((ROOT / "pipeline" / "agents" / "send.md").read_text(encoding="utf-8").split())
+        self.says("never `approved`", text=send)
+        self.assertNotIn("hand off to `sos-publish`", send)
+
+    def test_a_changed_caption_is_shown_before_it_counts_as_a_yes(self):
+        self.says("show the whole caption back", '"Post it with this caption? (yes / what to change)"',
+                  "Only after that yes", "dictated the exact new text")
+
+    def test_every_answer_to_posted(self):
+        self.says("Paste the link if yes", "Not yet = record nothing", "`cli cancel <job>` after they confirm",
+                  "No id findable", "Paste the reel's link?", 'never "Posted?" again', "or `posted` without one")
+
+    def test_the_dashboard_doc_is_complete(self):
+        data = (ROOT / "docs" / "DATA.md").read_text(encoding="utf-8")
+        posts = next(line for line in data.splitlines() if line.startswith("- `posts/{postId}`"))
+        for field in ("accountId", "platform", "format", "title", "caption", "mediaUrls", "plannedAt",
+                      "approvedAt", "approvedBy", "postedAt", "platformPostId"):
+            self.says(f"`{field}" if field != "platform" else "`platform:")
+            self.assertIn(f"`{field}`", posts, field)
+
+    def test_one_question_at_a_time(self):
+        self.says("one job's question only", "names the reel's topic", "belongs to the question just asked",
+                  "Nothing waits = say nothing")
+
+    def test_a_maker_that_cannot_work_is_not_a_round(self):
+        self.says("not the Output JSON", "record nothing", "open a new session")
+
+    def test_no_inline_json_argument(self):
+        self.says("Every JSON argument: write a file and pass its path")
+        self.assertNotRegex(self.text, r"--(edits|output|critic|seed-json|reel|docs) '\{")
+
+    def test_the_smaller_points(self):
+        self.says("your picture will not appear", "`briefs/{today}`", "`private/accounts/`", "never for `demo`",
+                  "`defaults.account` if set", "other ready styles", "shell profile")
+
+    def test_setup_answers_make_a_config_that_loads(self):
+        setup = self.text.split("**setup**")[1].split("## The loop")[0]
+        nullable = re.search(r"null for ([^;]*?) only", setup).group(1)
+        nullable = set(re.findall(r"`(\w+)`", nullable))
+        self.assertEqual(nullable, {"speech_language", "inbox_dir", "voice_file"})
+        answers = {"timezone": ["UTC", "+05:30"], "language": ["en"], "speech_language": ["de"],
+                   "caption_mode": ["spoken", "translated"], "stt": ["elevenlabs", "whisper", "auto", "none"],
+                   "inbox_dir": ["inbox"], "publish_route": ["manual", "composio"], "voice_file": ["voice.md"]}
+        for key in answers:
+            self.assertIn(f"`{key}`", setup, key)
+        self.assertIn('Never write ""', setup)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "pipeline.config.json"
+            for key, values in answers.items():
+                no_answer = [{key: None}] if key in nullable else [{}]      # otherwise the key is left out
+                for cfg in [{key: v} for v in values] + no_answer:
+                    path.write_text(json.dumps(cfg), encoding="utf-8")
+                    load_config(tmp, path)
+            path.write_text(json.dumps({"account_styles": {"a": "select"}, "defaults": {"preset": "select"}}),
+                            encoding="utf-8")
+            load_config(tmp, path)
+
+    def test_inbox_review_points(self):
+        self.says("load deferred tools first", "an empty dashboard is still a dashboard", "do not import",
+                  "do not load `sos-pipeline`", "No Python in this run", text=self.inbox)
+
+    def test_the_hand_made_hash_is_the_code_hash(self):
+        vector = hashlib.sha256(b"hello world").hexdigest()[:16]
+        self.assertEqual(caption_hash("  Hello \n  World "), vector)
+        self.says("collapse whitespace", "casefold", "sha256", "first 16 hex", vector, text=self.inbox)
 
 
 if __name__ == "__main__":

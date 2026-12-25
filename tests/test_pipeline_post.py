@@ -87,7 +87,7 @@ class SendTest(unittest.TestCase):
         self.assertEqual(([t["target"] for t in plan["todo"]], plan["verify"]), (["instagram.reel"], []))
         self.assertEqual([t["target"] for t in plan["waiting"]], [HUB, "dm.automation"])   # both wait for the IG id
         self.assertTrue(all(t["is_ai_generated"] for t in plan["todo"]))           # E26: passed to the hand-off
-        self.assertEqual(plan["todo"][0]["dashboard_status"], "approved")          # composio route
+        self.assertEqual(plan["todo"][0]["dashboard_status"], "posting")     # composio: never `approved` (a publisher run)
         self.assertFalse(mark_sent(j, "instagram.reel", "posted", ref="179", at="2026-12-20T10:05:00+00:00"))
         self.assertEqual(j["data"]["published_at"], "2026-12-20T10:05:00+00:00")
         plan = send_plan(j)
@@ -290,6 +290,7 @@ class GuardTest(unittest.TestCase):
         self.assertIn("dashboard_status", send_plan(j)["todo"][0])
         mark_sent(j, "instagram.reel", "sending")
         self.assertNotIn("dashboard_status", send_plan(j)["verify"][0])
+        self.assertEqual(send_plan(j)["verify"][0]["dashboard"], "do not write")
 
     def test_a_stopped_job_takes_no_queued_or_handed_off(self):            # fix 6
         for state in ("cancelled", "failed"):

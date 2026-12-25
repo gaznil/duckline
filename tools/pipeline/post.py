@@ -291,9 +291,10 @@ def send_plan(job, family=()):
     `media_id`,
     "ask" (only when there is one): targets another copy of this reel sent without the owner knowing (`family` =
     family_sends, see unknown_sends): the owner is asked before anything goes there}.
-    Platform items in `todo` carry `dashboard_status` for the posts doc: `approved` only on the composio route
-    (sos-publish posts it); any other route = `handed_off`, which sos-publish never touches (F3). `verify` items
-    carry none: nothing may be written for them before they are looked up."""
+    Platform items in `todo` carry `dashboard_status` for the posts doc: `posting` on the composio route (this
+    session publishes it at once), `handed_off` on any other. Never `approved`: a publisher run takes `approved`
+    docs and would send the reel a second time (F3). `verify` items carry none and say
+    `"dashboard": "do not write"`: nothing may be written for them before they are looked up."""
     targets = _targets(job)
     _require_release(job)
     _refuse_stopped(job)
@@ -310,6 +311,7 @@ def send_plan(job, family=()):
         verify = state.get(t["target"]) == "sending"
         if verify:
             item["attempt"] = _attempt(ledger[t["target"]])
+            item["dashboard"] = "do not write"
         if t["target"] in (HUB, DM) and "instagram.reel" in names and not ig_id:
             plan["waiting"].append({**item, "until": "instagram.reel posted with its media id"})
             continue
@@ -323,7 +325,7 @@ def send_plan(job, family=()):
         elif t["target"] == DM:
             item["media_id"] = ig_id
         elif not verify:
-            item["dashboard_status"] = "approved" if t["route"] == "composio" else "handed_off"
+            item["dashboard_status"] = "posting" if t["route"] == "composio" else "handed_off"
         plan["verify" if verify else "todo"].append(item)
     return plan
 
