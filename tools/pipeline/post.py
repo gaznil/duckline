@@ -1,7 +1,8 @@
 """Package (code) -> release message (the ONE yes) -> send ledger (idempotent, crash-safe).
 Makers never post. Only the send step does, after the release gate holds approved_by/at/yes_text.
 YouTube has ONE owner, the Posting Hub (E5): with `youtube_plan` set, the post gets a `youtube.hub` target whose
-send = add the fresh item to the plan + write the hub piece (source "pipeline"). The pipeline never uploads.
+send = add the fresh item to the plan + write the hub piece (source "pipeline"). The pipeline never uploads:
+sos-inbox step 1b4 does, through yt_upload.
 The ledger is the double-post guard: `posted` is final, a handed-off target is never sent again, and a target
 left `sending` is only sent again by a caller who looked on the platform and found nothing. On the composio route
 that look is not enough: the send must be CUT_OFF_WAIT old and the owner must say yes again.
@@ -119,11 +120,14 @@ def require_unchanged(job, bases=()):
 
 
 def hub_item(job):
-    """The fresh-video item the Posting Hub uploads (yt-slot --add takes this shape, see yt_slot.item_errors)."""
+    """The fresh-video item the Posting Hub uploads (yt-slot --add takes this shape, see yt_slot.item_errors).
+    sha256 = the approved video: yt_upload refuses any other file."""
     d, post = job["data"], job["data"]["post"]
+    approved = ((job.get("history") or {}).get("release") or {}).get("stamp") or {}
     return {"file": post["video"], "title": post["hook"][:100], "description": post["caption"],
             "tags": [t.lstrip("#") for t in post["hashtags"]], "source": "pipeline", "job": job["id"],
-            "is_ai_generated": post["ai_disclosure"]["needed"]}
+            "is_ai_generated": post["ai_disclosure"]["needed"],
+            **({"sha256": approved["video_file"]} if approved.get("video_file") else {})}
 
 
 def load_plan(path):
@@ -566,8 +570,8 @@ def mark_sent(job, target, status, ref=None, error=None, at=None, verified_absen
     target). `posted` and `handed_off` are always recorded; a stale N is noted as `late_attempt`.
     family = family_sends(job): sending (or handing off) a target that another copy sent without the owner knowing
     (unknown_sends) needs again_yes_text, the owner's words for posting it again; they are stored on the entry.
-    `skipped` records that the owner said no to that (also for the DM and Hub item of a skipped reel). A skip is
-    undone with `sending` and again_yes_text.
+    `skipped` records that the owner said no to that, or to the DM or the Hub item while nothing of it was sent. A
+    skip is undone with `sending` and again_yes_text.
     verified_absent=N: the caller looked up attempt N on the platform (or got an answer that proves nothing went
     out, like an upload limit) and the post is not there. Only then may `sending` become `sending` or `queued`,
     and only while the entry is still at attempt N: of two runners recovering one crash, one gets through.
@@ -622,9 +626,10 @@ def mark_sent(job, target, status, ref=None, error=None, at=None, verified_absen
             at = at or prev.get("at")
         reel_skipped = target in (HUB, DM) and any(
             s["target"] == "instagram.reel" and s["status"] == "skipped" for s in job["data"].get("sent", []))
-        if old == "sending" or not (reel_skipped or unknown_sends(job, target, family, prev)):
+        never_sent = target in (HUB, DM) and old in (None, "failed")
+        if old == "sending" or not (never_sent or reel_skipped or unknown_sends(job, target, family, prev)):
             raise ValueError(f"'{target}' cannot be skipped: `skipped` is the owner's no to posting what another "
-                             "copy of this reel already sent")
+                             "copy of this reel already sent, or to a YouTube copy or DM that never went out")
     if (target in (HUB, DM) and status in ("sending", "handed_off", "posted") and "instagram.reel" in targets
             and not _ig_id(job)):
         raise ValueError(f"'{target}' waits until instagram.reel is posted with its media id")

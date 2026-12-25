@@ -51,7 +51,7 @@ timing, or to decide when a step used up its retries.
   `{"ask": "style", ...}` with the choices. Claude asks you one question.
 - **route**: how a target (like `instagram.reel`) is posted: `manual` or `composio`, set in `publish_route`.
   YouTube is never a route: with the setting `youtube_plan`, the video joins the upload queue of the dashboard's
-  Posting Hub, and the pipeline itself never uploads it.
+  Posting Hub, and a session on your own computer uploads it from there (`sos-inbox` step 1b4).
 - **release**: the last gate: one message with the video, cover, caption, DM keyword (the comment word that gets
   someone a message) and where it goes. One yes covers everything listed.
 - **send**: the step after that yes. It writes down what went where (`sent`), so a repeat does not post twice.

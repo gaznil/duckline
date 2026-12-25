@@ -207,6 +207,16 @@ class ReviewTest(unittest.TestCase):
         self.says("load deferred tools first", "an empty dashboard is still a dashboard", "do not import",
                   "do not load `sos-pipeline`", "No Python in this run", text=self.inbox)
 
+    def test_the_youtube_copy_is_uploaded_by_the_inbox_step_only(self):
+        step = self.inbox.split("1b4. ")[1].split(" 1c. ")[0]
+        self.says("never in the scheduled cloud run", "--source pipeline --limit 1 --yes", "yt-slot --retry",
+                  "`reschedule`", "not the video the owner said yes to", "NOT saved", text=step)
+        self.says("steps 1b4 and 1d", text=self.inbox)                 # it needs no dashboard
+        self.says("`sos-inbox` step 1b4 now")
+        send = (ROOT / "pipeline" / "agents" / "send.md").read_text(encoding="utf-8")
+        for text in (self.text, send):
+            self.assertIn("upload to YouTube other than through `sos-inbox` 1b4", " ".join(text.split("## Never")[1].split()))
+
     def test_without_python_the_inbox_matches_by_id_or_caption(self):
         self.says("same media id", "the doc's `caption`", "spaces, line breaks and upper/lower case are ignored",
                   text=self.inbox)

@@ -21,6 +21,8 @@ Send each target once, after the release yes, and write the ledger after every i
    other target is still sent as usual. If the reel itself is skipped, its DM and Hub item cannot go out: skip each
    one with its own `sent ... --status skipped` and pass its `tell_owner` line to the owner; for the Hub item, ask the
    owner first when no copy sent it (it is not in `already_sent`). The job then ends without results or lessons.
+   The owner drops YouTube or the DM although nothing of it was sent (no entry, `failed` or `waiting`): the same
+   `--status skipped`, also after the reel is out; the job goes on to its results and lessons.
    A skip is undone with `sent <job> --target <t> --status sending --again-yes-text "<their exact words>"`.
    Undoing the reel's skip: also ask about undoing the DM and Hub skips, and do each one they want. After the job
    ended, an undone skip gets no results or lessons. Skip undone, the send then failed and they say no again:
@@ -37,12 +39,12 @@ Send each target once, after the release yes, and write the ledger after every i
      docs and would post it twice). This session publishes it at once: `platforms/<platform>/PUBLISH.md`, status
      `posted` + id. A doc already `approved`: change nothing, send nothing, no `sending`; tell the owner the publisher
      will post it, and record `posted` once the doc says so. A `tell_owner` line after `posted` = pass it on.
-   - `youtube.hub` (only when config `youtube_plan` is set): the Posting Hub owns YouTube; the pipeline never uploads.
+   - `youtube.hub` (only when config `youtube_plan` is set): the Posting Hub owns YouTube; `sos-inbox` step 1b4 uploads.
      `cli yt-slot --job <job> --write` adds the fresh item (send-plan's `item`, `source: "pipeline"`) first in the plan,
      then the dashboard: the piece is the item's `piece`; set `pieceId` = it on the reel's doc (no second Instagram doc)
      and add its YouTube doc with that `pieceId`, `source: "pipeline"`, `status: "handed_off"`. Then `sent --status
      handed_off` + the plan file as id.
-     It only edits the plan. `reschedule` in its result lists commands for reposts that are already on YouTube and had
+     It only edits the plan: do `sos-inbox` step 1b4 right after (it uploads this one item). `reschedule` in its result lists commands for reposts that are already on YouTube and had
      to move: run each one, or the old and the new video go out at the same time (they are listed again on every
      `yt-slot` until done). `moved_by_hand` lists videos whose time differed: the time in the upload ledger wins; to move an
      uploaded video use `yt_upload reschedule`. After
@@ -61,5 +63,5 @@ Send each target once, after the release yes, and write the ledger after every i
 `{"sent": [{"target", "status", "id", "error", "at"}], "published_at": iso|null, "published": {target: iso}}`
 
 ## Never
-Send without the stored yes, send a `verify` item blind, retry a `posted` item, upload to YouTube, or fast-retry a
+Send without the stored yes, send a `verify` item blind, retry a `posted` item, upload to YouTube other than through `sos-inbox` 1b4, or fast-retry a
 "too many actions" error.

@@ -106,7 +106,7 @@ def add_fresh(plan, item, slot_dt, tz):
 
 
 ITEM_KEYS = {"file": str, "title": str, "description": str, "tags": list, "lang": str, "playlist": str,
-             "source": str, "job": str, "is_ai_generated": bool}
+             "source": str, "job": str, "is_ai_generated": bool, "sha256": str}
 
 
 def item_errors(item):

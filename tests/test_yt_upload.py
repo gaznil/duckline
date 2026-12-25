@@ -1,4 +1,5 @@
 import contextlib
+import hashlib
 import io
 import json
 import os
@@ -170,12 +171,101 @@ class Upload(Fake):
         self.assertEqual([k["body"]["status"]["containsSyntheticMedia"] for k in self.yt.inserted], [True, False])
         self.assertEqual(self.yt.inserted[0]["body"]["status"]["publishAt"], LATER)
 
-    def test_failed_ledger_write_keeps_the_old_ledger(self):
+    def test_failed_ledger_write_keeps_the_old_ledger_and_names_the_upload(self):
         old = json.dumps({"old.mp4": {"id": "X", "publishAt": LATER}})
-        self.ledger.write_text(old)
-        with mock.patch("os.replace", side_effect=OSError("disk full")), self.assertRaises(OSError):
+        for error in (OSError("disk full"), PermissionError("open in another program")):
+            self.use(FakeYouTube())
+            self.ledger.write_text(old)
+            with mock.patch("os.replace", side_effect=error), mock.patch("time.sleep"), \
+                    self.assertRaises(SystemExit) as e:
+                self.quiet(Y.upload, self.plan(item("a.mp4"), item("b.mp4")), 100, True)
+            for words in ("VID1", "NOT saved", "a.mp4", str(self.ledger), "before the next run", str(error)):
+                self.assertIn(words, str(e.exception))
+            self.assertEqual((self.ledger.read_text(), len(self.yt.inserted)), (old, 1))      # and nothing more goes
+
+    def test_a_ledger_held_for_a_moment_is_waited_for(self):
+        real, calls = os.replace, []
+
+        def busy(src, dst):
+            calls.append(dst)
+            if len(calls) < 4:
+                raise PermissionError("open in another program")
+            return real(src, dst)
+        with mock.patch("os.replace", side_effect=busy), mock.patch("time.sleep"):
             self.quiet(Y.upload, self.plan(item("a.mp4")), 100, True)
-        self.assertEqual(self.ledger.read_text(), old)
+        self.assertEqual(self.done()["a.mp4"]["id"], "VID1")
+
+    def test_a_slot_that_passes_during_the_batch_is_not_sent(self):
+        clock = [NOW]
+
+        class Clock(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return clock[0]
+
+        class Slow(FakeYouTube):
+            def insert(self, **kw):
+                clock[0] = datetime(2026, 12, 21, 12, 28, tzinfo=timezone.utc)       # a long first upload
+                return super().insert(**kw)
+        self.use(Slow())
+        plan = self.plan(item("a.mp4", "2026-12-25T12:00:00Z"), item("b.mp4"))
+        with mock.patch.object(Y, "datetime", Clock), contextlib.redirect_stdout(io.StringIO()), \
+                self.assertRaises(SystemExit) as e:
+            Y.upload(plan, 100, True)
+        self.assertIn("b.mp4", str(e.exception))
+        self.assertEqual((len(self.yt.inserted), list(self.done())), (1, ["a.mp4"]))
+
+
+def fresh(file, when=LATER, data=b"video", **kw):
+    return item(file, when, source="pipeline", fresh=True, sha256=hashlib.sha256(data).hexdigest(), **kw)
+
+
+class PipelineItems(Fake):
+    """`--source pipeline`: only what the pipeline put there, and only the video the owner said yes to."""
+    def test_only_that_source_is_uploaded(self):
+        plan = self.plan(item("a.mp4", "2026-01-01T00:00:00Z"), item("bad.mp4", source="hub"),     # not agreed to now
+                         fresh("good.mp4"), fresh("new.mp4"))
+        out = self.quiet(Y.upload, plan, 1, False, "pipeline")
+        self.assertIn("1 to upload", out)
+        self.quiet(Y.upload, plan, 1, True, "pipeline")
+        self.assertEqual([k["media_body"] for k in self.yt.inserted], ["good.mp4"])
+        self.quiet(Y.upload, plan, 1, True, "pipeline")
+        self.quiet(Y.upload, plan, 1, True, "pipeline")                                            # nothing left
+        self.assertEqual([k["media_body"] for k in self.yt.inserted], ["good.mp4", "new.mp4"])
+
+    def test_its_past_slot_is_a_readable_stop(self):
+        for go in (False, True):
+            with self.assertRaises(SystemExit) as e:
+                self.quiet(Y.upload, self.plan(fresh("good.mp4", "2026-12-20T11:00:00Z")), 1, go, "pipeline")
+            self.assertIn("not at least 5 minutes in the future", str(e.exception))
+        self.assertEqual(self.yt.inserted, [])
+
+    def test_another_video_than_the_approved_one_is_not_uploaded(self):
+        no_stamp = fresh("good.mp4")
+        del no_stamp["sha256"]
+        for entry in (fresh("good.mp4", data=b"what the owner saw"), no_stamp):
+            for source in ("pipeline", None):
+                with self.assertRaises(SystemExit) as e:
+                    self.quiet(Y.upload, self.plan(entry), 1, True, source)
+                self.assertIn("good.mp4", str(e.exception))
+                self.assertIn("not the video the owner said yes to", str(e.exception))
+        self.assertEqual(self.yt.inserted, [])
+
+    def test_the_command_line(self):
+        plan = str(self.plan(item("a.mp4"), fresh("good.mp4")))
+        with mock.patch.object(Y, "upload") as up:
+            Y.main(["upload", plan, "--source", "pipeline", "--limit", "1"])
+            Y.main(["upload", plan, "--limit", "3", "--yes"])
+            Y.main(["upload", plan])
+            self.assertEqual([c.args for c in up.call_args_list],
+                             [(plan, 1, False, "pipeline"), (plan, 3, True, None), (plan, 100, False, None)])
+            up.reset_mock()
+            for bad in (["--source"], ["--source", "--yes"], ["--souce", "pipeline", "--yes"], ["--limit"],
+                        ["--limit", "x"], ["--source=pipeline", "--yes"], ["more"]):   # a typo must not upload the rest
+                with self.assertRaises(SystemExit) as e:
+                    Y.main(["upload", plan, *bad])
+                self.assertIn("upload PLAN.json", str(e.exception))
+            up.assert_not_called()
 
 
 class RescheduleFlow(Fake):

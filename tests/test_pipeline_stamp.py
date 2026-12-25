@@ -1,5 +1,6 @@
 """The owner's yes belongs to exactly the post that was shown: text, files, targets and account. A change after the
 release message needs a new message; what really happened can always be recorded."""
+import hashlib
 import json
 import sys
 import unittest
@@ -204,6 +205,54 @@ class AfterThePostTest(StampBase):
         self.video.write_bytes(b"video")
         self.assertEqual(run(slot)[0], 0)
         self.assertEqual(len(json.loads(plan.read_text(encoding="utf-8"))), 1)
+
+
+    def test_the_plan_item_carries_the_approved_video(self):
+        plan = self.d / "PLAN.json"
+        self.cfg(youtube_plan=str(plan))
+        self.posted_reel(REEL, HUB)
+        run(["yt-slot", "--job", "j1", "--ledger", str(self.d / "none.json"), "--write"])
+        item = json.loads(plan.read_text(encoding="utf-8"))[0]
+        self.assertEqual((item["source"], item["sha256"]), ("pipeline", hashlib.sha256(b"video").hexdigest()))
+
+
+class DroppedAfterThePostTest(StampBase):
+    """The owner says no to YouTube or the DM when the reel is already out: the job still ends with its numbers."""
+    def test_youtube_and_the_dm_can_be_declined(self):
+        for target in (HUB, DM):
+            for before in (None, "failed"):
+                self.posted_reel(REEL, target)
+                if before:
+                    self.sent(before, target=target)
+                code, res = self.sent("skipped", target=target)
+                self.assertEqual((code, res["done"], res["decision"]), (0, True, "pass"), res)
+                self.assertIn("tell_owner", res)
+                self.assertEqual(res["next"]["agent"], "results")                # results and lessons still come
+                self.assertNotIn("not_needed", self.job("j1"))
+
+    def test_before_the_reel_is_out_too(self):
+        self.yes(REEL, HUB)
+        self.assertEqual(self.sent("skipped", target=HUB)[0], 0)
+        self.sent("sending")
+        self.assertEqual(self.sent("posted", "--id", "M1")[1]["next"]["agent"], "results")
+
+    def test_what_went_out_or_may_have_cannot_be_skipped(self):
+        self.posted_reel(REEL, DM)
+        self.sent("sending", target=DM)
+        self.refused(self.sent("skipped", target=DM), "cannot be skipped")
+        self.sent("posted", "--attempt", "1", target=DM)
+        self.refused(self.sent("skipped", target=DM), "already posted")
+        self.yes()
+        self.refused(self.sent("skipped"), "cannot be skipped")                  # the reel itself: cancel instead
+
+    def test_a_video_already_in_the_youtube_plan_is_taken_out_first(self):
+        plan = self.d / "PLAN.json"
+        self.cfg(youtube_plan=str(plan))
+        self.posted_reel(REEL, HUB)
+        run(["yt-slot", "--job", "j1", "--ledger", str(self.d / "none.json"), "--write"])
+        self.refused(self.sent("skipped", target=HUB), "PLAN.json", "handed_off")
+        plan.write_text("[]", encoding="utf-8")
+        self.assertEqual(self.sent("skipped", target=HUB)[0], 0)
 
 
 class PackageAccountTest(StampBase):

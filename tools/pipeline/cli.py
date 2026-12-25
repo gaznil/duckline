@@ -541,6 +541,9 @@ def _sent(args, ctx):
     def do(job):
         # only a send (or a declined one) needs the other copies: a result is always recordable
         family = _family(ctx, job) if args.status in ("sending", "handed_off", "skipped") else ()
+        if args.status == "skipped" and args.target == P.HUB and Y.fresh_of(P.load_plan(ctx.cfg["youtube_plan"]), job["id"]):
+            raise ValueError(f"this video is already in the YouTube plan {ctx.cfg['youtube_plan']} and would be uploaded: take "
+                             "its item out of that file first, then skip it (already uploaded = record `handed_off`)")
         done = P.mark_sent(job, args.target, args.status, ref=args.id, error=args.error, at=args.at,
                            verified_absent=args.verified_absent, attempt=args.attempt, family=family,
                            again_yes_text=args.again_yes_text, bases=_file_bases(ctx, args.job))

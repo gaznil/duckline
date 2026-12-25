@@ -7,24 +7,28 @@ already uploaded.
 
 Commands:
   python -m tools.sos.yt_upload auth
-  python -m tools.sos.yt_upload upload PLAN.json [--limit N] [--yes]     (no --yes = dry run, uploads nothing)
+  python -m tools.sos.yt_upload upload PLAN.json [--limit N] [--source S] [--yes]
+                                            (no --yes = dry run, uploads nothing; --source = only items with that source)
   python -m tools.sos.yt_upload reschedule VIDEO_ID 2026-12-21T12:30:00Z [--yes]   (moves a scheduled video, 50 units)
 
 PLAN.json = list of {"file": "videos/a.mp4", "title": "...", "description": "...", "tags": ["..."],
                      "publishAt": "2026-12-12T13:30:00Z", "playlist": "<playlist title>" (optional),
                      "lang": "en" (optional, default $SOS_YT_LANG or en),
                      "is_ai_generated": false (optional; true sets status.containsSyntheticMedia)}
-Pipeline items carry "source": "pipeline" and "fresh": true; upload them with --limit 1 (one fresh video a day).
+Pipeline items carry "source": "pipeline", "fresh": true and "sha256" = the video the owner said yes to: another file is
+refused. Upload them with --source pipeline --limit 1 (one fresh video a day; nothing else of the plan goes with it).
 publishAt must be UTC (ends in Z) and at least 5 minutes ahead: YouTube publishes a past one at once.
 Every item of a run needs that publishAt, a title and a file on disk; one bad item stops the run before the
 first upload (dry run too). Items already uploaded or beyond --limit are not checked.
 Each upload is private + status.publishAt (YouTube flips it public by itself). Done files are logged in
 LEDGER (same folder) so a re-run never uploads twice. Google limit: 100 uploads/day (own bucket, 1 unit each).
 """
+import hashlib
 import json
 import os
 import re
 import sys
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -71,13 +75,25 @@ def _check_item(p, now):
     if p.get("publishAt") in (None, ""):
         sys.exit(f"{file}: no publishAt")
     _check_future(p["publishAt"], now, file)
+    if p.get("source") == "pipeline":
+        with open(file, "rb") as f:
+            if hashlib.file_digest(f, "sha256").hexdigest() != p.get("sha256"):
+                sys.exit(f"{file}: not the video the owner said yes to (it changed after the yes). Nothing was uploaded: "
+                         "ask the owner")
 
 
-def _save_ledger(done):
-    """Temp file + replace: a crash mid-write never leaves a half ledger (which would upload again)."""
+def _save_ledger(done, tries=10, wait_s=0.2):
+    """Temp file + replace: a crash mid-write never leaves a half ledger (which would upload again). Windows refuses
+    the replace while another program has the ledger open, so it is tried for a moment."""
     tmp = LEDGER.with_name(LEDGER.name + ".tmp")
     tmp.write_text(json.dumps(done, indent=1), encoding="utf-8")
-    os.replace(tmp, LEDGER)
+    for i in range(tries):
+        try:
+            return os.replace(tmp, LEDGER)
+        except PermissionError:
+            if i == tries - 1:
+                raise
+            time.sleep(wait_s)
 
 
 def _creds():
@@ -100,8 +116,10 @@ def auth():
     print("Saved token:", TOKEN)
 
 
-def upload(plan_path, limit, go, now=None):
+def upload(plan_path, limit, go, source=None, now=None):
     plan = json.loads(Path(plan_path).read_text(encoding="utf-8"))
+    if source:
+        plan = [p for p in plan if p.get("source") == source]
     done = json.loads(LEDGER.read_text(encoding="utf-8")) if LEDGER.exists() else {}
     seen, todo = {_key(k) for k in done}, []
     for p in plan:
@@ -123,6 +141,7 @@ def upload(plan_path, limit, go, now=None):
     lists = {i["snippet"]["title"]: i["id"] for i in
              yt.playlists().list(part="snippet", mine=True, maxResults=50).execute().get("items", [])}
     for p in todo:
+        _check_item(p, now)         # again: a slot can pass or a file change while the videos before it upload
         body = {
             "snippet": {"title": p["title"][:100], "description": p.get("description", ""),
                         "tags": p.get("tags", []), "categoryId": p.get("categoryId", "28"),
@@ -137,7 +156,12 @@ def upload(plan_path, limit, go, now=None):
         while resp is None:
             _, resp = req.next_chunk()
         done[p["file"]] = {"id": resp["id"], "publishAt": p["publishAt"]}
-        _save_ledger(done)
+        try:
+            _save_ledger(done)
+        except OSError as e:
+            sys.exit(f"{p['file']} was uploaded as {resp['id']}, NOT saved ({e}): close whatever has {LEDGER} open and add "
+                     f"this to it before the next run, or the video goes up twice: "
+                     f"{json.dumps(p['file'])}: {json.dumps(done[p['file']])}")
         print("uploaded", resp["id"], p["title"], "->", p["publishAt"])
         if p.get("playlist") in lists:  # optional: playlist title (made by yt_channel)
             yt.playlistItems().insert(part="snippet", body={"snippet": {
@@ -176,17 +200,39 @@ def reschedule(video_id, publish_at, go, now=None):
     for v in done.values():
         if v.get("id") == video_id:
             v["publishAt"] = publish_at
-    _save_ledger(done)
+    try:
+        _save_ledger(done)
+    except OSError as e:
+        sys.exit(f"video {video_id} was moved to {publish_at}, NOT saved ({e}): close whatever has {LEDGER} open and run "
+                 "the same command again")
 
 
-if __name__ == "__main__":
-    a = sys.argv[1:]
+def _upload_args(args):
+    """(limit, go, source). Anything unknown stops: a typo in --source would upload the rest of the plan."""
+    limit, source, go, left = 100, None, False, list(args)
+    while left:
+        flag = left.pop(0)
+        if flag == "--yes":
+            go = True
+        elif flag == "--limit" and left and left[0].isdigit():
+            limit = int(left.pop(0))
+        elif flag == "--source" and left and not left[0].startswith("--"):
+            source = left.pop(0)
+        else:
+            sys.exit(f"'{flag}' is not understood: upload PLAN.json [--limit N] [--source S] [--yes]")
+    return limit, go, source
+
+
+def main(a):
     if a[:1] == ["auth"]:
         auth()
     elif a[:1] == ["upload"] and len(a) >= 2:
-        lim = int(a[a.index("--limit") + 1]) if "--limit" in a else 100
-        upload(a[1], lim, "--yes" in a)
+        upload(a[1], *_upload_args(a[2:]))
     elif a[:1] == ["reschedule"] and len(a) >= 3:
         reschedule(a[1], a[2], "--yes" in a)
     else:
         print(__doc__)
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])
