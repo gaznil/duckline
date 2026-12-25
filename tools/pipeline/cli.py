@@ -712,6 +712,9 @@ def _demo(args, root):
             critic = ex["outputs"].get(f"critic:{agent}")
             res = step("record", jid, agent, "--output", out,
                        *(["--critic", json.dumps(critic)] if critic else []))
+            if res["decision"] == "retry":
+                no = [f"{x['line']}: {x['reason']}" for x in (critic or {}).get("lines", []) if not x["pass"]]
+                raise ValueError(f"demo stopped at {agent}: the critic said no: {'; '.join(no)}")
             trail.append({"step": agent, "checks_ok": checks["ok"], "decision": res["decision"]})
             if agent in ex["approvals"]:
                 step("approve", jid, agent, "--by", "cli", "--yes-text", ex["approvals"][agent])

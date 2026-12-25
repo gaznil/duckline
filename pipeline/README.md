@@ -9,7 +9,8 @@ By hand, from the repo root (`python3` on macOS and Linux):
 python -m tools.pipeline.cli new script-only --seed "topic=free PDF readers"
 python -m tools.pipeline.cli list
 ```
-This creates the job and shows its next step; Claude still has to do the step.
+This creates a real job and shows its next step; Claude still has to do the step. An open job is picked up at your
+next work session, so remove a trial one with `python -m tools.pipeline.cli cancel <job id>`.
 
 ## Workflows
 | Workflow | Steps | You do |
@@ -22,9 +23,9 @@ This creates the job and shows its next step; Claude still has to do the step.
 | `make-video` | align, storyboard, render | give the recording and its script, approve the stills |
 
 With manual posting, "send" hands you the video, caption and steps; you post it and answer "Posted?". The results
-step is due 24 hours after posting, runs at your next session and reads
-numbers through a Composio connection. Claude may also ask you to check caption
-timing, or to decide when a step used up its retries.
+step is due 24 hours after posting, runs at your next session and reads numbers with the `sos-results` skill, which
+needs a Composio connection and the dashboard's account list. Without them there are no numbers to compare. Claude may
+also ask you to check caption timing, or to decide when a step used up its retries.
 
 `daily-reel` needs an edit style with a `facecam` camera. The public one has none, so use `faceless-reel`.
 
@@ -51,7 +52,8 @@ timing, or to decide when a step used up its retries.
   `{"ask": "style", ...}` with the choices. Claude asks you one question.
 - **route**: how a target (like `instagram.reel`) is posted: `manual` or `composio`, set in `publish_route`.
   YouTube is never a route: with the setting `youtube_plan`, the video joins the upload queue of the dashboard's
-  Posting Hub, and a session on your own computer uploads it from there (`sos-inbox` step 1b4).
+  Posting Hub (its page for queuing posts to other platforms), and a session on your own computer uploads it from
+  there (`sos-inbox` step 1b4).
 - **release**: the last gate: one message with the video, cover, caption, DM keyword (the comment word that gets
   someone a message) and where it goes. One yes covers everything listed.
 - **send**: the step after that yes. It writes down what went where (`sent`), so a repeat does not post twice.
@@ -68,8 +70,8 @@ Copy the layout of the public kit, `.claude/skills/sos-select/kit`.
 
 | File | Rule |
 |---|---|
-| `index.html` | The video page, a HyperFrames composition with a fixed 1080x1920 root (do not size from the window, `vw` or `vh`). The root tag starts `<div id="root"` and has a `data-duration="..."` in double quotes, which the storyboard check overwrites. It plays `assets/voice.wav`. `?t=<seconds>` shows that moment. |
-| `assets/scenes.js` | Written for each job: `window.SCENES = {strict JSON};` and nothing else (comments above it are fine). `duration` is the voice length in seconds. The pace check reads `shots[].a`, `shots[].cards[].at` and `.out`, and the first `s` of each of `phrases`. Something must change in the first 3 s, then at least every `max_frame_gap_s` seconds. |
+| `index.html` | The video page, a HyperFrames composition with a fixed 1080x1920 root (do not size from the window, `vw` or `vh`). The root tag starts `<div id="root"` and has a `data-duration="..."` in double quotes, which the storyboard check overwrites. It plays `assets/voice.wav`. `?t=<seconds>` shows that moment, and it follows HyperFrames' `hf-seek` event. |
+| `assets/scenes.js` | Written for each job: `window.SCENES = {strict JSON};` and nothing else (comments above it are fine). `duration` is the voice length in seconds. The pace check reads `shots[].a`, `shots[].cards[].at` and `.out` (seconds after the shot's `a`), and the first `s` of each of `phrases`. Something must change in the first 3 s, then at least every `max_frame_gap_s` seconds. |
 | `stt.py` | Loaded by the `align` step from the kit. `transcribe(path, engine, scribe_model, whisper_model, language, script=None, duration=None)` and `from_text(text, duration)` (used when `stt` is `none`). Both return `{"engine", "words": [{"text", "start", "end"}], "segments": [{"start", "end", "words": <count>}]}`. |
 | `stills.py` | Run by the storyboard step: `python <kit>/stills.py <job>/video <job>/stills --times 0.5,2,4`. It prints `{"contact": <sheet png>, "stills": [{"t", "png"}]}`. Stills are 1080x1920; the render is compared with them. |
 | `cover.html` | The cover page, 1080x1920. |

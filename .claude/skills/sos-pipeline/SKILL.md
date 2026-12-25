@@ -120,20 +120,20 @@ Say "edit style" (= preset) to the owner. A subagent never chooses it. Not clear
 ready ones. Refused once something is posted: `--from-job`.
 - "switch to X" / "use X for this one" -> `cli style <job> <X>` (this reel only; after the stills: back to them, script
   and voice stay). "from now on X" (only once X is `ready`) -> also config `account_styles["<account>"]` (no account on
-  the job: `defaults.account` if set, else `defaults.preset`), and `cli style` for this reel.
+  the job: `defaults.account` if set, else `defaults.preset`), and `cli style` if this reel should change too.
 
 ## Send (only after the release yes)
-`pipeline/agents/send.md` holds the send rules (`sending` before, attempt numbers, `verify`, `ask`, DM, Hub). Follow
-it; `cli send-plan <job>` gives the lists, `cli sent <job> --target <t> --status <s>` writes each step. `changed` = the
-post is not the approved one any more: tell the owner its `why`. `todo` and `verify` empty, or nothing may be done yet
-(publisher's, before `not_before`) = stop the loop.
+`pipeline/agents/send.md` holds the send rules (attempt numbers, `verify`, `ask`, DM, Hub): follow it. `cli send-plan
+<job>` = the lists, `cli sent <job> --target <t> --status <s>` = each step. `changed` = not the approved post now: tell
+the owner its `why`. `todo` and `verify` empty, or nothing to do yet (publisher's, before `not_before`) = stop the
+loop. `failed` = tell the owner; no retry in this session unless they ask. "Too many actions" (error 9) = stop.
 
 **The reel's dashboard doc** (never for `demo`; no dashboard: skip) = the job's `posts/<postId>` (none: `posts/<job
 id>`, then `cli set <job> postId=<job id>`). It stops a second import.
 - Only when `send-plan` lists `instagram.reel` in `todo` (never for a `verify` item). Read the doc first. Already
   `approved`, `posting` or `posted`: change nothing and send nothing, no `sending` is written. `approved` = tell the
-  owner "the publisher will post it". `posted`, now or later: `cli sent ... --status posted --id <platformPostId>`.
-  `posting`: Cut off.
+  owner "the publisher will post it, say 'publish' if it has not gone out". `posted`, now or later: `cli sent ...
+  --status posted --id <platformPostId>`. `posting`: Cut off.
 - Then `cli sent ... --status sending`, then ONE write: `accountId` (`data.account`), `platform: "instagram"`, `format:
   "reel"`, `title: ""`, `caption` (`data.post.caption`), `source: "pipeline"`, `captionHash` = `cli caption-hash
   <job>`, `status` = the item's `dashboard_status`. Composio also `mediaUrls` (the video staged as
@@ -146,7 +146,8 @@ id>`, then `cli set <job> postId=<job id>`). It stops a second import.
   it up on the platform. Found = record it (`--status posted --id`). Not found = wait until `not_before` (none: 15
   minutes after the ledger's `at` or the doc's `updatedAt`), then ask its `ask_owner` (none: "Posting '<topic>' was cut
   off and I cannot see it on Instagram. Post it now?") and send only on yes: `--status sending --verified-absent N
-  --again-yes-text "<their words>"` (ledger not `sending`: plain `--status sending`).
+  --again-yes-text "<their words>"` (ledger not `sending`: plain `--status sending`). No = `cli cancel <job>` after
+  they confirm, doc `status: "rejected"` (never `failed`: its button would post it).
 - After every `posted`: the same doc (missing: create it with the fields above) gets `status: "posted"`, `postedAt` and
   `platformPostId` when known. `cli sent` printed `tell_owner` (the cover to set by hand) = pass it on.
 

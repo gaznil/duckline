@@ -7,16 +7,16 @@ Order of authority: the user's words > `LESSONS.md` > this file > any skill.
 ## Always (every platform, every format)
 1. **Never invent** a number, client, result or source. Unknown -> `{{your number}}` and flag it. Every tip shown working with a real example we produced (realism rule).
 2. **One idea per post. One ask per post** (comment a keyword, save, follow, or reply - one).
-3. **Hook = first line, story format = body.** Pick a hook formula from the platform's hook file and ONE story format from `private/knowledge/storytelling-formats.md` for any script.
+3. **Hook = first line, story format = body.** Pick a hook formula from the platform's hook file and ONE story format from `private/knowledge/storytelling-formats.md` (owner only) for any script.
 4. **Number-first beats question-first.** An exact number with a referent in line 1 when we have one. Never a bare question as line 1 on LinkedIn.
 5. **Zero em dashes**, straight quotes, no invisible characters. No slop words (ig-human `slop.json` list).
 6. **Natural rhythm, never forced.** Don't alternate long/short sentences on purpose; at most 2 standalone fragments per post; no "The result?" / "Plot twist:" reveals; no "It's not X, it's Y".
 7. **No sincerity frames** ("let me be honest", "real talk"). State the fact flat.
 8. **No reflex bait:** "follow for more", "tag someone", "thoughts?", "agree?".
-9. **Voice:** the account's `private/accounts/<id>/voice.md` + `style.md`, wherever a skill asks for `~/.claude/<platform>/voice.md`.
+9. **Voice:** the account's `private/accounts/<id>/voice.md` + `style.md` (owner only; public users: config `voice_file`), wherever a skill asks for `~/.claude/<platform>/voice.md`.
 10. **Copy the shape, never the words** of a competitor post. Attribute every swipe row.
 
-11. **Script playbook** (29 Nov, `private/knowledge/script-playbook.md`): every script gets the Idea Value Matrix score (aim: the user's own unique take + a step viewers can try today), passes the 9 script principles, and every reel/Short gets a graded on-screen text hook (subject + one payoff, 2 lines, no punctuation, no and/or/but/so). Spoken lines are mostly short (fits rule 6: natural, never a forced long/short seesaw).
+11. **Script playbook** (29 Nov, `private/knowledge/script-playbook.md`, owner only): every script gets the Idea Value Matrix score (aim: the user's own unique take + a step viewers can try today), passes the 9 script principles, and every reel/Short gets a graded on-screen text hook (subject + one payoff, 2 lines, no punctuation, no and/or/but/so). Spoken lines are mostly short (fits rule 6: natural, never a forced long/short seesaw).
 
 ## Hooks (how many, how checked)
 | Where | Write | Check | Keep |

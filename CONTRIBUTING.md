@@ -3,7 +3,7 @@
 A skill is a folder of instructions Claude loads; an agent is one pipeline step. More words:
 [glossary](pipeline/README.md#glossary).
 
-1. **Tests must pass** (Python 3.11 or newer, standard library only):
+1. **Tests must pass** (Python 3.11 or newer, standard library only; `python3` on macOS and Linux):
    ```
    python -m unittest discover -s tests -p "test_*.py" -v
    ```

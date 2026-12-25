@@ -47,7 +47,7 @@
       // a card that would leave right at the end of its shot stays on until the next card is in,
       // unless a card of its own shot takes its place
       const late = i < all.length - 1 && card.out >= len - L.stretchS - EPS
-        && !given.some(o => o !== c && isObj(o) && o.at >= card.out - EPS);
+        && !given.some(o => o !== c && isObj(o) && o.at >= card.out - L.stretchS);
       card.end = isNum(card.out) && !late ? card.out : null;
       card.who = who;
       return card;
@@ -230,8 +230,8 @@
     if (shot) {
       // until this shot's lead is in, the cards of the last shot that had any stay: no empty frame at a cut
       const held = shot.lead && t + EPS >= shot.a + shot.lead.at ? -1 : heldFrom(now);
-      // ... and they stay where their own shot left them
-      const cam = held < 0 || !shot.lead ? C.camera(t, shot) : C.camera(shots[held].b, shots[held]);
+      // ... and they stay where the shot before left them (it may have had no cards of its own)
+      const cam = held < 0 || !shot.lead ? C.camera(t, shot) : C.camera(shots[now - 1].b, shots[now - 1]);
       stage.style.transform = `translate(${cam.x}px, ${cam.y}px) scale(${cam.s})`;
       cards.forEach(({ el, c, i }) => {
         let u = 0, rise = 1;

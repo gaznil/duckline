@@ -81,9 +81,10 @@ class DemoReplay(unittest.TestCase):
         self.assertEqual(code, 0, out)
         self.assertEqual(list(Path(self.tmp.name).glob("sos-demo-*")), [])
 
-    def test_a_script_that_fails_its_checks_stops_the_demo(self):      # no canned yes gets past a failed check
+    def stopped(self, change):
+        """The error of a demo whose canned outputs were changed."""
         ex = json.loads((EX / "steps.json").read_text(encoding="utf-8"))
-        ex["outputs"]["script"]["hashtags"] = []
+        change(ex["outputs"])
         folder = Path(self.tmp.name) / "ex"
         folder.mkdir()
         (folder / "steps.json").write_text(json.dumps(ex), encoding="utf-8")
@@ -93,7 +94,15 @@ class DemoReplay(unittest.TestCase):
         out = json.loads(buf.getvalue())
         self.assertEqual(code, 2, out)
         self.assertIn("demo stopped at script", out["error"])
-        self.assertIn("3 hashtags", out["error"])
+        return out["error"]
+
+    def test_a_script_that_fails_its_checks_stops_the_demo(self):      # no canned yes gets past a failed check
+        self.assertIn("3 hashtags", self.stopped(lambda outputs: outputs["script"].update(hashtags=[])))
+
+    def test_a_critic_that_says_no_stops_the_demo_with_its_reason(self):
+        no = {"line": "one clear ask", "pass": False, "reason": "there are two asks"}
+        error = self.stopped(lambda outputs: outputs["critic:script"].update(lines=[no]))
+        self.assertIn("the critic said no: one clear ask: there are two asks", error)
 
     def test_corpus_skips_demo_jobs(self):
         from datetime import datetime, timezone

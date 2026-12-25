@@ -1153,6 +1153,17 @@ class ChromeProbe(unittest.TestCase):
                  {"a": 3, "b": 9, "cards": [{**card, "at": 2}]}]
         said, seen = self.says(shots, [], (3, 4, 4.9999))
         self.assertEqual((said, seen), ("", [[0, 1, 0]] * 3))
+        shots[0]["cards"][1]["at"] = 2.7                            # a short crossfade is a replacement too
+        said, seen = self.says(shots, [], (3, 4, 4.9999))
+        self.assertEqual((said, seen), ("", [[0, 1, 0]] * 3))
+
+    def test_a_held_card_stays_where_a_shot_without_cards_left_it(self):
+        self.scenes([{"a": 0, "b": 3, "pan": -30, "cards": [{"title": "A card"}]}, {"a": 3, "b": 6, "pan": 30},
+                     {"a": 6, "b": 9, "cards": [{"title": "Next", "at": 2}]}], self.SAID)
+        before, after = self.ask("?t=1", '[6 - 1e-9, 6, 7.9].map(function (t) { window.__renderAt(t);'
+                                 ' return document.getElementById("stage").style.transform; })')[::2]
+        self.assertEqual(before, after)
+        self.assertIn("translate(30px", after)
 
     def test_a_shot_without_cards_keeps_its_own_camera_move(self):              # round 3, B3
         self.scenes([{"a": 0, "b": 3, "pan": -30, "cards": [{"title": "A card"}]},

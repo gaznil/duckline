@@ -10,14 +10,16 @@ Send each target once, after the release yes, and write the ledger after every i
    platform first; found -> `sent --status posted --id`; not found -> `sent --status sending --verified-absent N`, N =
    that item's `attempt`, then send it) and `ask`. A composio `verify` item is not sent on your look alone: not found
    -> wait until its `not_before`, ask its `ask_owner`, and only on yes add `--again-yes-text "<their words>"` (the
-   command refuses without it, and before that time). A dashboard doc already `posting` while the ledger is not
+   command refuses without it, and before that time). No -> `cli cancel <job>` after they confirm, doc `status:
+   "rejected"` (never `failed`: its button would post it). A dashboard doc already `posting` while the ledger is not
    `posted` (also `failed`): the same rule. Refused = someone else sent it again since you looked: run
    `send-plan` again, do not send. Refuses without the release yes. `already_sent` lists what an earlier copy of this
    job sent.
    `ask`: another copy of this reel (its source, or a copy of it) sent or is sending that target, and it was after
    this job's yes or the release message did not name it. Ask them: "Another copy of this reel went to <target>; the
    release message did not name that send. Post it there again?" Yes -> `sent <job> --target <t> --status sending
-   --again-yes-text "<their exact words>"`, then send. No -> `sent <job> --target <t> --status skipped`. Every
+   --again-yes-text "<their exact words>"`, then send ("may still be running" = that copy's call is too young: wait
+   until the time it names). No -> `sent <job> --target <t> --status skipped`. Every
    other target is still sent as usual. If the reel itself is skipped, its DM and Hub item cannot go out: skip each
    one with its own `sent ... --status skipped` and pass its `tell_owner` line to the owner; for the Hub item, ask the
    owner first when no copy sent it (it is not in `already_sent`). The job then ends without results or lessons.
@@ -37,23 +39,25 @@ Send each target once, after the release yes, and write the ledger after every i
      asks "Posted?"; yes -> Claude finds the media id -> `sent --status posted --id <id> --at <time>` -> then the DM automation.
    - `composio`: the reel's dashboard doc is written as `posting`, never `approved` (a publisher run takes `approved`
      docs and would post it twice). This session publishes it at once: `platforms/<platform>/PUBLISH.md`, status
-     `posted` + id. A doc already `approved`: change nothing, send nothing, no `sending`; tell the owner the publisher
-     will post it, and record `posted` once the doc says so. A `tell_owner` line after `posted` = pass it on.
+     `posted` + id. A doc already `approved`: change nothing, send nothing, no `sending`; tell the owner "the publisher
+     will post it, say 'publish' if it has not gone out", and record `posted` once the doc says so. A `tell_owner` line
+     after `posted` = pass it on.
    - `youtube.hub` (only when config `youtube_plan` is set): the Posting Hub owns YouTube; `sos-inbox` step 1b4 uploads.
      `cli yt-slot --job <job> --write` adds the fresh item (send-plan's `item`, `source: "pipeline"`) first in the plan,
      then the dashboard: the piece is the item's `piece`; set `pieceId` = it on the reel's doc (no second Instagram doc)
      and add its YouTube doc with that `pieceId`, `source: "pipeline"`, `status: "handed_off"`. Then `sent --status
      handed_off` + the plan file as id.
-     It only edits the plan: do `sos-inbox` step 1b4 right after (it uploads this one item). `reschedule` in its result lists commands for reposts that are already on YouTube and had
-     to move: run each one, or the old and the new video go out at the same time (they are listed again on every
-     `yt-slot` until done). `moved_by_hand` lists videos whose time differed: the time in the upload ledger wins; to move an
-     uploaded video use `yt_upload reschedule`. After
-     an upload limit:
-     `cli yt-slot --retry <file> --write`, same rule.
+     It only edits the plan: do `sos-inbox` step 1b4 right after (it uploads this one item). `reschedule` in its
+     result lists commands for reposts that are already on YouTube and had to move: run each one, or the old and the
+     new video go out at the same time (they are listed again on every `yt-slot` until done). `moved_by_hand` lists
+     videos whose time differed: the time in the upload ledger wins; to move an uploaded video use `yt_upload
+     reschedule`. After an upload limit: `cli yt-slot --retry <file> --write`, same rule.
    - `dm.automation`: the config `dm_route` tool, follow gate ON. It is in `waiting` until the reel is posted with its
      media id (like the Hub item): never create it before that.
    Every platform call: `sent --status sending` before, the real result after. `failed` only when the platform
    answered with an error: a timeout or a crash stays `sending` (the next run verifies it).
+   After a `failed`: tell the owner, no retry in the same session unless they ask. "Too many actions" (error 9): stop,
+   send nothing else.
 3. After EACH item: `cli sent <job> --target <t> --status <s> --attempt N [--id <id>] [--error <e>]`, N = the
    `attempt` your `sending` printed. `failed` and `queued` need --attempt while the target is `sending`; with an old
    N (someone has sent since) they are refused: run `send-plan` again. `posted` is recorded either way. The last one
@@ -63,5 +67,5 @@ Send each target once, after the release yes, and write the ledger after every i
 `{"sent": [{"target", "status", "id", "error", "at"}], "published_at": iso|null, "published": {target: iso}}`
 
 ## Never
-Send without the stored yes, send a `verify` item blind, retry a `posted` item, upload to YouTube other than through `sos-inbox` 1b4, or fast-retry a
-"too many actions" error.
+Send without the stored yes, send a `verify` item blind, retry a `posted` item, upload to YouTube other than through
+`sos-inbox` 1b4, or fast-retry a "too many actions" error.

@@ -569,7 +569,8 @@ def mark_sent(job, target, status, ref=None, error=None, at=None, verified_absen
     is `sending`, need it and are refused when another runner has sent since (a stalled runner must not reopen the
     target). `posted` and `handed_off` are always recorded; a stale N is noted as `late_attempt`.
     family = family_sends(job): sending (or handing off) a target that another copy sent without the owner knowing
-    (unknown_sends) needs again_yes_text, the owner's words for posting it again; they are stored on the entry.
+    (unknown_sends) needs again_yes_text, the owner's words for posting it again; they are stored on the entry. On the
+    composio route a copy's `sending` younger than CUT_OFF_WAIT is waited for first, whatever the owner said.
     `skipped` records that the owner said no to that, or to the DM or the Hub item while nothing of it was sent. A
     skip is undone with `sending` and again_yes_text.
     verified_absent=N: the caller looked up attempt N on the platform (or got an answer that proves nothing went
@@ -638,6 +639,12 @@ def mark_sent(job, target, status, ref=None, error=None, at=None, verified_absen
         if why:
             raise ValueError(why)
         unknown = unknown_sends(job, target, family, prev)
+        busy = [(e, _wait_until(e, now)) for e in family if e["target"] == target and e["status"] == "sending"
+                and _composio(job, target)]
+        for other, until in busy:                           # two calls at once: not even with the owner's yes
+            if until and now < until:
+                raise ValueError(f"'{target}' is being sent by another copy of this reel (job {other.get('job')}) and "
+                                 f"may still be running; look again after {until.astimezone():%H:%M}")
         if unknown and again_yes_text is None:
             raise ValueError(_ask_first(target, unknown))
     if old == status and status in DONE:                    # a repeat keeps what it does not bring

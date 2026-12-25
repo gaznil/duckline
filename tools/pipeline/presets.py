@@ -2,7 +2,7 @@
 (`presets_file`; its entries win on the same name).
 A preset is used by the pipeline only when `pipeline_ready` is not false: its kit (`kit`, else
 `.claude/skills/<skill>/kit`) follows the kit contract (index.html with a root data-duration, scenes.js =
-`window.SCENES = {JSON}`, stills.py, cover.html, the probe of pipeline/specs/probe.md or `"probe": false`).
+`window.SCENES = {JSON}`, stt.py, stills.py, cover.html, the probe of pipeline/specs/probe.md or `"probe": false`).
 An edit style is a preset. `pick_style` chooses one or asks the owner: an agent never guesses a style."""
 import json
 from pathlib import Path

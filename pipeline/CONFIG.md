@@ -29,7 +29,7 @@ a variable that is unset or empty is an error.
 | `youtube_plan` | JSON plan file whose name ends in `PLAN.json` (e.g. `REPOST-PLAN.json`; the maker guard protects that ending, checked), or null | null | the Posting Hub's YouTube queue; set = each finished reel gets a fresh YouTube slot (`yt_slot`) |
 | `daily_workflow` | workflow name, or `{"<account>": name, "*": name}` | `faceless-reel` | voice only = `faceless-reel`; filmed = `daily-reel` (needs a preset with `facecam`) |
 | `dm_route` | name of your comment-to-DM tool, or null | null | that tool's own setup |
-| `public_lessons` | true / false | true | false = lessons go to `private/` |
+| `public_lessons` | true / false | true | false = lessons of a pipeline run go to `private/`; lessons from corrections in chat (`sos-learn`) still go to tracked files |
 | `max_video_seconds` | number above 0 | 45 | nothing |
 | `max_words` | number above 0 | 110 | nothing |
 | `hookscore_min` | number, 0 or more | 50 | nothing |

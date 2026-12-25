@@ -486,6 +486,23 @@ class CutOffTest(unittest.TestCase):
         self.assertEqual([t["target"] for t in send_plan(j)["todo"]], ["instagram.reel"])
         mark_sent(j, "instagram.reel", "sending")
 
+    def test_another_copy_that_is_sending_now_is_waited_for(self):
+        """Its call may still be running: not even the owner's yes sends a second one beside it."""
+        family = [{"job": "a1", "target": "instagram.reel", "status": "sending", "id": None, "at": self.AT.isoformat()}]
+        for words in (None, "yes"):
+            j = self.job()
+            with self.assertRaisesRegex(ValueError, "a1.*still be running.*look again after "
+                                        + (self.AT + timedelta(minutes=15)).astimezone().strftime("%H:%M")):
+                mark_sent(j, "instagram.reel", "sending", family=family, again_yes_text=words,
+                          now=self.AT + timedelta(minutes=14))
+            self.assertNotIn("sent", j["data"])
+        late = self.AT + timedelta(minutes=16)
+        with self.assertRaisesRegex(ValueError, "Ask the owner"):
+            mark_sent(self.job(), "instagram.reel", "sending", family=family, now=late)
+        mark_sent(self.job(), "instagram.reel", "sending", family=family, again_yes_text="yes", now=late)
+        other = [dict(family[0], target="dm.automation")]                  # another target: nothing to wait for
+        mark_sent(self.job(), "instagram.reel", "sending", family=other, now=self.AT)
+
     def test_the_manual_route_is_as_before(self):
         cfg = dict(CFG, publish_route={})
         j = say_yes({**self.job(), "data": {**DATA, "post": build_post(DATA, cfg)}})

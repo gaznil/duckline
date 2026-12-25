@@ -217,6 +217,18 @@ class ReviewTest(unittest.TestCase):
         for text in (self.text, send):
             self.assertIn("upload to YouTube other than through `sos-inbox` 1b4", " ".join(text.split("## Never")[1].split()))
 
+    def test_every_no_and_every_failed_send_has_its_way_on(self):
+        card = {n: " ".join((ROOT / "pipeline" / "agents" / f"{n}.md").read_text(encoding="utf-8").split())
+                for n in ("send", "render", "results")}
+        self.says("No = `cli cancel <job>` after they confirm, doc `status: \"rejected\"` (never `failed`",
+                  "say 'publish' if it has not gone out", "no retry in this session unless they ask",
+                  '"Too many actions" (error 9) = stop', "if this reel should change too")
+        self.says("No -> `cli cancel <job>` after they confirm", "never `failed`: its button would post it",
+                  "say 'publish' if it has not gone out", "no retry in the same session unless they ask",
+                  '"Too many actions" (error 9): stop', '"may still be running"', text=card["send"])
+        self.says("use `TP=-2.5` in step 3", text=card["render"])
+        self.says("No dashboard or Composio", "`metrics: {}`, `signals: {}`, `score: null`", text=card["results"])
+
     def test_without_python_the_inbox_matches_by_id_or_caption(self):
         self.says("same media id", "the doc's `caption`", "spaces, line breaks and upper/lower case are ignored",
                   text=self.inbox)

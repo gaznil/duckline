@@ -18,16 +18,18 @@ Instagram reels first. The repo also holds writing skills for Instagram, YouTube
 - Git, and Python 3.11 or newer. No Python packages are needed for the text steps. On Windows, a time zone
   written as a name (like `Europe/Berlin`) also needs `pip install tzdata`.
 - On macOS and Linux, type `python3` wherever this page says `python`. A command named `python` must also exist,
-  or Claude's maker helper cannot write files or run
-  commands (on Ubuntu: `sudo apt install python-is-python3`).
+  or Claude's maker helper cannot run its commands (Ubuntu: `sudo apt install python-is-python3`; on macOS or
+  another Linux, check that `python --version` works before you start).
 - For video only: Node.js 22 or newer, FFmpeg, Chrome or Edge, and HyperFrames (`npm install -g hyperframes`),
   the tool that turns a web page into an MP4.
 - Optional: speech-to-text to time captions to your voice, either an ElevenLabs key or the free local
   `pip install faster-whisper`. Without it the timing is estimated from the script and you are asked to check it.
 - Optional: a Composio account (a service that connects Claude to your social accounts) for automatic posting and
-  for reading your numbers back.
+  for reading your numbers back (that also needs the dashboard).
 
 ## Install
+Type these in a terminal. Or open Claude Code and say: "clone https://github.com/gaznil/social-os and run its
+doctor", then reopen Claude Code in the new folder.
 ```
 git clone https://github.com/gaznil/social-os
 cd social-os
@@ -69,12 +71,13 @@ in a file in this repo.
 | a reel about something | "make a reel about <topic>" |
 | today's reel | "daily reel" |
 | a video from your own recording, without posting it | "run the pipeline: make a video only from <path to your recording>. The script is: <your script>" |
-| to carry on later | "where are we" |
+| to carry on later | "resume" |
 | another edit style for this video | "switch to <style name>" |
 
-By default Claude writes the script, you record the voice, you OK still pictures of the video, and one render
-follows. Reels are at most 45 seconds and 110 words unless you change that. Send the original recording (cable,
-cloud drive, or "send as file"): a compressed chat copy is refused.
+By default Claude writes the script and you OK it, you record the voice and give Claude the file, you OK still
+pictures of the video, one render follows, and a last yes gives you the post to publish by hand. Reels are at most
+45 seconds and 110 words unless you change that. Send the original recording (cable, cloud drive, or "send as
+file"): a compressed chat copy is refused.
 
 No dashboard is needed for the pipeline: without one, a session start only reads `LESSONS.md` and checks for
 jobs that are due.
@@ -91,11 +94,13 @@ jobs that are due.
 | [dashboard/](dashboard/) | the optional dashboard page; skills that use its data need it |
 
 Your accounts, voices and drafts belong in `private/` (git ignores it; keep it as its own private repo if you
-want a backup). By default the lessons Claude learns are written to files that git tracks. To keep them private,
-set `"public_lessons": false` in your config.
+want a backup). Lessons Claude learns are written to files that git tracks. `"public_lessons": false` in your config
+moves the lessons from a pipeline run into `private/`; lessons from your corrections in chat (the `sos-learn` skill)
+still go to tracked files, so read them before you push anywhere public.
 
 ## Install as a Claude Code plugin (advanced)
-The skills need this repo's files, so use the plugin inside a clone. In Claude Code:
+You do not need this if you open Claude Code inside the clone: the skills load by themselves. The skills need this
+repo's files. In Claude Code:
 ```
 /plugin marketplace add gaznil/social-os
 /plugin install social-os@social-os

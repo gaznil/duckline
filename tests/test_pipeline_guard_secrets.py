@@ -49,7 +49,7 @@ class SecretTest(unittest.TestCase):
                      "echo a && node x.js", "bash -c 'npx x'")
 
     def test_the_other_tools_are_fenced_too(self):
-        for path in (".env", "C:/x/.env", r"C:\x\.social-os\token.json", "/home/x/.ssh/config", "a/client_secret.json",
+        for path in (".env", "C:/x/.env", r"C:\x\.social-os\token.json", "/home/x/.ssh/config", "a/client_secret.json",  # leak-ok: made-up example paths
                      "a/yt_uploaded.json", ".env.local"):
             self.assertIsNotNone(ask("Read", file_path=path), path)
             self.assertIsNotNone(ask("Write", file_path=path, content="x"), path)
@@ -57,7 +57,7 @@ class SecretTest(unittest.TestCase):
             self.assertIsNotNone(ask("Glob", pattern=path), path)
         self.assertIsNotNone(ask("Grep", pattern="x", glob=".env*"))
         self.assertIsNotNone(ask("Grep", pattern="ELEVENLABS_API_KEY"))
-        self.assertIsNotNone(ask("Glob", pattern="*", path="C:/x/.social-os"))
+        self.assertIsNotNone(ask("Glob", pattern="*", path="C:/x/.social-os"))  # leak-ok: made-up example path
         self.assertIsNotNone(ask("WebFetch", url="https://x.example/?k=$MY_API_KEY", prompt="p"))
 
     def test_a_page_address_cannot_carry_a_key(self):
@@ -102,7 +102,7 @@ class SecretTest(unittest.TestCase):
         found = [c for c in found if "video-prep" not in c]                             # so is this one
         self.assertGreaterEqual(len(found), 6, found)
         for cmd in found:
-            cmd = cmd.replace("<chrome>", '"C:/Program Files/Google/Chrome/Application/chrome.exe"')
+            cmd = cmd.replace("<chrome>", '"C:/Program Files/Google/Chrome/Application/chrome.exe"')  # leak-ok: the usual public install path
             cmd = cmd.replace("<kit>", ".claude/skills/sos-select/kit")
             self.allowed(re.sub(r"<[^>]*>", "x", cmd))
 
