@@ -9,6 +9,12 @@ Commands (python -m tools.sos.uploaders ...):
   check                       for each option: is a key set, does it work, which Instagram channels it has
   composio-file VIDEO.mp4     uploads the file and prints {"name", "mimetype", "s3key"} = `video_file` of the
                               Composio tool INSTAGRAM_POST_IG_USER_MEDIA. Publishes nothing
+  composio-container --job JOB
+  composio-container VIDEO.mp4 --account ID --caption-file TEXT.txt [--ai]
+                              uploads the file, makes a hidden Instagram container of it and waits until it is
+                              FINISHED: prints {"creation_id", "status", "username"}. Publishes nothing. The account's
+                              connection = config `composio_connections`; --job takes video, caption, AI label, cover
+                              and account from the job
   postiz VIDEO.mp4 --channel ID --caption-file TEXT.txt [--ai] --draft
                               a draft inside Postiz. Publishes nothing
   postiz VIDEO.mp4 --channel ID [--caption-file TEXT.txt] --now --job JOB
@@ -31,6 +37,7 @@ import os
 import re
 import ssl
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -40,7 +47,7 @@ from pathlib import Path
 
 from tools.pipeline import job as J
 from tools.pipeline import post as P
-from tools.pipeline.config import load_config, postiz_channel
+from tools.pipeline.config import composio_connection, load_config, postiz_channel
 
 ROOT = Path(__file__).resolve().parents[2]
 COMPOSIO = "https://backend.composio.dev/api/v3.1"
@@ -50,6 +57,7 @@ INSTAGRAM = ("instagram", "instagram-standalone")       # Postiz' names for the 
 REEL = "instagram.reel"
 LOOK_BACK, PAGE = 30, 100                               # days; Postiz' page size, if it ever cuts a list
 CHUNK = 1024 * 1024                                     # files are read and sent in pieces, never whole
+CONTAINER_WAIT, CONTAINER_POLL = 600, 5                 # seconds until a video has to be ready, and between two looks
 UPLOAD_TIMEOUT, ANSWER_TIMEOUT = 120, 60                # seconds without a sign of life, not for the whole upload
 WHY = {401: "the key is wrong or no longer valid", 403: "this key may not do that",
        404: "the address or the id does not exist", 413: "the file or the text is too large for this service",
@@ -224,6 +232,74 @@ def composio_file(path):
     request("the file storage of Composio", "PUT", _secure(where, "the upload address from Composio"), headers,
             pieces(path, size), UPLOAD_TIMEOUT, quiet=True)
     return {"name": meta["filename"], "mimetype": meta["mimetype"], "s3key": s3key}
+
+
+def composio_run(connection, slug, arguments):
+    """One Composio tool, run with the key: file, key and connection must belong to the same project."""
+    answer = _json("Composio", request("Composio", "POST", f"{COMPOSIO}/tools/execute/{slug}", {
+        "x-api-key": key("COMPOSIO_API_KEY"), "Content-Type": "application/json"}, _body({
+            "connected_account_id": connection["id"], "user_id": connection["user_id"], "arguments": arguments})))
+    if not (isinstance(answer, dict) and answer.get("successful") is True and isinstance(answer.get("data"), dict)):
+        why = answer.get("error") if isinstance(answer, dict) else None
+        raise UploadError(f"{slug} failed: " + " ".join(str(why or "no reason given").split())[:300])
+    return answer["data"]
+
+
+def composio_connections():
+    """The Instagram connections in the project of the key."""
+    answer = _json("Composio", request("Composio", "GET", f"{COMPOSIO}/connected_accounts?toolkit_slugs=instagram&limit=100",
+                                       {"x-api-key": key("COMPOSIO_API_KEY")}))
+    rows = answer.get("items") if isinstance(answer, dict) else None
+    if not isinstance(rows, list) or not all(isinstance(c, dict) for c in rows):
+        raise UploadError("Composio did not answer with a list of connections")
+    return [{"id": c["id"], "alias": c.get("alias"), "status": c.get("status"), "user_id": c.get("user_id")}
+            for c in rows if (c.get("toolkit") or {}).get("slug") == "instagram" and c.get("id")]
+
+
+def composio_container(args):
+    cfg = load_config(ROOT)
+    if args.job:
+        if args.video or args.account or args.caption_file or args.ai:
+            raise UploadError("--job takes everything from the job: give nothing else")
+        folder = Path(cfg["jobs_dir"]) / J.check_id(args.job)
+        job = J.load(folder / "job.json")
+        P.require_approved(job, REEL, bases=[folder, ROOT])
+        post, account = job["data"]["post"], job["data"].get("account")
+        path, caption, ai, cover = (post["video"], post["caption"], post["ai_disclosure"]["needed"],
+                                    str(post.get("cover") or ""))
+    else:
+        if not (args.video and args.account and args.caption_file):
+            raise UploadError("give --job <job id>, or a video with --account and --caption-file")
+        path, account, ai, cover = args.video, args.account, args.ai, ""
+        caption = Path(args.caption_file).read_text(encoding="utf-8-sig")
+    video(path)
+    wanted = composio_connection(cfg, account)
+    connection = next((c for c in composio_connections() if c["id"] == wanted), None)
+    if not connection:
+        raise UploadError(f"the project of this key has no Instagram connection '{wanted}': see pipeline/POSTING.md")
+    if connection["status"] != "ACTIVE":
+        raise UploadError(f"the Instagram connection '{wanted}' is {connection['status']}: connect it again")
+    who = composio_run(connection, "INSTAGRAM_GET_USER_INFO", {})
+    if not who.get("id"):
+        raise UploadError("Instagram did not say which account this is")
+    fields = {"ig_user_id": str(who["id"]), "media_type": "REELS", "caption": caption.strip(),
+              "is_ai_generated": bool(ai), "video_file": composio_file(path)}
+    if cover.startswith("https://"):
+        fields["cover_url"] = cover
+    made = composio_run(connection, "INSTAGRAM_POST_IG_USER_MEDIA", fields).get("id")
+    if not made:
+        raise UploadError("Instagram gave no container id: nothing was posted")
+    end = time.monotonic() + CONTAINER_WAIT
+    while True:
+        state = composio_run(connection, "INSTAGRAM_GET_POST_STATUS", {"creation_id": str(made)})
+        code = state.get("status_code")
+        if code == "FINISHED":
+            return {"creation_id": str(made), "status": code, "username": who.get("username")}
+        if code in ("ERROR", "EXPIRED", "PUBLISHED"):
+            raise UploadError(f"the container {made} is {code}: {state.get('status')}")
+        if time.monotonic() >= end:
+            raise UploadError(f"Instagram is still working on the container {made} (nothing is posted): look again later")
+        time.sleep(CONTAINER_POLL)
 
 
 # ---------- Postiz ----------
@@ -427,8 +503,9 @@ def check():
             return {"key": "set", "works": False, "says": str(e)}
 
     def composio():
-        request("Composio", "GET", f"{COMPOSIO}/tools?limit=1", {"x-api-key": key("COMPOSIO_API_KEY")})
-        return {"says": "the key works"}
+        found = [{k: c[k] for k in ("id", "alias", "status")} for c in composio_connections()]
+        return {"says": "the key works" + ("" if found else ", but no Instagram is connected in its project"),
+                "instagram_connections": found}
 
     def read_postiz():
         found = [{"name": c.get("name"), "id": c["id"], "disabled": bool(c.get("disabled"))} for c in channels()]
@@ -448,6 +525,12 @@ def build_parser():
     sub = ap.add_subparsers(dest="cmd", required=True, parser_class=Parser)
     sub.add_parser("check")
     sub.add_parser("composio-file").add_argument("video")
+    p = sub.add_parser("composio-container", allow_abbrev=False)
+    p.add_argument("video", nargs="?")
+    p.add_argument("--account")
+    p.add_argument("--caption-file")
+    p.add_argument("--ai", action="store_true")
+    p.add_argument("--job")
     p = sub.add_parser("postiz", allow_abbrev=False)
     p.add_argument("video")
     p.add_argument("--channel", required=True)
@@ -489,6 +572,7 @@ def main(argv=None):
     try:
         args = build_parser().parse_args(argv)
         _out(check() if args.cmd == "check" else composio_file(args.video) if args.cmd == "composio-file" else
+             composio_container(args) if args.cmd == "composio-container" else
              postiz_post(args) if args.cmd == "postiz" else postiz_status(args))
         return 0
     except SystemExit as e:                         # --help

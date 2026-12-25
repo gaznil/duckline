@@ -6,13 +6,15 @@
 4. On error 9007 wait 60 s and publish again once. On error 9 ("too many actions") stop and mark failed: never fast-retry.
 5. `INSTAGRAM_GET_IG_MEDIA` -> permalink.
 
-**A video file on this computer (Composio).** `python -m tools.sos.uploaders composio-file <mp4>` uploads it and prints
-`{"name", "mimetype", "s3key"}`: pass that as `video_file` in step 2 (instead of a video URL). Needs `COMPOSIO_API_KEY`;
-setup and a test that publishes nothing: `pipeline/POSTING.md`. Order for a pipeline job: upload the file BEFORE the
-ledger says `sending` (it publishes nothing, and a slow upload would eat the 15 minutes a send has), then `sent ...
---status sending`, then step 2. Step 3 for it: read the container with `INSTAGRAM_GET_POST_STATUS` (`creation_id`) until
-`FINISHED`. Not tested yet from a PC: if the tool refuses the `s3key`, nothing was posted; mark it failed and tell the
-owner.
+**A video file on this computer (Composio).** `python -m tools.sos.uploaders composio-container --job <job>` replaces
+steps 1 and 2: it uploads the file, makes the hidden container and waits until it is `FINISHED`. It prints
+`creation_id`, publishes nothing and refuses a post the release yes does not cover. The key's project can only use its
+own connections: which one belongs to the account = config `composio_connections` (setup: `pipeline/POSTING.md`). Check
+the quota (step 1) first. Order for a pipeline job: upload the file BEFORE the ledger says `sending` (it publishes
+nothing, and a slow upload would eat the 15 minutes a send has), then `sent ... --status sending`, then step 3 with that
+`creation_id`. An error here = nothing was posted, and no `sending` is written: tell the owner. After step 5 compare the
+caption on Instagram with `data.post.caption`, hashtags too, and tell the owner about any difference (proven 25 Dec
+2026: upload and container; a real publish with it: not yet).
 Right before EVERY publish call of a pipeline job (step 3, and again in step 4): `cli send-plan <job>`. Go on only if
 `instagram.reel` is in its `verify` list with the `attempt` your own `sending` printed and a `not_before` that is still
 ahead. Anything else (another attempt, `not_before` missing or past, an error) = publish nothing, record nothing, and do

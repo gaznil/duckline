@@ -2,8 +2,9 @@
 Duckline can hand you a finished reel to post yourself, or post it for you after your yes. You choose the way, and you
 can change it at any time.
 
-**Not tested yet:** sending a video from your computer to Composio or to Postiz has not been tested yet, with either
-one. Everything below comes from their public documentation. Do the test that publishes nothing first.
+**What is tested:** Composio, 25 Dec 2026: a video went from a computer to Instagram as a hidden container, and nothing was
+published. A real post that way, and everything with Postiz, has not been tested yet. Do the test that publishes nothing
+first.
 
 | | By hand (`manual`, the default) | Composio (`composio`) | Postiz (`postiz`) |
 |---|---|---|---|
@@ -37,18 +38,25 @@ if a key is set, if it works, and which Instagram channels Postiz has. It never 
 
 ## Composio
 You need an Instagram Creator or Business account.
-1. Connect Instagram to Composio. Say "connect my Instagram through Composio" and open the link Claude gives you.
-2. Sign in at composio.dev, open Settings, then Project Settings, and look for the "API Keys" section. Copy the key.
-   Take it from the same Composio account and project your Instagram is connected to. A key from another project
-   cannot hand over the file (tested 25 Dec 2026: the upload works, then error 403 "belongs to another project").
-   **An Instagram connected through Composio's connector in Claude can be in another project than your key.** Then
-   Instagram has to be connected in the key's project too, and posted from there; Duckline cannot do that yet.
-3. Save it as `COMPOSIO_API_KEY` (see "The key").
+1. Sign in at composio.dev, open Settings, then Project Settings, and look for the "API Keys" section. Make a key and
+   copy it.
+2. Save it as `COMPOSIO_API_KEY` (see "The key").
+3. Say "Duckline, connect Instagram to my Composio key" and open the link Claude gives you. This is needed even if
+   Instagram is already connected through Composio in Claude: that connection can be in another project, and a key only
+   works with files and connections of its own project (otherwise error 403 "belongs to another project"). Keep the
+   connection in Claude too: Claude publishes and reads the numbers with it. Both must be the same Instagram account.
+4. Claude looks the connection up (`python -m tools.sos.uploaders check`), asks you which account it is, and writes it
+   into your config file (`composio_connections`). An account without one there does not post.
+
+For Claude, step 3: `POST https://backend.composio.dev/api/v3.1/auth_configs` (toolkit `instagram`, type
+`use_composio_managed_auth`), then `POST .../connected_accounts/link` with its `auth_config_id` and a `user_id`. Ask the
+owner first; the `redirect_url` is only valid for about 10 minutes.
 
 **Test, publishes nothing.** Say: "Duckline, test the Composio upload with <path to any short MP4>, do not publish".
-Claude uploads the file (`python -m tools.sos.uploaders composio-file <mp4>`), makes a hidden container (Instagram's
-name for a post that is prepared but not published) and waits until Instagram says it is finished. Then it stops. The
-container is never published, nobody can see it, and it expires after about 24 hours.
+Claude writes a test caption and runs `python -m tools.sos.uploaders composio-container <mp4> --account <id>
+--caption-file <txt>`: it uploads the file, makes a hidden container (Instagram's name for a post that is prepared but
+not published) and waits until Instagram says it is finished. Then it stops. The container is never published, nobody
+can see it, and it expires after about 24 hours.
 
 ## Postiz
 You need an Instagram Creator or Business account.

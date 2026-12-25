@@ -138,10 +138,10 @@ id>`, then `cli set <job> postId=<job id>`). It stops a second import.
   `approved`, `posting` or `posted`: change nothing and send nothing, no `sending` is written. `approved` = tell the
   owner "the publisher will post it, say 'publish' if it has not gone out". `posted`, now or later: `cli sent ...
   --status posted --id <platformPostId>`. `posting`: Cut off.
-- Then (composio: `composio-file` first) `cli sent ... --status sending`, then ONE write: `accountId` (`data.account`),
+- Then (composio: `composio-container` first) `cli sent ... --status sending`, then ONE write: `accountId` (`data.account`),
   `platform: "instagram"`, `format: "reel"`, `title: ""`, `caption` (`data.post.caption`), `source: "pipeline"`,
   `captionHash` = `cli caption-hash <job>`, `status` = its `dashboard_status`. Automatic (`composio`, `postiz`):
-  `plannedAt` and `approvedAt` = now, `approvedBy: "chat"`, composio `mediaUrls` = `[]` (it is an `s3key`),
+  `plannedAt` and `approvedAt` = now, `approvedBy: "chat"`, composio `mediaUrls` = `[]` (the file is in the container),
   `thumbnailUrl` = an https `data.post.cover`. Always set `updatedAt`.
 - Automatic routes: that status is `posting`, never `approved` (a publisher run would send it too). Publish it now in
   this session: `platforms/instagram/PUBLISH.md` (steps 3, 4 and 7 of `sos-publish`, this doc only; postiz: its own part

@@ -24,6 +24,7 @@ from tools.sos import uploaders as U  # noqa: E402
 ROOT = Path(__file__).resolve().parent.parent
 COMPOSIO_KEY, POSTIZ_KEY = "ck-test-0123456789", "pk-test-0123456789"
 MP4 = b"\x00\x00\x00\x18ftypmp42" + bytes(range(256)) * 9000           # 2.2 MB: more than two chunks
+RUN = "/tools/execute/"
 CHANNELS = [{"id": "ch1", "name": "Example", "identifier": "instagram", "disabled": False},
             {"id": "ch2", "name": "Second", "identifier": "instagram-standalone", "disabled": False},
             {"id": "ch3", "name": "Off", "identifier": "instagram", "disabled": True},
@@ -57,7 +58,7 @@ class Fake(BaseHTTPRequestHandler):
 
 
 class UploadBase(StampBase):
-    CFG = {"publish_route": "postiz", "postiz_channels": {"ig-example": "ch1", "ig-second": "ch2"}}
+    CFG = {"composio_connections": {"ig-example": "ca_1"}, "publish_route": "postiz", "postiz_channels": {"ig-example": "ch1", "ig-second": "ch2"}}
 
     def setUp(self):
         super().setUp()
@@ -69,7 +70,12 @@ class UploadBase(StampBase):
             ("POST", "/upload"): (200, {"id": "f1", "path": "https://files.example.com/f1.mp4", "name": "x"}),
             ("POST", "/posts"): (200, [{"postId": "p1", "integration": "ch1"}]),
             ("GET", "/posts"): (200, {"posts": []}),
-            ("GET", "/tools"): (200, {"items": []}),
+            ("GET", "/connected_accounts"): (200, {"items": [
+                {"id": "ca_1", "alias": "ex", "status": "ACTIVE", "user_id": "u1", "toolkit": {"slug": "instagram"}},
+                {"id": "ca_x", "status": "ACTIVE", "user_id": "u1", "toolkit": {"slug": "x"}}]}),
+            ("POST", RUN + "INSTAGRAM_GET_USER_INFO"): (200, {"successful": True, "data": {"id": "77", "username": "ex"}}),
+            ("POST", RUN + "INSTAGRAM_POST_IG_USER_MEDIA"): (200, {"successful": True, "data": {"id": "c1"}}),
+            ("POST", RUN + "INSTAGRAM_GET_POST_STATUS"): (200, {"successful": True, "data": {"status_code": "FINISHED"}}),
             ("POST", "/files/upload/request"): lambda r: (200, {
                 "id": "r1", "key": "projects/a/reel.mp4", "new_presigned_url": self.url + "/store?sig=SECRETSIG",
                 "metadata": {"storage_backend": "s3"}}),
@@ -174,6 +180,64 @@ class ComposioTest(UploadBase):
         self.assertLessEqual(max(map(len, parts)), U.CHUNK)
 
 
+class ContainerTest(UploadBase):
+    def container(self, *extra, code=0, account="ig-example"):
+        return self.call("composio-container", self.mp4, "--account", account, "--caption-file", self.text, *extra,
+                         code=code)
+
+    def made(self):
+        return json.loads(self.asked("POST", RUN + "INSTAGRAM_POST_IG_USER_MEDIA")[-1]["body"])
+
+    def test_it_waits_for_the_hidden_container_and_never_publishes(self):
+        states = ["IN_PROGRESS", "FINISHED"]
+        self.server.answers["POST", RUN + "INSTAGRAM_GET_POST_STATUS"] = lambda _: (200, {
+            "successful": True, "data": {"status_code": states.pop(0)}})
+        with mock.patch.object(U, "CONTAINER_POLL", 0):
+            self.assertEqual(self.container("--ai"), {"creation_id": "c1", "status": "FINISHED", "username": "ex"})
+        self.assertEqual(self.made(), {"connected_account_id": "ca_1", "user_id": "u1", "arguments": {
+            "ig_user_id": "77", "media_type": "REELS", "caption": "c #a #b #c", "is_ai_generated": True,
+            "video_file": {"name": "my_reel.mp4", "mimetype": "video/mp4", "s3key": "projects/a/reel.mp4"}}})
+        self.assertFalse([r for r in self.server.seen if "PUBLISH" in r["path"].upper()])
+
+    def test_only_the_connection_of_the_account(self):
+        self.assertIn("composio_connections", self.container(account="ig-second", code=2)["error"])
+        self.assertEqual(self.server.seen, [])
+        self.cfg(composio_connections={"ig-example": "ca_x"})
+        self.assertIn("no Instagram connection", self.container(code=2)["error"])
+        self.answer("GET", "/connected_accounts", 200, {"items": [
+            {"id": "ca_x", "status": "EXPIRED", "user_id": "u", "toolkit": {"slug": "instagram"}}]})
+        self.assertIn("is EXPIRED", self.container(code=2)["error"])
+        self.assertEqual(self.asked("POST"), [])
+
+    def test_a_no_from_the_tool_is_an_error(self):
+        self.answer("POST", RUN + "INSTAGRAM_POST_IG_USER_MEDIA", 200, {"successful": False, "error": "not allowed"})
+        self.assertIn("not allowed", self.container(code=2)["error"])
+
+    def test_a_container_that_fails_or_hangs_is_an_error(self):
+        for state, word in (("ERROR", "is ERROR"), ("IN_PROGRESS", "still working")):
+            self.answer("POST", RUN + "INSTAGRAM_GET_POST_STATUS", 200, {"successful": True, "data": {"status_code": state}})
+            with mock.patch.object(U, "CONTAINER_WAIT", 0):
+                self.assertIn(word, self.container(code=2)["error"])
+
+    def test_a_job_gives_its_own_post(self):
+        self.yes(route="composio")
+        self.call("composio-container", "--job", "j1")
+        post, got = self.job("j1")["data"]["post"], self.made()["arguments"]
+        self.assertEqual((got["caption"], got["is_ai_generated"]),
+                         (post["caption"].strip(), post["ai_disclosure"]["needed"]))
+        self.assertIn("give nothing else", self.call("composio-container", self.mp4, "--job", "j1", code=2)["error"])
+
+
+    def test_a_job_needs_the_yes_for_exactly_this_post(self):
+        self.make(route="composio")
+        self.release()
+        self.call("composio-container", "--job", "j1", code=2)
+        self.assertEqual(self.approve()[0], 0)
+        self.video.write_bytes(MP4 + b"new")
+        self.assertIn("video", self.call("composio-container", "--job", "j1", code=2)["error"])
+        self.assertEqual(self.server.seen, [])
+
+
 class KeyTest(UploadBase):
     def test_no_key_is_a_plain_line_not_an_error(self):
         for name in U.KEYS:
@@ -196,7 +260,7 @@ class KeyTest(UploadBase):
 
     def test_a_wrong_key_is_said(self):
         self.answer("GET", "/integrations", 401, {"msg": f"Invalid API key {POSTIZ_KEY}"})
-        self.answer("GET", "/tools", 401, {})
+        self.answer("GET", "/connected_accounts", 401, {})
         out = self.call("check")
         for option in ("composio", "postiz"):
             self.assertFalse(out[option]["works"])

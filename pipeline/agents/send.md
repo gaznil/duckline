@@ -42,7 +42,7 @@ Send each target once, after the release yes, and write the ledger after every i
    - `manual`: write `<job>/post.md` (copy-ready caption + numbered phone steps), status `handed_off`. The next time
      Duckline is called it asks "Posted?"; yes -> Claude finds the media id -> `sent --status posted --id <id> --at
      <time>` -> then the DM automation.
-   - every automatic route (`composio`, `postiz`; composio: `composio-file` before `sending`, as `PUBLISH.md` says): the
+   - every automatic route (`composio`, `postiz`; composio: `composio-container` before `sending`, as `PUBLISH.md` says): the
      reel's dashboard doc is written as `posting`, never `approved` (a publisher run takes `approved` docs and would
      post it twice). This session publishes it at once: `platforms/<platform>/PUBLISH.md`, status `posted` + id. A doc
      already `approved`: change nothing, send nothing, no `sending`; tell the owner "the publisher will post it, say

@@ -4,12 +4,13 @@
 the owner calls it, never at a session start or in a scheduled run. A finished reel goes out by hand (the default), with
 Composio or with Postiz: `publish_route`, `pipeline/POSTING.md`, `tools/sos/uploaders.py`.
 
-**Not proven yet:** a live run with real maker and critic helpers, and an upload from a computer to Composio or Postiz
-with a real key. Nothing has been posted through it.
+**Proven 25 Dec 2026:** a video from a computer to a hidden Instagram container with a real Composio key
+(`uploaders.py composio-container`). **Not proven yet:** a live run with real maker and critic helpers, a real publish of
+such a container, and anything with Postiz. Nothing has been posted through it.
 
 **Next, in this order:**
-1. The owner gets a free Composio project key; then the test that publishes nothing (`pipeline/POSTING.md`). It passes =
-   his `publish_route` becomes `composio`. Postiz stays as a choice (it costs money).
+1. Done 25 Dec: Composio key, Instagram connected in the key's project, hidden test passed, the owner's route for reels
+   is `composio`. Postiz stays as a choice (it costs money).
 2. The first live run, in a fresh session (new subagents load only at a session start).
 3. The first real reel, then the tweaks it shows.
 
@@ -49,7 +50,8 @@ when it is only text (the Write tool is not affected).
   `INSTAGRAM_GET_POST_STATUS` (`creation_id`; `INSTAGRAM_GET_IG_MEDIA` refuses unpublished containers).
   NOT proven yet: getting a file from the PC to an `s3key`. The test clip was made and staged inside the Composio
   sandbox (`upload_local_file`). The documented PC route is `POST /api/v3.1/files/upload/request` with a Composio
-  project API key, then `PUT` the file. Open question: does the connected session accept an `s3key` made that way?
+  project API key, then `PUT` the file. Answered 25 Dec: the connector refuses such an `s3key` (403, another project); a
+  connection in the key's own project accepts it, and the connector can read the finished container.
 - **0.2 Word clock:** Scribe takes `model_id`, `timestamps_granularity: "word"`, `language_code` (null = auto-detect).
   The reply has `text` + `words`, no segments. `scribe_v2` and the newer `scribe_v3` both cost $0.20 per audio hour
   (v3: 27% fewer errors by their own page). The plan keeps `scribe_v2`; v3 is a one-line config change after a test.
@@ -69,7 +71,7 @@ when it is only text (the Write tool is not affected).
 **0.5 Publish routes**
 | Target | Free official route | Config value |
 |---|---|---|
-| `instagram.reel` | `INSTAGRAM_POST_IG_USER_MEDIA` + `..._PUBLISH` | `manual` until the PC upload in 0.1 is proven, then `composio` |
+| `instagram.reel` | `INSTAGRAM_POST_IG_USER_MEDIA` + `..._PUBLISH` | `manual` by default; `composio` proven up to the hidden container (25 Dec) |
 | `instagram.story` | same tools, `media_type: STORIES` | `manual` until tested |
 | `threads.video` | `THREADS_CREATE_POST` (no account connected) | `manual` |
 | `linkedin.video` | `LINKEDIN_CREATE_VIDEO_POST` | `manual` until tested |

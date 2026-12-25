@@ -3,6 +3,7 @@
   "language": "en",
   "stt": "auto",
   "publish_route": {"instagram.reel": "manual", "*": "manual"},
+  "composio_connections": {"ig-example": "your-composio-connection-id"},
   "postiz_channels": {"ig-example": "your-postiz-channel-id"},
   "targets": ["instagram.reel"],
   "defaults": {"preset": "select", "camera": "faceless", "niche": "free AI tools", "account": "ig-example"},

@@ -32,6 +32,7 @@ DEFAULTS = {
     "voice_file": None,
     "cover_notes": None,
     "publish_route": "manual",
+    "composio_connections": {},
     "postiz_channels": {},
     "targets": ["instagram.reel"],
     "youtube_plan": None,
@@ -128,6 +129,8 @@ CHECKS = {
     "defaults": (lambda v: isinstance(v, dict), 'an object like {"preset": "select"}'),
     "account_styles": (lambda v: isinstance(v, dict) and all(map(_text, v)) and all(map(_text, v.values())),
                        'an object like {"<account id>": "<preset>"}'),
+    "composio_connections": (lambda v: isinstance(v, dict) and all(map(_text, v)) and all(map(_text, v.values())),
+                             'an object like {"<account id>": "<connection id, ca_...>"}'),
     "postiz_channels": (lambda v: isinstance(v, dict) and all(map(_text, v)) and all(map(_text, v.values())),
                         'an object like {"<account id>": "<channel id>"}'),
 }
@@ -254,6 +257,16 @@ def _resolve(key, text, root):
     except RuntimeError:
         raise ConfigError(f"{key} = {text!r}: no home folder for '~', write the full path") from None
     return str(p if p.is_absolute() else root / p)
+
+
+def composio_connection(cfg, account):
+    """The one Instagram connection, in the project of the Composio key, this account posts through. Never guessed."""
+    found = cfg["composio_connections"].get(account)
+    if not found:
+        raise ConfigError(f"account '{account}' has no Composio connection: `python -m tools.sos.uploaders check` lists "
+                          "them. Ask the owner which one is this account, then add it to `composio_connections` in the "
+                          'config file: {"<account id>": "<connection id>"}')
+    return found
 
 
 def postiz_channel(cfg, account):

@@ -517,6 +517,14 @@ def send_plan(job, family=(), now=None, bases=(), cfg=None):
     return plan
 
 
+def require_approved(job, target, bases=()):
+    """Before anything of the reel leaves this computer: the owner's yes is there and still covers exactly this post."""
+    _require_release(job)
+    why = _mismatch(job, target, stamp(job, bases))
+    if why:
+        raise ValueError(why)
+
+
 def require_sending(job, target, route, bases=(), now=None):
     """For a tool that publishes by itself: raises unless the owner said yes to exactly this post and its ledger says
     this target is being sent on this route right now. -> the attempt. A send that is almost CUT_OFF_WAIT old is
