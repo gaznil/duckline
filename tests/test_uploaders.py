@@ -5,10 +5,12 @@ import io
 import json
 import os
 import re
+import ssl
 import sys
 import threading
 import time
 import unittest
+import urllib.error
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -55,7 +57,7 @@ class Fake(BaseHTTPRequestHandler):
 
 
 class UploadBase(StampBase):
-    CFG = {"publish_route": "postiz"}
+    CFG = {"publish_route": "postiz", "postiz_channels": {"ig-example": "ch1", "ig-second": "ch2"}}
 
     def setUp(self):
         super().setUp()
@@ -271,6 +273,21 @@ class DraftTest(UploadBase):
             self.assertEqual(out["outcome"], "nothing_posted")
         self.assertEqual(self.asked("POST", "/posts"), [])
 
+    def test_an_upload_that_is_cut_off_may_be_too_large(self):
+        """A service may close the line in the middle of a file that is too large, before its answer arrives."""
+        for error in (ConnectionResetError(10054, "reset"), ConnectionAbortedError(10053, "aborted"),
+                      BrokenPipeError(32, "pipe"), ssl.SSLEOFError(8, "EOF")):
+            with mock.patch.object(U.OPENER, "open", side_effect=urllib.error.URLError(error)):
+                with self.assertRaisesRegex(U.UploadError, "the file may be too large"):
+                    U._upload(self.mp4)
+                with self.assertRaises(U.UploadError) as caught:            # not a file: nothing to say about its size
+                    U.channels()
+                self.assertNotIn("too large", str(caught.exception))
+        with mock.patch.object(U.OPENER, "open", side_effect=urllib.error.URLError(ConnectionRefusedError(1, "no"))):
+            with self.assertRaises(U.UploadError) as caught:
+                U._upload(self.mp4)
+            self.assertNotIn("too large", str(caught.exception))
+
     def test_an_unfinished_upload_posts_nothing(self):
         for value in ({"id": "f1"}, {"path": "https://x"}, {"id": "f1", "path": "https://x", "status": "processing"}, []):
             self.answer("POST", "/upload", 200, value)
@@ -309,6 +326,42 @@ class NowTest(UploadBase):
         self.assertEqual(saved["post_id"], "p1")
         self.assertEqual(self.sent("posted", "--id", "123", "--attempt", "1")[0], 0)
         self.refuses("is posted", outcome="refused")
+
+    def test_only_the_channel_of_the_jobs_account(self):
+        """One wrong id would put a public post on another account."""
+        self.ready()
+
+        def ask(channel):
+            out = self.call("postiz", self.video, "--channel", channel, "--now", "--job", "j1", code=2)
+            self.assertEqual(out["outcome"], "nothing_posted")
+            for word in ("ig-example", "postiz_channels"):
+                self.assertIn(word, out["error"])
+        ask("ch2")
+        for channels in ({}, {"ig-second": "ch1"}):
+            self.cfg(postiz_channels=channels)
+            ask("ch1")
+        self.assertEqual(self.server.seen, [])                      # said before anything is asked or uploaded
+        self.cfg()
+        self.now()
+
+    def test_a_draft_needs_no_account(self):
+        self.cfg(postiz_channels={})
+        self.assertEqual(self.draft(channel="ch2")["type"], "draft")
+
+    def test_the_send_plan_names_the_channel_or_what_is_missing(self):
+        self.yes(route="postiz")
+        self.assertEqual(run(["send-plan", "j1"])[1]["todo"][0]["channel"], "ch1")
+        self.cfg(postiz_channels={"ig-second": "ch2"})
+        code, out = run(["send-plan", "j1"])
+        self.assertEqual(code, 2)
+        for word in ("ig-example", "postiz_channels", "uploaders check"):
+            self.assertIn(word, out["error"])
+        self.assertNotIn("sent", self.job("j1")["data"])            # said before `sending`
+        self.cfg()
+        self.sent("sending")
+        self.assertEqual(run(["send-plan", "j1"])[1]["verify"][0]["channel"], "ch1")
+        self.cfg(postiz_channels={})                                # a cut-off send is still looked up
+        self.assertIsNone(run(["send-plan", "j1"])[1]["verify"][0]["channel"])
 
     def test_no_job_no_post(self):
         out = self.call("postiz", self.mp4, "--channel", "ch1", "--caption-file", self.text, "--now", code=2)
@@ -436,6 +489,40 @@ class NowTest(UploadBase):
         self.assertEqual(self.now()["post_id"], "p2")
 
 
+class CancelTest(UploadBase):
+    """A no while the post is on its way: what may still go out has to be said."""
+    def cancelled(self, route, *status):
+        self.yes(route=route)
+        for args in status:
+            self.assertEqual(self.sent(*args)[0], 0)
+        code, out = run(["cancel", "j1"])
+        self.assertEqual((code, out["status"]), (0, "cancelled"))
+        return out.get("tell_owner", "")
+
+    def test_a_post_that_waits_in_postiz(self):
+        told = self.cancelled("postiz", ("sending",))
+        for word in ("can still go out", "Postiz", "calendar", "delete", "Instagram"):
+            self.assertIn(word, told)
+
+    def test_a_composio_post(self):
+        told = self.cancelled("composio", ("sending",))
+        self.assertIn("Look on Instagram", told)
+        self.assertNotIn("Postiz", told)
+
+    def test_nothing_on_its_way_nothing_to_say(self):
+        self.assertEqual(self.cancelled("postiz"), "")
+        self.assertEqual(self.cancelled("postiz", ("sending",), ("failed", "--attempt", "1")), "")
+        self.assertEqual(self.cancelled("manual", ("sending",)), "")
+
+    def test_the_youtube_line_is_kept_beside_it(self):
+        self.yes(REEL, "youtube.hub", route="postiz")
+        self.sent("sending")
+        with mock.patch("tools.pipeline.cli._stop_youtube", return_value={"tell_owner": "About YouTube."}):
+            told = run(["cancel", "j1"])[1]["tell_owner"]
+        self.assertIn("Postiz", told)
+        self.assertIn("About YouTube.", told)
+
+
 class StatusTest(UploadBase):
     POST = {"id": "p1", "content": "<p>R&amp;D</p><p>#a</p>", "state": "PUBLISHED", "releaseId": "17900000000000001",
             "releaseURL": "https://www.instagram.com/reel/x/", "error": None, "note": None,
@@ -474,6 +561,27 @@ class StatusTest(UploadBase):
         out = self.call("postiz-status", "--channel", "ch1")
         self.assertEqual([(p["post_id"], p["text"]) for p in out["posts"]], [("p1", "R&D #a")])
 
+    def test_it_looks_back_a_month_and_says_so(self):
+        """The owner may call Pipling days after a send without an answer: the post still waits in Postiz."""
+        for argv in (("--channel", "ch1"), ("p9",)):
+            self.server.seen.clear()
+            self.posts()
+            out = self.call("postiz-status", *argv)
+            start = re.search(r"startDate=(\d{4}-\d\d-\d\d)", self.server.seen[0]["query"])[1]
+            days = datetime.now(timezone.utc).date() - datetime.fromisoformat(start).date()
+            self.assertEqual(days.days, 30)
+            self.assertIn("last 30 days", out["looked"])
+            self.assertNotIn("page=", self.server.seen[0]["query"])  # without it every post is in the answer
+            self.assertNotIn("cut_short", out)
+
+    def test_a_list_that_may_be_cut_short_is_not_an_absence(self):
+        self.posts(*({"id": f"q{n}"} for n in range(100)))
+        out = self.call("postiz-status", "p9")
+        self.assertEqual(out["state"], "unclear")
+        self.assertIn("may be missing", out["cut_short"])
+        self.assertIn("may be missing", self.call("postiz-status", "--channel", "ch1")["cut_short"])
+        self.assertEqual(self.call("postiz-status", "q7")["state"], "PUBLISHED")
+
 
 class DocsTest(unittest.TestCase):
     def test_every_command_the_texts_name_exists(self):
@@ -488,6 +596,17 @@ class DocsTest(unittest.TestCase):
                 for flag in re.findall(r"--[a-z-]+", rest):
                     self.assertIn(flag, subs[name], f"{rel}: {name}")
         self.assertGreater(found, 5)
+
+    def test_the_texts_have_a_way_out_and_the_order_of_a_send(self):
+        def text(*rel):
+            return " ".join(ROOT.joinpath(*rel).read_text(encoding="utf-8").split())
+        for words in ("`QUEUE` or `DRAFT` = not absent", "delete the post", "AND it is not on Instagram", "`tell_owner`",
+                      "`postiz_channels`", "last 30 days"):
+            self.assertIn(words, text("pipeline", "agents", "send.md"))
+        self.assertIn("delete the post yourself", text("pipeline", "POSTING.md"))
+        for words in ("upload the file BEFORE the ledger says `sending`", "Right before EVERY publish call", "`not_before`"):
+            self.assertIn(words, text("platforms", "instagram", "PUBLISH.md"))
+        self.assertNotIn("postizChannelId", text("docs", "DATA.md") + text("pipeline", "agents", "send.md"))
 
     def test_the_texts_say_what_is_not_proven_and_what_it_costs(self):
         text = " ".join((ROOT / "pipeline" / "POSTING.md").read_text(encoding="utf-8").split())

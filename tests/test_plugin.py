@@ -32,6 +32,9 @@ class PluginManifestTest(unittest.TestCase):
 
     def test_the_command_loads_the_pipeline_skill(self):
         text = (ROOT / ".claude" / "commands" / "pipling.md").read_text(encoding="utf-8")
+        self.assertIn("\ndisable-model-invocation: true\n", text.split("---")[1])     # only the owner starts it
+        skill = (ROOT / ".claude" / "skills" / "sos-pipeline" / "SKILL.md").read_text(encoding="utf-8")
+        self.assertNotIn("disable-model-invocation", skill)                 # a spoken "Pipling" still works
         for words in ("`sos-pipeline`", "$ARGUMENTS", "resume"):
             self.assertIn(words, text)
 

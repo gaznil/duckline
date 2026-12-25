@@ -21,8 +21,8 @@ ALLOWED_CLI = ("presets", "where", "check", "winners", "doctor", "--help", "-h")
 # the CLI being run (module or file), not directly followed by an allowed word
 CLI_DENY = re.compile(r"pipeline(?:\.cli(?![\w-])|/cli\.py(?![\w-]))(?![ \t]+(?:%s)(?![\w.=-]))"
                       % "|".join(ALLOWED_CLI))
-CODE_DENY = re.compile(r"tools[./]+sos(?![\w-])|yt_upload|uploaders\.py|from\s+tools(?:\s+import|\.(?:pipeline|sos)\b)|"
-                       r"import\s+tools\.|-m\s+(?:pip|uv)(?![\w-])")
+CODE_DENY = re.compile(r"tools[./]+sos(?![\w-])|yt_upload|(?<![A-Za-z0-9])uploaders(?![A-Za-z0-9])|"
+                       r"from\s+tools(?:\s+import|\.(?:pipeline|sos)\b)|import\s+tools\.|-m\s+(?:pip|uv)(?![\w-])")
 # secrets files and the environment that holds keys; the words "token" or "API key" in a text are fine
 SECRET = re.compile(r"(?i:\.env(?:rc)?(?![A-Za-z0-9_])(?!\.example(?![\w-]))|\.social-os(?![\w-])|client_secret|"
                     r"(?<![\w-])token\.json|yt_uploaded|(?<!\w)\.ssh(?![\w-])|(?<!\w)env:|"

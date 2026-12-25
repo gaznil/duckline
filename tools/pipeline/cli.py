@@ -534,7 +534,7 @@ def _send_plan(args, ctx):
     job = ctx.open(args.job)
     warnings = []
     sent = _family(ctx, job, warnings)
-    plan = P.send_plan(job, sent, bases=_file_bases(ctx, args.job))
+    plan = P.send_plan(job, sent, bases=_file_bases(ctx, args.job), cfg=ctx.cfg)
     _out({**plan, **({"already_sent": sent} if sent else {}), **({"warnings": warnings} if warnings else {})})
     return 0
 
@@ -897,7 +897,12 @@ def run(args, root, ctx=None):
         def do(job):
             J.cancel(job)
             return {"status": job["status"]}
-        return _mutate(ctx, args.job, do, after=lambda job: _stop_youtube(ctx, job, J.hub_status(job)))
+
+        def after(job):
+            out = _stop_youtube(ctx, job, J.hub_status(job))
+            tell = [t for t in (P.still_on_its_way(job), out.get("tell_owner")) if t]
+            return {**out, **({"tell_owner": "\n".join(tell)} if tell else {})}
+        return _mutate(ctx, args.job, do, after=after)
     elif args.cmd == "style":
         def do(job):
             J.ensure_can_switch(job)                    # a job that cannot switch is never asked about

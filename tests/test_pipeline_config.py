@@ -60,6 +60,19 @@ class ConfigTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "postiz posts only instagram.reel.*'facebook.reel' another route"):
             C.load_config(self.root)
 
+    def test_postiz_channels_name_one_channel_per_account(self):
+        self.assertEqual(C.load_config(self.root)["postiz_channels"], {})
+        self.write({"postiz_channels": {"ig-example": "ch1"}})
+        cfg = C.load_config(self.root)
+        self.assertEqual(C.postiz_channel(cfg, "ig-example"), "ch1")
+        for account in ("other", None):
+            with self.assertRaisesRegex(ValueError, "postiz_channels"):
+                C.postiz_channel(cfg, account)
+        for bad in ([], "ch1", {"ig-example": ""}, {"": "ch1"}, {"ig-example": None}, {"ig-example": 5}):
+            self.write({"postiz_channels": bad})
+            with self.assertRaisesRegex(ValueError, "postiz_channels must be"):
+                C.load_config(self.root)
+
     def test_no_direct_route_youtube_goes_through_the_hub(self):                      # E5
         self.write({"publish_route": {"youtube.short": "direct"}})
         with self.assertRaises(C.ConfigError):

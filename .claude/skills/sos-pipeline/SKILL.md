@@ -119,13 +119,12 @@ the end. New session: read `job.json` (release text = `data.release.message`).
 
 ## Edit style and posting route
 Say "edit style" (= preset) to the owner. A subagent never chooses it. Unclear which: ask, naming the ready ones.
-- "switch to X" / "use X for this one" -> `cli style <job> <X>` (this reel only, back to the stills; refused once
-  posted: `--from-job`). "from now on X" (X must be `ready`) -> also config `account_styles["<account>"]` (no account on
-  the job: `defaults.account` if set, else `defaults.preset`), and `cli style` if this reel should change too.
-- "post with postiz / composio / by hand" -> config `publish_route`: an object, `instagram.reel` = that route, other
-  entries kept (a plain value becomes `"*"`). Say it holds from now on. Packaged job: `cli reject <job> release --to
-  package --notes "<their words>"`; the new release message needs its own yes. Refused = already sent: it stays. Check
-  the keys, or test without posting: `pipeline/POSTING.md`.
+- "switch to X" / "use X for this one" -> `cli style <job> <X>` (this reel only; refused once posted: `--from-job`).
+  "from now on X" (X is `ready`) -> also config `account_styles["<account>"]` (no account: `defaults.account` if set,
+  else `defaults.preset`), and `cli style` if this reel should change too.
+- "post with postiz / composio / by hand" -> config `publish_route`, an object: `instagram.reel` = that route, the rest
+  kept (plain value = `"*"`). Say it holds from now on. Packaged: `cli reject <job> release --to package --notes "<their
+  words>"`; the new release message needs its own yes. Refused = already sent. Tests: `pipeline/POSTING.md`.
 
 ## Send (only after the release yes)
 `pipeline/agents/send.md` holds the send rules (attempt numbers, `verify`, `ask`, DM, Hub): follow it. `cli send-plan
@@ -139,17 +138,18 @@ id>`, then `cli set <job> postId=<job id>`). It stops a second import.
   `approved`, `posting` or `posted`: change nothing and send nothing, no `sending` is written. `approved` = tell the
   owner "the publisher will post it, say 'publish' if it has not gone out". `posted`, now or later: `cli sent ...
   --status posted --id <platformPostId>`. `posting`: Cut off.
-- Then `cli sent ... --status sending`, then ONE write: `accountId` (`data.account`), `platform: "instagram"`, `format:
-  "reel"`, `title: ""`, `caption` (`data.post.caption`), `source: "pipeline"`, `captionHash` = `cli caption-hash <job>`,
-  `status` = its `dashboard_status`. Automatic (`composio`, `postiz`): `plannedAt` and `approvedAt` = now, `approvedBy:
-  "chat"`, composio `mediaUrls` (staged video), `thumbnailUrl` = an https `data.post.cover`. Always set `updatedAt`.
+- Then (composio: `composio-file` first) `cli sent ... --status sending`, then ONE write: `accountId` (`data.account`),
+  `platform: "instagram"`, `format: "reel"`, `title: ""`, `caption` (`data.post.caption`), `source: "pipeline"`,
+  `captionHash` = `cli caption-hash <job>`, `status` = its `dashboard_status`. Automatic (`composio`, `postiz`):
+  `plannedAt` and `approvedAt` = now, `approvedBy: "chat"`, composio `mediaUrls` = `[]` (it is an `s3key`),
+  `thumbnailUrl` = an https `data.post.cover`. Always set `updatedAt`.
 - Automatic routes: that status is `posting`, never `approved` (a publisher run would send it too). Publish it now in
   this session: `platforms/instagram/PUBLISH.md` (steps 3, 4 and 7 of `sos-publish`, this doc only; postiz: its own part
   there). An error answer (postiz: `nothing_posted`) = `cli sent ... --status failed --attempt N` + `status: "failed"`.
-- **Cut off** (automatic routes: a `verify` item, postiz `unknown`, or a doc already `posting` while the ledger says
-  anything but `posted`): the card's rule. Look it up. Found = `--status posted --id`. Not found = wait until
-  `not_before`, ask its `ask_owner`, send only on yes. No = `cli cancel <job>` after they confirm, doc `status:
-  "rejected"` (never `failed`).
+- **Cut off** (automatic: a `verify` item, postiz `unknown`, or a doc already `posting`, the ledger anything but
+  `posted`): the card's rule. Look it up (waits in Postiz: its way out). Found = `--status posted --id`. Not found =
+  wait until `not_before`, ask its `ask_owner`, send only on yes. No = `cli cancel <job>` after they confirm, doc
+  `status: "rejected"` (never `failed`).
 - After every `posted`: the same doc (missing: create it with the fields above) gets `status: "posted"`, `postedAt` and
   `platformPostId` when known. `cli sent` printed `tell_owner` (the cover to set by hand) = pass it on.
 

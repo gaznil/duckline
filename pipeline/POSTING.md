@@ -1,13 +1,13 @@
 # Three ways to post
-Pipling can hand you a finished reel to post yourself, or post it for you after your yes. You choose the way, and you can
-change it at any time.
+Pipling can hand you a finished reel to post yourself, or post it for you after your yes. You choose the way, and you
+can change it at any time.
 
 **Not tested yet:** sending a video from your computer to Composio or to Postiz has not been tested yet, with either
 one. Everything below comes from their public documentation. Do the test that publishes nothing first.
 
 | | By hand (`manual`, the default) | Composio (`composio`) | Postiz (`postiz`) |
 |---|---|---|---|
-| Cost | nothing | nothing on the free plan: 100,000 calls a month (checked 24 Dec 2026) | from $29 a month after a 7-day free trial, no free plan (checked 25 Dec 2026 on postiz.com/pricing). The trial asks for a card and charges it on day 7 unless you cancel. The software is free if you run it yourself, but that needs a server and your own Meta app |
+| Cost | nothing | nothing on the free plan: 100,000 calls a month (checked 24 Dec 2026) | from $29 a month after a 7-day free trial, no free plan (checked 25 Dec 2026 on postiz.com/pricing). The trial may ask for a card: look at what it charges, and when, before you start it. The software is free if you run it yourself, but that needs a server and your own Meta app |
 | You do | post it in the app: Pipling gives you the video, the caption and the steps | one yes | one yes |
 | Cover | you pick it in the app | only a cover with a public https address. A cover file on your computer: you set it in the app after the post | not possible: you set it in the app after the post |
 | AI label | you switch it on in the app | set for you | set for you |
@@ -17,6 +17,10 @@ one. Everything below comes from their public documentation. Do the test that pu
 Your yes works the same way everywhere: Pipling shows the exact post, you say yes, and only that post goes out. If the
 connection breaks while it is posting, Pipling looks it up first and asks you before it tries again, so nothing goes out
 twice.
+
+**A post that hangs in Postiz.** Sometimes a post can stay waiting there. If it still waits after 15 minutes, or you
+want to stop it: open the calendar in Postiz and delete the post yourself, then tell Claude. Saying "cancel" to Pipling
+stops the job, but it cannot take back a post Postiz already has; Pipling then reminds you to look there.
 
 ## The key
 Composio and Postiz each need a key for uploads from your computer. A key is like a password: never type it in the chat
@@ -28,8 +32,8 @@ and never put it in a file. On Windows:
 
 On macOS and Linux: `export` it in your shell profile.
 
-Then say "Pipling, check the posting keys". Claude runs `python -m tools.sos.uploaders check`: it says for each option if
-a key is set, if it works, and which Instagram channels Postiz has. It never shows a key.
+Then say "Pipling, check the posting keys". Claude runs `python -m tools.sos.uploaders check`: it says for each option
+if a key is set, if it works, and which Instagram channels Postiz has. It never shows a key.
 
 ## Composio
 You need an Instagram Creator or Business account.
@@ -40,8 +44,8 @@ You need an Instagram Creator or Business account.
 3. Save it as `COMPOSIO_API_KEY` (see "The key").
 
 **Test, publishes nothing.** Say: "Pipling, test the Composio upload with <path to any short MP4>, do not publish".
-Claude uploads the file (`python -m tools.sos.uploaders composio-file <mp4>`), makes a hidden container (Instagram's name
-for a post that is prepared but not published) and waits until Instagram says it is finished. Then it stops. The
+Claude uploads the file (`python -m tools.sos.uploaders composio-file <mp4>`), makes a hidden container (Instagram's
+name for a post that is prepared but not published) and waits until Instagram says it is finished. Then it stops. The
 container is never published, nobody can see it, and it expires after about 24 hours.
 
 ## Postiz
@@ -52,8 +56,9 @@ You need an Instagram Creator or Business account.
 3. Open Settings, then "Developers", and look for your API key. Copy it.
 4. Save it as `POSTIZ_API_KEY` (see "The key").
 5. Your own server only: also save `POSTIZ_URL` = `https://<your server>/api/public/v1`.
-6. Say "Pipling, check the posting keys" and tell Claude which channel belongs to which account. It saves the channel's
-   id with the account.
+6. Say "Pipling, check the posting keys" and tell Claude which channel belongs to which account. It
+   writes that into your config file (`postiz_channels`). A reel then goes only to the channel of its own account; an
+   account without a channel there does not post.
 
 **Test, publishes nothing.** Say: "Pipling, make a Postiz draft with <path to any short MP4>". Claude writes a test
 caption and runs `python -m tools.sos.uploaders postiz <mp4> --channel <id> --caption-file <txt> --draft`. A draft stays

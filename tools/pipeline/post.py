@@ -12,7 +12,7 @@ import json
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from tools.pipeline.config import AUTO_ROUTES, parse_tz, route_for
+from tools.pipeline.config import AUTO_ROUTES, parse_tz, postiz_channel, route_for
 from tools.pipeline.job import HUB, STOPPED, hub_status, parse_dt
 from tools.pipeline.yt_slot import fresh_slot
 
@@ -415,6 +415,22 @@ def _auto(job, target):
     return target not in (HUB, DM) and any(t["target"] == target and t["route"] in AUTO_ROUTES for t in _targets(job))
 
 
+ON_ITS_WAY = {
+    "postiz": "The {name} was handed to Postiz when you stopped it, so it can still go out. Open the calendar in Postiz: "
+              "if the post is there and not published yet, delete it. Then look on Instagram: if it is there and you do "
+              "not want it, delete it in the app",
+    "composio": "The {name} was being posted when you stopped it, so it may be out. Look on Instagram now and again in "
+                "15 minutes: if it is there and you do not want it, delete it in the app"}
+
+
+def still_on_its_way(job):
+    """What the owner has to do after a no while an automatic send has no known end (`sending`). None = nothing."""
+    routes = {t["target"]: t["route"] for t in (job["data"].get("post") or {}).get("targets") or []}
+    return "\n".join(ON_ITS_WAY[routes[s["target"]]].format(name=s["target"].replace(".", " "))
+                     for s in job["data"].get("sent") or []
+                     if s.get("status") == "sending" and routes.get(s.get("target")) in ON_ITS_WAY) or None
+
+
 def _wait_until(entry, now):
     """When a cut-off send may be looked at again. None = no readable past time: nothing to wait for."""
     try:
@@ -432,7 +448,7 @@ def _resend_question(job, target, unknown):
             "Post it now?")
 
 
-def send_plan(job, family=(), now=None, bases=()):
+def send_plan(job, family=(), now=None, bases=(), cfg=None):
     """{"todo": targets to send now, "verify": targets left 'sending' by a crash: look the post up on the
     platform first (posted -> `sent --status posted --id`), never send them blind again (E11); each carries the
     `attempt` to give back to mark_sent when it is not there,
@@ -447,7 +463,9 @@ def send_plan(job, family=(), now=None, bases=()):
     session publishes it at once), `handed_off` on any other. Never `approved`: a publisher run takes `approved`
     docs and would send the reel a second time (F3). `verify` items carry none and say
     `"dashboard": "do not write"`: nothing may be written for them before they are looked up. An automatic one also
-    carries `ask_owner` (the question to ask when it is not found) and `not_before` (when to ask it)."""
+    carries `ask_owner` (the question to ask when it is not found) and `not_before` (when to ask it).
+    With cfg, items on the postiz route carry `channel`, the one of the job's account; to send one without a channel
+    raises, so the owner hears it before anything is marked `sending`."""
     targets = _targets(job)
     _require_release(job)
     _refuse_stopped(job)
@@ -481,6 +499,9 @@ def send_plan(job, family=(), now=None, bases=()):
         if old[t["target"]] and not verify:                 # a cut-off send is still looked up
             plan.setdefault("changed", []).append({**item, "why": old[t["target"]]})
             continue
+        if cfg and t["route"] == "postiz":
+            account = job["data"].get("account")
+            item["channel"] = cfg["postiz_channels"].get(account) if verify else postiz_channel(cfg, account)
         unknown = [] if verify else unknown_sends(job, t["target"], family, ledger.get(t["target"]))
         if unknown:
             plan.setdefault("ask", []).append({**item, "earlier": unknown})

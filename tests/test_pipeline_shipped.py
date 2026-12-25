@@ -201,6 +201,7 @@ class GuardFenceTest(unittest.TestCase):
                     'c"ur"l x', "python -m tools.sos.cli publish", "python tools/sos/cli.py publish",
                     r"python tools\sos\yt_upload.py x", "postiz x", "python -m tools.sos.uploaders check",
                     r"python tools\sos\uploaders.py check", "cd tools/sos && python uploaders.py check",
+                    "PYTHONPATH=tools python -m sos.uploaders check", "cd tools/sos; python -m uploaders check",
                     "echo $COMPOSIO_API_KEY", "echo $env:POSTIZ_API_KEY"):
             self.assertIsNotNone(self.bash(cmd), cmd)
         for cmd in ("git status", "echo high enough", "ls ./confirm", "python .claude/skills/ig-reel/beats.py s.txt"):

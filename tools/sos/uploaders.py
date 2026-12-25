@@ -13,9 +13,10 @@ Commands (python -m tools.sos.uploaders ...):
                               a draft inside Postiz. Publishes nothing
   postiz VIDEO.mp4 --channel ID [--caption-file TEXT.txt] --now --job JOB
                               publishes, only for a job of the pipeline that is sending its reel this minute and only
-                              what its release yes covers (video, caption and AI label are checked against the job)
+                              what its release yes covers: video, caption, AI label, and the channel of the job's
+                              account (config `postiz_channels`)
   postiz-status POST_ID       what became of a post ("not found" is an answer, not an error)
-  postiz-status --channel ID  the posts of the last day on that channel, for when no post id came back
+  postiz-status --channel ID  the posts of the last 30 days on that channel, for when no post id came back
 
 A post is never sent twice by itself. An error of `postiz` carries "outcome": "nothing_posted" (the service said no, or it
 was never asked), "refused" (the job is not being sent by this call; an earlier call may have posted) or "unknown" (no
@@ -28,6 +29,7 @@ import http.client
 import json
 import os
 import re
+import ssl
 import sys
 import urllib.error
 import urllib.parse
@@ -38,7 +40,7 @@ from pathlib import Path
 
 from tools.pipeline import job as J
 from tools.pipeline import post as P
-from tools.pipeline.config import load_config
+from tools.pipeline.config import load_config, postiz_channel
 
 ROOT = Path(__file__).resolve().parents[2]
 COMPOSIO = "https://backend.composio.dev/api/v3.1"
@@ -46,6 +48,7 @@ POSTIZ = "https://api.postiz.com/public/v1"
 KEYS = ("COMPOSIO_API_KEY", "POSTIZ_API_KEY")
 INSTAGRAM = ("instagram", "instagram-standalone")       # Postiz' names for the two ways to connect an account
 REEL = "instagram.reel"
+LOOK_BACK, PAGE = 30, 100                               # days; Postiz' page size, if it ever cuts a list
 CHUNK = 1024 * 1024                                     # files are read and sent in pieces, never whole
 UPLOAD_TIMEOUT, ANSWER_TIMEOUT = 120, 60                # seconds without a sign of life, not for the whole upload
 WHY = {401: "the key is wrong or no longer valid", 403: "this key may not do that",
@@ -145,7 +148,12 @@ def request(who, method, url, headers=None, data=None, timeout=None, quiet=False
                           unknown=not 400 <= e.code < 500 or e.code == 408) from None
     except (OSError, http.client.HTTPException) as e:   # URLError and timeouts are OSError
         reason = getattr(e, "reason", None) or e
-        raise UploadError(f"no clear answer from {who} ({reason.__class__.__name__}: {reason})", unknown=True) from None
+        # a service that refuses a large file may close the line before its answer arrives
+        cut = data is not None and not isinstance(data, bytes) and isinstance(
+            reason, (ConnectionResetError, ConnectionAbortedError, BrokenPipeError, ssl.SSLEOFError))
+        raise UploadError(f"no clear answer from {who} ({reason.__class__.__name__}: {reason})"
+                          + (": the upload was cut off, the file may be too large for this service" if cut else ""),
+                          unknown=True) from None
 
 
 def _json(who, raw):
@@ -270,7 +278,8 @@ class Release:
     """The job behind `--now`: may its reel go out right now, and only once per attempt?"""
     def __init__(self, job_id):
         try:
-            self.path = Path(load_config(ROOT)["jobs_dir"]) / J.check_id(job_id) / "job.json"
+            self.cfg = load_config(ROOT)
+            self.path = Path(self.cfg["jobs_dir"]) / J.check_id(job_id) / "job.json"
         except ValueError as e:
             raise Refused(str(e)) from None
         self.check()
@@ -286,10 +295,18 @@ class Release:
         except ValueError as e:
             raise Refused(str(e)) from None
         self.post, self.stamp = job["data"]["post"], job["history"]["release"]["stamp"]
+        self.account = job["data"].get("account")
 
     def mark(self, attempt=None):
         """The file that says this attempt has asked Postiz to publish."""
         return self.path.parent / f"postiz-{REEL}-a{attempt or self.attempt}.json"
+
+    def goes_to(self, wanted):
+        """The yes names an account: only its own channel."""
+        own = postiz_channel(self.cfg, self.account)
+        if wanted != own:
+            raise UploadError(f"--channel {wanted} is not the channel of this job's account '{self.account}': "
+                              f"`postiz_channels` in the config file says {own}")
 
     def covers(self, path, caption, ai):
         with open(path, "rb") as f:
@@ -326,6 +343,7 @@ def postiz_post(args):
     text = Path(args.caption_file).read_text(encoding="utf-8-sig") if args.caption_file else None
     release = args.release = Release(args.job) if args.now else None
     if release:
+        release.goes_to(args.channel)
         release.covers(path, text, args.ai)
         text = release.post["caption"]
     ai = release.post["ai_disclosure"]["needed"] if release else args.ai
@@ -355,15 +373,21 @@ def postiz_post(args):
     return result
 
 
-def _posts(days):
+def _posts():
+    """-> (the posts of the last LOOK_BACK days, how far this looked). Without `page` Postiz answers with every post of
+    the range; exactly one page or more in full pages may be a cut list all the same, and then nothing is "not there"."""
     now = datetime.now(timezone.utc)
-    span = {k: f"{t:%Y-%m-%dT%H:%M:%S}.000Z" for k, t in (("startDate", now - timedelta(days=days)),
+    span = {k: f"{t:%Y-%m-%dT%H:%M:%S}.000Z" for k, t in (("startDate", now - timedelta(days=LOOK_BACK)),
                                                           ("endDate", now + timedelta(days=1)))}
     answer = postiz("GET", "/posts?" + urllib.parse.urlencode(span))
     found = answer.get("posts") if isinstance(answer, dict) else None
     if not isinstance(found, list) or not all(isinstance(p, dict) for p in found):
         raise UploadError("Postiz did not answer with a list of posts")
-    return found
+    looked = {"looked": f"the posts of the last {LOOK_BACK} days"}
+    if found and len(found) % PAGE == 0:
+        looked["cut_short"] = (f"Postiz answered with exactly {len(found)} posts, so some may be missing: look in "
+                               "its calendar")
+    return found, looked
 
 
 def _state(p):
@@ -373,21 +397,23 @@ def _state(p):
     out = {"post_id": p.get("id"), "state": p.get("state"), "media_id": ref if known else None,
            "url": p.get("releaseURL") or None, "error": p.get("error"), "note": p.get("note")}
     if p.get("state") == "PUBLISHED" and not known:
-        out["media_id_why"] = f"Postiz gives no Instagram id for it (releaseId: {ref!r}): find it by the link or the caption"
+        out["media_id_why"] = (f"Postiz gives no Instagram id for it (releaseId: {ref!r}): find it by the link or "
+                               "the caption")
     return out
 
 
 def postiz_status(args):
     if bool(args.post_id) == bool(args.channel):
         raise UploadError("give a post id, or --channel <id>")
+    found, looked = _posts()
     if args.channel:
         rows = [{**_state(p), "publish_date": p.get("publishDate"),
                  "text": " ".join(html.unescape(re.sub(r"<[^>]*>", " ", p.get("content") or "")).split())[:80]}
-                for p in _posts(1) if (p.get("integration") or {}).get("id") == args.channel]
-        return {"channel": args.channel, "posts": rows}
-    found = next((p for p in _posts(30) if p.get("id") == args.post_id), None)
-    return _state(found) if found else {"post_id": args.post_id, "state": "not found",
-                                        "looked": "the posts of the last 30 days"}
+                for p in found if (p.get("integration") or {}).get("id") == args.channel]
+        return {"channel": args.channel, "posts": rows, **looked}
+    mine = next((p for p in found if p.get("id") == args.post_id), None)
+    return _state(mine) if mine else {
+        "post_id": args.post_id, "state": "unclear" if "cut_short" in looked else "not found", **looked}
 
 
 # ---------- check ----------

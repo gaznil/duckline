@@ -1,6 +1,7 @@
 ---
 description: Run Pipling, the content pipeline (daily reel, a topic, setup, a job id; nothing = where are we)
 argument-hint: "[daily reel | a topic | setup | <job id>]"
+disable-model-invocation: true
 ---
 The owner called Pipling. Load the `sos-pipeline` skill and run it with: $ARGUMENTS
 

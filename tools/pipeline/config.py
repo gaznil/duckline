@@ -32,6 +32,7 @@ DEFAULTS = {
     "voice_file": None,
     "cover_notes": None,
     "publish_route": "manual",
+    "postiz_channels": {},
     "targets": ["instagram.reel"],
     "youtube_plan": None,
     "daily_workflow": "faceless-reel",
@@ -127,6 +128,8 @@ CHECKS = {
     "defaults": (lambda v: isinstance(v, dict), 'an object like {"preset": "select"}'),
     "account_styles": (lambda v: isinstance(v, dict) and all(map(_text, v)) and all(map(_text, v.values())),
                        'an object like {"<account id>": "<preset>"}'),
+    "postiz_channels": (lambda v: isinstance(v, dict) and all(map(_text, v)) and all(map(_text, v.values())),
+                        'an object like {"<account id>": "<channel id>"}'),
 }
 
 
@@ -251,3 +254,13 @@ def _resolve(key, text, root):
     except RuntimeError:
         raise ConfigError(f"{key} = {text!r}: no home folder for '~', write the full path") from None
     return str(p if p.is_absolute() else root / p)
+
+
+def postiz_channel(cfg, account):
+    """The one Postiz channel this account posts to. Never guessed: a wrong one is a public post on another account."""
+    found = cfg["postiz_channels"].get(account)
+    if not found:
+        raise ConfigError(f"account '{account}' has no Postiz channel: `python -m tools.sos.uploaders check` lists them. "
+                          "Ask the owner which one is this account, then add it to `postiz_channels` in the config file: "
+                          '{"<account id>": "<channel id>"}')
+    return found

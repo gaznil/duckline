@@ -42,16 +42,18 @@ Send each target once, after the release yes, and write the ledger after every i
    - `manual`: write `<job>/post.md` (copy-ready caption + numbered phone steps), status `handed_off`. The next time
      Pipling is called it asks "Posted?"; yes -> Claude finds the media id -> `sent --status posted --id <id> --at
      <time>` -> then the DM automation.
-   - every automatic route (`composio`, `postiz`): the reel's dashboard doc is written as `posting`, never `approved` (a
-     publisher run takes `approved` docs and would post it twice). This session publishes it at once:
-     `platforms/<platform>/PUBLISH.md`, status `posted` + id. A doc already `approved`: change nothing, send nothing, no
-     `sending`; tell the owner "the publisher will post it, say 'publish' if it has not gone out", and record `posted`
-     once the doc says so. A `tell_owner` line after `posted` = pass it on.
-   - `postiz` (Instagram reels only): the channel = `postizChannelId` of the job's account (docs/DATA.md; no dashboard:
-     ask). None: `python -m tools.sos.uploaders check` lists them, ask the owner which one is this account and save it;
-     never pick it yourself, also when there is only one. All that comes BEFORE `sending`, because the command refuses a
-     `sending` older than 13 minutes. Then `python -m tools.sos.uploaders postiz <data.post.video> --channel <id> --now
-     --job <job>`: it takes caption and AI label from the job and posts once per attempt. Its answer:
+   - every automatic route (`composio`, `postiz`; composio: `composio-file` before `sending`, as `PUBLISH.md` says): the
+     reel's dashboard doc is written as `posting`, never `approved` (a publisher run takes `approved` docs and would
+     post it twice). This session publishes it at once: `platforms/<platform>/PUBLISH.md`, status `posted` + id. A doc
+     already `approved`: change nothing, send nothing, no `sending`; tell the owner "the publisher will post it, say
+     'publish' if it has not gone out", and record `posted` once the doc says so. A `tell_owner` line after `posted` =
+     pass it on.
+   - `postiz` (Instagram reels only): `send-plan` gives the item its `channel`, the one config `postiz_channels` names
+     for the job's account. It refuses when there is none: `python -m tools.sos.uploaders check` lists the channels, ask
+     the owner which one is this account and write it there; never pick it yourself, also when there is only one. All
+     that comes BEFORE `sending`, because the command refuses a `sending` older than 13 minutes (and every channel but
+     this one). Then `python -m tools.sos.uploaders postiz <data.post.video> --channel <id> --now --job <job>`: it takes
+     caption and AI label from the job and posts once per attempt. Its answer:
      - `post_id` -> `python -m tools.sos.uploaders postiz-status <post_id>` every 30 seconds, for up to 10 minutes.
        `PUBLISHED` with a `media_id` = `sent --status posted --id <media_id>`. `PUBLISHED` without one: find the media
        id by its `url` or the caption (Composio read); none findable = `posted` without an id, ask "Paste the reel's
@@ -63,8 +65,13 @@ Send each target once, after the release yes, and write the ledger after every i
      - `"outcome": "unknown"` = leave it `sending`, never run it again: it is a `verify` item now.
      Looking up a `verify` item: `postiz-<target>-a<N>.json` in the job folder holds the `post_id` when there was one
      (`postiz-status <post_id>`); else `python -m tools.sos.uploaders postiz-status --channel <id>` lists the posts of
-     the last day: compare the text. Then look on Instagram. In Postiz and still `QUEUE` = not absent: wait, never send
-     it again.
+     the last 30 days: compare the text. Then look on Instagram. `unclear`, `cut_short`, or a `sending` older than 30
+     days: the owner looks in the Postiz calendar.
+     Still `QUEUE` or `DRAFT` = not absent: never send it again. After 15 minutes, or when the owner says stop: ask them
+     to open the calendar in Postiz and delete the post (never do it for them). Only when `postiz-status` says `not
+     found` (or the list no longer has it) AND it is not on Instagram does it count as absent: go on as in step 1, or
+     `cli cancel <job>`.
+     `cancel` of a job whose reel is still `sending` prints `tell_owner`: pass it on, the post can still go out.
    - `youtube.hub` (only when config `youtube_plan` is set): the Posting Hub owns YouTube; `pipeline/youtube.md`
      uploads. `cli yt-slot --job <job> --write` adds the fresh item (send-plan's `item`, `source: "pipeline"`) first in
      the plan, then the dashboard: the piece is the item's `piece`; set `pieceId` = it on the reel's doc (no second
