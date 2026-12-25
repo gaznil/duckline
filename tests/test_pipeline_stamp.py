@@ -1,0 +1,225 @@
+"""The owner's yes belongs to exactly the post that was shown: text, files, targets and account. A change after the
+release message needs a new message; what really happened can always be recorded."""
+import json
+import sys
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from test_pipeline_cli_tools import Base, post, run  # noqa: E402
+
+REEL, HUB, DM = "instagram.reel", "youtube.hub", "dm.automation"
+BACK = "reject j1 release --to release"
+
+
+class StampBase(Base):
+    def make(self, *targets, account="ig-example", route="manual", **over):
+        """A job at its release step, with real files behind it."""
+        folder = self.d / "jobs" / "j1"
+        folder.mkdir(parents=True, exist_ok=True)
+        self.video, self.cover = folder / "final.mp4", folder / "cover.png"
+        self.video.write_bytes(b"video")
+        self.cover.write_bytes(b"cover")
+        made = post(*targets, **{"video": str(self.video), "cover": str(self.cover),
+                                 "dm": {"keyword": "PDF", "message": "Here it is", "link": None}, **over})
+        made["targets"] = [{**t, "route": "hub" if t["target"] == HUB else route if t["target"] == REEL else "manual"}
+                           for t in made["targets"]]
+        return self.hand_job("j1", steps=("release", "send", "results", "learn", "log"), data={
+            "topic": "t", "goal": "lead", "keyword": "PDF", "post": made, "account": account})
+
+    def release(self):
+        code, res = run(["release", "j1"])
+        self.assertEqual(code, 0, res)
+        return res["message"]
+
+    def approve(self, post=None):
+        extra = ["--edits", json.dumps({"post": post})] if post else []
+        return run(["approve", "j1", "release", "--by", "chat", "--yes-text", "yes", *extra])
+
+    def yes(self, *targets, **kw):
+        self.make(*targets, **kw)
+        self.release()
+        self.assertEqual(self.approve()[0], 0)
+
+    def sent(self, status, *extra, target=REEL):
+        return run(["sent", "j1", "--target", target, "--status", status, *extra])
+
+    def change(self, **data):
+        job = self.job("j1")
+        job["data"].update(data)
+        self.put(job)
+
+    def posted_reel(self, *targets, **kw):
+        self.yes(*targets, **kw)
+        self.assertEqual(self.sent("sending")[0], 0)
+        self.assertEqual(self.sent("posted", "--id", "M1")[0], 0)
+
+    def refused(self, answer, *words):
+        code, out = answer
+        self.assertEqual((code, list(out)), (2, ["error"]), out)
+        for word in words:
+            self.assertIn(word, out["error"])
+
+
+class StampTest(StampBase):
+    def test_other_bytes_after_the_yes_are_not_sent(self):                     # I1 a
+        self.yes()
+        self.assertEqual([t["target"] for t in run(["send-plan", "j1"])[1]["todo"]], [REEL])
+        for file, name in ((self.video, "the video file"), (self.cover, "the cover file")):
+            before = file.read_bytes()
+            file.write_bytes(before[::-1])                                     # same size, other bytes
+            for answer in (run(["send-plan", "j1"]), self.sent("sending"), self.sent("handed_off")):
+                self.refused(answer, name, BACK, "ask again")
+            file.write_bytes(before)
+        self.assertNotIn("sent", self.job("j1")["data"])
+        self.assertEqual(self.sent("sending")[0], 0)
+
+    def test_the_way_out_of_a_change_works(self):
+        self.yes()
+        self.video.write_bytes(b"better sound")
+        self.assertEqual(run(["reject", "j1", "release", "--to", "release", "--notes", "new sound"])[0], 0)
+        self.refused(run(["send-plan", "j1"]), "not approved")
+        self.release()
+        self.assertEqual(self.approve()[0], 0)
+        self.assertEqual(self.sent("sending")[0], 0)
+
+    def test_a_change_between_the_message_and_the_yes(self):                   # I1 b
+        self.make()
+        self.release()
+        self.video.write_bytes(b"other")
+        self.refused(self.approve(), "the video file", "changed since the release message", BACK)
+        self.assertEqual(self.job("j1")["status"], "waiting")
+        self.video.unlink()
+        self.refused(self.approve(), "the video file is missing")
+
+    def test_an_edit_at_the_yes_changes_the_text_only(self):                   # I1 c
+        self.make(REEL, DM)
+        self.release()
+        old = self.job("j1")["data"]["post"]
+        other = self.d / "other.mp4"
+        other.write_bytes(b"x")
+        composio = {"target": "facebook.reel", "route": "composio"}
+        for edit, name in (({"video": str(other)}, "video"), ({"targets": old["targets"] + [composio]}, "targets"),
+                           ({"targets": [{"target": REEL, "route": "composio"}]}, "targets"),
+                           ({"targets": old["targets"][::-1]}, "targets"),
+                           ({"dm": {**old["dm"], "message": "z"}}, "dm"), ({"extra": 1}, "extra"),
+                           ({"hook": "z"}, "hook"), ({"cover": None}, "cover")):
+            self.refused(self.approve({**old, **edit}), name, "reject")
+        self.assertEqual(self.approve({**old, "caption": "New. Comment PDF. #a #b #c"})[0], 0)
+        self.assertEqual(self.sent("sending")[0], 0)                           # the stamp is the edited post's
+
+    def test_a_target_can_be_dropped_at_the_yes(self):
+        self.make(REEL, HUB, DM)
+        self.release()
+        old = self.job("j1")["data"]["post"]
+        self.assertEqual(self.approve({**old, "caption": old["caption"] + " PDF",
+                                       "targets": [t for t in old["targets"] if t["target"] != HUB]})[0], 0)
+        plan = run(["send-plan", "j1"])[1]
+        self.assertEqual([t["target"] for t in plan["todo"] + plan["waiting"]], [REEL, DM])
+
+    def test_the_account_is_in_the_message_and_fixed_by_it(self):              # I1 d
+        self.make(account=None)
+        self.assertEqual(run(["set", "j1", "account=ig-example"])[0], 0)
+        self.assertIn("\nAccount: ig-example\n", self.release())
+        self.refused(run(["set", "j1", "account=ig-other"]), "account", BACK)
+        self.approve()
+        self.refused(run(["set", "j1", "account=ig-other"]), "account", BACK)
+        self.assertEqual(run(["set", "j1", "postId=p1"])[0], 0)                # the other ids stay settable
+        self.make(account=None)
+        self.assertIn("\nAccount: not set\n", self.release())
+
+    def test_a_job_file_changed_after_the_yes(self):                           # I1 e
+        self.yes()
+        now = self.job("j1")["data"]
+        for data, name in (({"account": "ig-other"}, "the account"),
+                           ({"post": {**now["post"], "caption": "z"}}, "the caption"),
+                           ({"post": {**now["post"], "targets": now["post"]["targets"] * 2}}, "where it goes")):
+            self.change(**data)
+            for answer in (run(["send-plan", "j1"]), self.sent("sending")):
+                self.refused(answer, name, BACK)
+            self.change(**now)
+
+    def test_a_yes_without_a_stamp_is_no_yes(self):
+        self.yes()
+        job = self.job("j1")
+        del job["history"]["release"]["stamp"]
+        self.put(job)
+        for answer in (run(["send-plan", "j1"]), self.sent("sending"), self.sent("handed_off")):
+            self.refused(answer, BACK)
+
+    def test_what_happened_is_recorded_whatever_changed(self):
+        for status in ("posted", "failed"):
+            self.yes()
+            self.sent("sending")
+            self.video.unlink()
+            self.assertEqual(self.sent(status, "--attempt", "1")[0], 0, status)
+        self.yes()
+        self.sent("sending")
+        self.video.write_bytes(b"other")
+        self.assertEqual(self.sent("handed_off", "--attempt", "1")[0], 0)      # the result of a send that was checked
+
+    def test_a_missing_file_stops_the_message(self):
+        self.make()
+        self.video.unlink()
+        self.refused(run(["release", "j1"]), "the video file is missing", str(self.video.name), "reject j1 release")
+
+    def test_a_cut_off_send_is_not_repeated_with_another_file(self):
+        self.yes(route="composio")
+        self.sent("sending", "--at", "2026-01-01T00:00:00+00:00")
+        self.video.write_bytes(b"other")
+        self.assertEqual([t["target"] for t in run(["send-plan", "j1"])[1]["verify"]], [REEL])   # still looked up
+        self.refused(self.sent("sending", "--verified-absent", "1", "--again-yes-text", "yes"),
+                     "the video file", "cancel j1", "--from-job j1")
+
+
+class AfterThePostTest(StampBase):
+    """The reel is out, so the job cannot go back: every other target still has a way forward."""
+    def test_a_changed_file_stops_youtube_but_not_the_dm(self):
+        self.posted_reel(REEL, HUB, DM)
+        self.video.write_bytes(b"other")
+        plan = run(["send-plan", "j1"])[1]
+        self.assertEqual(([t["target"] for t in plan["todo"]], [t["target"] for t in plan["changed"]]), ([DM], [HUB]))
+        for text in (plan["changed"][0]["why"], self.sent("sending", target=HUB)[1]["error"]):
+            self.assertIn("the video file", text)
+            self.assertIn("--status skipped", text)
+            self.assertNotIn("reject", text)
+        self.assertEqual(self.sent("sending", target=DM)[0], 0)
+        self.assertEqual(self.sent("handed_off", "--attempt", "1", target=DM)[0], 0)
+
+    def test_a_changed_account_or_text_stops_the_dm_too(self):
+        self.posted_reel(REEL, DM)
+        self.change(account="ig-other")
+        plan = run(["send-plan", "j1"])[1]
+        self.assertEqual((plan["todo"], [t["target"] for t in plan["changed"]]), ([], [DM]))
+        self.refused(self.sent("sending", target=DM), "the account", "--status skipped")
+
+    def test_the_youtube_plan_takes_only_the_approved_file(self):
+        plan = self.d / "PLAN.json"
+        self.cfg(youtube_plan=str(plan))
+        self.posted_reel(REEL, HUB)
+        slot = ["yt-slot", "--job", "j1", "--ledger", str(self.d / "none.json"), "--write"]
+        self.video.write_bytes(b"other")
+        self.refused(run(slot), "the video file")
+        self.assertFalse(plan.exists())
+        self.video.write_bytes(b"video")
+        self.assertEqual(run(slot)[0], 0)
+        self.assertEqual(len(json.loads(plan.read_text(encoding="utf-8"))), 1)
+
+
+class PackageAccountTest(StampBase):
+    def test_a_composio_post_needs_an_account(self):
+        self.cfg(publish_route={REEL: "composio"})
+        self.make()
+        job = self.job("j1")
+        job["steps"], job["seed"] = ["package", "release", "send"], ["account"]
+        job["data"].update(account=None, hooks=[{"text": "h"}], post_captions=["Comment PDF."],
+                           hashtags=["#a", "#b", "#c"], video=str(self.video))
+        self.put(job)
+        self.refused(run(["package", "j1"]), "account", "set j1 account=")
+        self.assertEqual(self.job("j1")["history"], {})
+        self.assertEqual(run(["set", "j1", "account=ig-example"])[0], 0)       # an empty seed does not lock it
+        self.assertEqual(run(["package", "j1"])[0], 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

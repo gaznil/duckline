@@ -4,7 +4,9 @@ YouTube has ONE owner, the Posting Hub (E5): with `youtube_plan` set, the post g
 send = add the fresh item to the plan + write the hub piece (source "pipeline"). The pipeline never uploads.
 The ledger is the double-post guard: `posted` is final, a handed-off target is never sent again, and a target
 left `sending` is only sent again by a caller who looked on the platform and found nothing. On the composio route
-that look is not enough: the send must be CUT_OFF_WAIT old and the owner must say yes again."""
+that look is not enough: the send must be CUT_OFF_WAIT old and the owner must say yes again.
+The yes belongs to exactly the post the release message showed (`stamp`): anything else needs a new message."""
+import hashlib
 import json
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -59,6 +61,61 @@ def build_post(data, cfg, workflow=None):
     return {"caption": caption, "hashtags": tags, "keyword": kw, "dm": dm, "hook": hook,
             "video": data.get("video"), "cover": (data.get("cover") or {}).get("png"), "targets": targets,
             "ai_disclosure": {"needed": bool(ai), "parts": ai}}
+
+
+MISSING = "missing"
+CHANGED = {"account": "the account", "caption": "the caption", "hashtags": "the hashtags", "targets": "where it goes",
+           "dm": "the comment DM", "keyword": "the keyword", "hook": "the title", "video": "the video's name",
+           "cover": "the cover's name", "ai_disclosure": "the AI label", "video_file": "the video file",
+           "cover_file": "the cover file"}                          # part of a stamp -> what the owner calls it
+
+
+def _sha(value):
+    return hashlib.sha256(json.dumps(value, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()
+
+
+def _file_sha(path, bases):
+    """The fingerprint of a post's file, read in chunks. No file or a link: None (its name is in the post)."""
+    if not path or str(path).startswith("https://"):
+        return None
+    path = Path(absolute(path, bases))
+    if not path.is_file():
+        return MISSING
+    with open(path, "rb") as f:
+        return hashlib.file_digest(f, "sha256").hexdigest()
+
+
+def stamp(job, bases=(), files=None):
+    """The fingerprint of everything one yes covers: each part of the post, the account and the bytes of the video
+    and the cover. In parts, so a mismatch can say what changed. files = take the file parts from this stamp."""
+    post = job["data"]["post"]
+    parts = {k: _sha(v) for k, v in post.items()}
+    parts["account"] = _sha(job["data"].get("account"))
+    for k in ("video", "cover"):
+        parts[f"{k}_file"] = files.get(f"{k}_file") if files else _file_sha(post.get(k), bases)
+    return parts
+
+
+def changes(now, approved, files=True):
+    """What is different between two stamps, in the owner's words. files=False leaves the bytes out (the DM needs no
+    file)."""
+    return [CHANGED.get(k, f"`{k}`") + (" is missing" if now.get(k) == MISSING else "")
+            for k in sorted(set(now) | set(approved)) if now.get(k) != approved.get(k)
+            and (files or not k.endswith("_file"))]
+
+
+def _ask_again(job):
+    return (f"`reject {job['id']} release --to release --notes \"<what changed>\"`, then `release {job['id']}`, look at "
+            "the new message and ask again")
+
+
+def require_unchanged(job, bases=()):
+    """Before the yes is stored: the post must still be the one the release message showed. -> that stamp."""
+    shown = (job["data"].get("release") or {}).get("stamp")
+    diff = changes(stamp(job, bases), shown) if shown else ["it has no stamp"]
+    if diff:
+        raise ValueError(f"changed since the release message: {', '.join(diff)}. Do {_ask_again(job)}")
+    return shown
 
 
 def hub_item(job):
@@ -192,6 +249,7 @@ def release_message(job, cfg, now=None, probe=True, bases=()):
     ai = post["ai_disclosure"]
     dm = post.get("dm") or {}
     lines = [f"Ready to post: {d.get('topic', job['id'])}",
+             f"Account: {d.get('account') or 'not set'}",
              *([f"Video: {_uri(post['video'], bases)}"] if post.get("video") else []),
              *([f"Cover: {_uri(post['cover'], bases)}" + (
                  " (this route cannot upload it: Instagram shows a frame of the video until you set the cover "
@@ -231,14 +289,34 @@ def absolute_files(post, bases):
     return {**post, **{k: absolute(post.get(k), bases) for k in ("video", "cover")}}
 
 
-def release_edit_errors(edits):
-    """At release the owner changes the post itself. Anything the post was built from (hook_index...) would be
-    accepted and then not be in what gets sent."""
+def release_edit_errors(edits, post, bases=()):
+    """With the release yes only the text of the post (caption, hashtags) may change, and a target may be left out.
+    Everything else was not in the message, or (hook_index...) would not be in what gets sent."""
     other = sorted(set(edits or {}) - {"post"})
-    if not other:
+    if other:
+        return [f"release approval cannot change {other}: change the text in `post` itself (--edits '{{\"post\": "
+                "...}'), or reject to an earlier step"]
+    if not edits:
         return []
-    return [f"release approval cannot change {other}: change the text in `post` itself (--edits '{{\"post\": ...}}'), "
-            "or reject to an earlier step"]
+    errs = post_errors(edits["post"])
+    if errs:
+        return errs
+    new, old = absolute_files(edits["post"], bases), absolute_files(post, bases)
+    bad = [k for k in sorted(set(new) | set(old)) if k not in ("caption", "hashtags", "targets")
+           and (k not in new or k not in old or new[k] != old[k])]
+    left = iter(old["targets"])
+    if not all(t in left for t in new["targets"]):          # the same ones in the same order, some may be gone
+        bad.append("targets (one can be left out, never added or changed)")
+    return [f"release approval cannot change {', '.join(bad)}: the owner's yes was not for that. Only the caption and "
+            "hashtags can change here; for more, reject to an earlier step"] if bad else []
+
+
+def account_error(post, data):
+    """A post this session publishes itself must name its account: the owner sees it in the release message."""
+    if data.get("account") or not any(t["route"] == "composio" for t in post["targets"]):
+        return None
+    return ("this post goes out by itself and the job has no account: ask the owner which one, then "
+            "`set {job} account=<account id>` and run package again")
 
 
 def _targets(job):
@@ -253,6 +331,25 @@ def _require_release(job):
     h = job["history"].get("release", {})
     if not all(h.get(k) for k in ("approved", "approved_by", "approved_at", "yes_text")):
         raise ValueError("release is not approved yet: nothing may be sent")
+    if not h.get("stamp"):
+        raise ValueError(f"the stored yes does not say for which post it was, so it does not count. Do {_ask_again(job)}")
+
+
+def _mismatch(job, target, now):
+    """None, or why the stored yes does not cover this target any more, with the way out that is still open.
+    now = stamp(job) as it is."""
+    diff = changes(now, job["history"]["release"]["stamp"], files=target != DM)
+    if not diff:
+        return None
+    sent = {s["target"]: s["status"] for s in job["data"].get("sent", [])}
+    head = f"'{target}' is not sent: changed since the owner's yes: {', '.join(diff)}. "
+    if all(status == "failed" for status in sent.values()):
+        return f"{head}Do {_ask_again(job)}"
+    if target in (HUB, DM) and sent.get(target, "failed") in ("failed", "skipped"):
+        return (f"{head}The reel may be out, so the job cannot go back. Tell the owner, and after their OK leave it out: "
+                f"`sent {job['id']} --target {target} --status skipped`")
+    return (f"{head}Something may be out already, so the job cannot go back. Ask the owner, then `cancel {job['id']}` and "
+            f"`new <workflow> --from-job {job['id']}`")
 
 
 def _refuse_stopped(job):
@@ -319,7 +416,7 @@ def _resend_question(job, target, unknown):
             "Post it now?")
 
 
-def send_plan(job, family=(), now=None):
+def send_plan(job, family=(), now=None, bases=()):
     """{"todo": targets to send now, "verify": targets left 'sending' by a crash: look the post up on the
     platform first (posted -> `sent --status posted --id`), never send them blind again (E11); each carries the
     `attempt` to give back to mark_sent when it is not there,
@@ -327,7 +424,9 @@ def send_plan(job, family=(), now=None):
     `ig-<id>`, the same id sos-inbox would import, so the dashboard never holds the reel twice; the DM item gets
     `media_id`,
     "ask" (only when there is one): targets another copy of this reel sent without the owner knowing (`family` =
-    family_sends, see unknown_sends): the owner is asked before anything goes there}.
+    family_sends, see unknown_sends): the owner is asked before anything goes there,
+    "changed" (only when there is one): targets the yes no longer covers, `why` = what changed and the way out}.
+    A change while nothing is out yet raises instead: the job goes back to the release message.
     Platform items in `todo` carry `dashboard_status` for the posts doc: `posting` on the composio route (this
     session publishes it at once), `handed_off` on any other. Never `approved`: a publisher run takes `approved`
     docs and would send the reel a second time (F3). `verify` items carry none and say
@@ -341,6 +440,10 @@ def send_plan(job, family=(), now=None):
     ai = job["data"]["post"]["ai_disclosure"]["needed"]
     names = [t["target"] for t in targets]
     ig_id = _ig_id(job)
+    is_now = stamp(job, bases)
+    old = {name: _mismatch(job, name, is_now) for name in names if state.get(name) not in CLOSED}
+    if any(old.values()) and all(status == "failed" for status in state.values()):
+        raise ValueError(next(why for why in old.values() if why))
     plan = {"todo": [], "verify": [], "waiting": []}
     for t in targets:
         if state.get(t["target"]) in CLOSED:
@@ -359,6 +462,9 @@ def send_plan(job, family=(), now=None):
         if t["target"] in (HUB, DM) and "instagram.reel" in names and not ig_id:
             plan["waiting"].append({**item, "until": "instagram.reel posted with its media id"})
             continue
+        if old[t["target"]] and not verify:                 # a cut-off send is still looked up
+            plan.setdefault("changed", []).append({**item, "why": old[t["target"]]})
+            continue
         unknown = [] if verify else unknown_sends(job, t["target"], family, ledger.get(t["target"]))
         if unknown:
             plan.setdefault("ask", []).append({**item, "earlier": unknown})
@@ -374,14 +480,19 @@ def send_plan(job, family=(), now=None):
     return plan
 
 
-def hub_open(job, family=()):
+def hub_open(job, family=(), bases=()):
     """May this job's fresh item go into the YouTube plan? Raises unless the post has a Hub target, the owner said
-    yes and the reel is posted with its media id. False when the ledger already has it done."""
+    yes to exactly this post and the reel is posted with its media id. False when the ledger already has it done."""
     if HUB not in [t["target"] for t in _targets(job)]:
         raise ValueError(f"job {job.get('id')} has no {HUB} target: its video is not for the YouTube plan")
     if not job["data"]["post"].get("video"):
         raise ValueError(f"job {job.get('id')} has no video: nothing to put in the YouTube plan")
-    plan = send_plan(job, family)
+    plan = send_plan(job, family, bases=bases)
+    why = next((t["why"] for t in plan.get("changed", []) if t["target"] == HUB), None)
+    if not why and any(t["target"] == HUB for t in plan["verify"]):
+        why = _mismatch(job, HUB, stamp(job, bases))
+    if why:
+        raise ValueError(why)
     for t in plan.get("ask", []):
         if t["target"] == HUB:
             raise ValueError(_ask_first(HUB, t["earlier"]).replace("repeat with", f"`sent --target {HUB} --status "
@@ -394,7 +505,6 @@ def hub_open(job, family=()):
 def caption_hash(caption):
     """Stable id of a caption (whitespace and case ignored): the release yes stores it on the pipeline's posts doc,
     so a cloud run with no job files can still tell the reel came from the pipeline (G2)."""
-    import hashlib
     norm = " ".join((caption or "").split()).casefold()
     return hashlib.sha256(norm.encode("utf-8")).hexdigest()[:16]
 
@@ -443,12 +553,13 @@ def _check_flags(status, verified_absent, attempt, again_yes_text):
 
 
 def mark_sent(job, target, status, ref=None, error=None, at=None, verified_absent=None, attempt=None, family=(),
-              again_yes_text=None, now=None):
+              again_yes_text=None, now=None, bases=()):
     """Ledger write. Call with status 'sending' right BEFORE each platform call, then the real result.
     `posted` is final (a repeat may only fill in a missing id); `handed_off` can only become `posted`;
     `failed` only follows sending, queued or nothing. sending / queued / handed_off need the release yes and a job
     that is not stopped. The DM and the Hub item are not sent, handed off or posted before the IG reel has its
-    media id.
+    media id. A send (and a hand-off that no `sending` came before) is refused when the post is not the approved one
+    any more; a result is always recorded.
     Record `failed` only when the platform answered with an error: a timeout or a crash stays `sending`.
     attempt=N: the number `sending` printed, naming whose result this is. `failed`, and `queued` on an entry that
     is `sending`, need it and are refused when another runner has sent since (a stalled runner must not reopen the
@@ -518,6 +629,9 @@ def mark_sent(job, target, status, ref=None, error=None, at=None, verified_absen
             and not _ig_id(job)):
         raise ValueError(f"'{target}' waits until instagram.reel is posted with its media id")
     if status == "sending" or (status == "handed_off" and old not in ("sending", "handed_off")):
+        why = _mismatch(job, target, stamp(job, bases))
+        if why:
+            raise ValueError(why)
         unknown = unknown_sends(job, target, family, prev)
         if unknown and again_yes_text is None:
             raise ValueError(_ask_first(target, unknown))

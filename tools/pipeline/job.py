@@ -448,11 +448,17 @@ def _refuse_failed_checks(job, registry, agent, h):
     raise JobError(f"{agent} failed its checks and cannot be approved: {why}. {fix}")
 
 
-def approve(job, registry, agent, by, yes_text, edits=None, now=None):
+def ensure_waiting(job, agent):
+    """Raise unless this agent waits for the owner's yes now. -> its history."""
     _refuse(job, STOPPED)
     h = job["history"].get(agent, {})
     if current_agent(job) != agent or not h.get("awaiting_approval"):
         raise JobError(f"'{agent}' is not waiting for approval")
+    return h
+
+
+def approve(job, registry, agent, by, yes_text, edits=None, now=None):
+    h = ensure_waiting(job, agent)
     if by not in APPROVERS:
         raise JobError(f"--by must be one of {APPROVERS}")
     if not (yes_text or "").strip():
@@ -552,12 +558,17 @@ def switch_preset(job, registry, name, camera=None):
 
 def set_data(job, registry, updates):
     """Owner/dashboard keys (scriptId, postId, briefId...) set from outside a round (E13). Keys any step of
-    the job writes or edits (done or still to come), run keys and the seed are refused."""
+    the job writes or edits (done or still to come), run keys and the seed are refused. `account` can be set until
+    the release message names it (also when the seed had none)."""
     _refuse(job, STOPPED)
+    if "account" in updates and job["data"].get("release"):
+        raise JobError(f"cannot set account: the release message named it. `reject {job['id']} release --to release "
+                       "--notes \"<why>\"` first, set it, then ask again with a new message")
     owned = set(RUN_KEYS) - set(OWNER_IDS)
     for name in job["steps"]:
         owned |= set(registry[name].get("writes", [])) | set(registry[name].get("edits", []))
-    bad = sorted(k for k in updates if k in owned or k in job.get("seed", []))
+    seeded = {k for k in job.get("seed", []) if k != "account" or job["data"].get(k)}
+    bad = sorted(k for k in updates if k in owned or k in seeded)
     if bad:
         raise JobError(f"cannot set {bad}: they belong to pipeline steps or the seed")
     job["data"].update(updates)

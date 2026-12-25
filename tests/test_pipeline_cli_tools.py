@@ -10,6 +10,7 @@ from unittest import mock
 
 from tools.pipeline import checks as K
 from tools.pipeline import cli
+from tools.pipeline import post as P
 from tools.pipeline.env import ToolMissing
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -79,9 +80,17 @@ class Base(unittest.TestCase):
         (folder / "job.json").write_text(json.dumps(job), encoding="utf-8")
 
     def hand_job(self, jid="j1", steps=("release", "send"), step=0, status="running", data=None, history=None):
-        """A job written by hand, at the step under test."""
-        self.put({"id": jid, "workflow": "x", "steps": list(steps), "seed": [], "status": status, "step": step,
-                  "created": AT, "data": data or {}, "history": history or {}, "calls": 0, "max_calls": 8})
+        """A job written by hand, at the step under test. Its post's final.mp4 exists, and a release yes in
+        `history` is a yes for exactly this post."""
+        job = {"id": jid, "workflow": "x", "steps": list(steps), "seed": [], "status": status, "step": step,
+               "created": AT, "data": data or {}, "history": history or {}, "calls": 0, "max_calls": 8}
+        self.put(job)
+        if (job["data"].get("post") or {}).get("video") == "final.mp4":
+            (self.d / "jobs" / jid / "final.mp4").write_bytes(b"video")
+        if "release" in job["history"]:
+            job["history"] = {**job["history"], "release": {
+                **job["history"]["release"], "stamp": P.stamp(job, [self.d / "jobs" / jid, ROOT])}}
+            self.put(job)
         return jid
 
     def broken(self, jid="broken"):
@@ -307,11 +316,13 @@ class PackageTest(Base):
 
 class ReleaseEditTest(Base):
     def test_an_edited_post_keeps_absolute_file_names(self):
-        data = {"topic": "t", "keyword": None, "goal": "reach", "post": post(keyword=None, video="x")}
-        jid = self.hand_job("j1", data=data)
-        (self.d / "jobs" / jid / "final.mp4").write_bytes(b"x")
+        jid = "j1"
+        folder = self.d / "jobs" / jid
+        shown = post(keyword=None, video="final.mp4", cover=str((folder / "cover.png").resolve()))
+        self.hand_job(jid, data={"topic": "t", "keyword": None, "goal": "reach", "post": shown})
+        (folder / "cover.png").write_bytes(b"x")
         run(["release", jid])
-        edited = post(keyword=None, video="final.mp4", cover="cover.png")
+        edited = post(keyword=None, video="final.mp4", cover="cover.png", caption="new #a #b #c")
         code, out = run(["approve", jid, "release", "--by", "chat", "--yes-text", "yes",
                          "--edits", json.dumps({"post": edited})])
         self.assertEqual(code, 0, out)

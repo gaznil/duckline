@@ -7,7 +7,7 @@ from pathlib import Path
 from tools.pipeline.config import DEFAULTS
 from tools.pipeline.post import (HUB, build_post, caption_hash, hub_item, load_plan, mark_sent,
                                  pipeline_media_ids,
-                                 release_message, send_plan, skip_import)
+                                 release_message, send_plan, skip_import, stamp)
 
 LATER = datetime.now(timezone.utc) + timedelta(hours=1)      # long after a send these tests made
 RESEND = {"again_yes_text": "yes, post it", "now": LATER}    # what a cut-off composio send needs
@@ -24,6 +24,13 @@ DATA = {"topic": "free PDF readers", "hooks": [{"text": "I tested 9 free PDF rea
 
 def job_with_post():
     return {"id": "j1", "data": {**DATA, "post": build_post(DATA, CFG)}, "history": {}}
+
+
+def say_yes(j):
+    """The owner's yes for exactly the post of this job."""
+    j["history"] = {"release": {"approved": True, "approved_by": "chat", "approved_at": "2026-12-20T10:00:00+00:00",
+                                "yes_text": "yes", "stamp": stamp(j)}}
+    return j
 
 
 class PostTest(unittest.TestCase):
@@ -85,7 +92,7 @@ class SendTest(unittest.TestCase):
 
     def test_ledger_is_idempotent_and_sets_published_at(self):
         j = job_with_post()
-        j["history"]["release"] = {"approved": True, "approved_by": "chat", "approved_at": "2026-12-20T10:00:00+00:00", "yes_text": "yes post"}
+        say_yes(j)
         plan = send_plan(j)
         self.assertEqual(([t["target"] for t in plan["todo"]], plan["verify"]), (["instagram.reel"], []))
         self.assertEqual([t["target"] for t in plan["waiting"]], [HUB, "dm.automation"])   # both wait for the IG id
@@ -106,7 +113,7 @@ class SendTest(unittest.TestCase):
 
     def test_crash_while_sending_means_verify_not_resend(self):          # E11
         j = job_with_post()
-        j["history"]["release"] = {"approved": True, "approved_by": "chat", "approved_at": "2026-12-20T10:00:00+00:00", "yes_text": "yes"}
+        say_yes(j)
         mark_sent(j, "instagram.reel", "sending")
         plan = send_plan(j)
         self.assertEqual([t["target"] for t in plan["verify"]], ["instagram.reel"])
@@ -114,8 +121,7 @@ class SendTest(unittest.TestCase):
 
     def test_manual_route_hands_off_and_hub_uses_the_posted_id(self):   # F3: no double post on the dashboard
         cfg = dict(CFG, publish_route="manual", dm_route=None)
-        j = {"id": "j2", "data": {**DATA, "post": build_post(DATA, cfg)}, "history": {
-            "release": {"approved": True, "approved_by": "chat", "approved_at": "2026-12-20T10:00:00+00:00", "yes_text": "yes"}}}
+        j = say_yes({"id": "j2", "data": {**DATA, "post": build_post(DATA, cfg)}})
         self.assertEqual(send_plan(j)["todo"][0]["dashboard_status"], "handed_off")   # sos-publish never touches it
         mark_sent(j, "instagram.reel", "handed_off")
         self.assertEqual([t["target"] for t in send_plan(j)["waiting"]], [HUB])       # no id yet: Hub waits
@@ -150,7 +156,8 @@ class GuardTest(unittest.TestCase):
     YES = {"release": {"approved": True, "approved_by": "chat", "approved_at": "2026-12-20T10:00:00+00:00", "yes_text": "yes"}}
 
     def job(self, approved=True, **extra):
-        return {**job_with_post(), "history": dict(self.YES) if approved else {}, **extra}
+        j = job_with_post()
+        return {**(say_yes(j) if approved else j), **extra}
 
     def refused(self, j, *args, **kwargs):
         before = json.dumps(j, sort_keys=True)
@@ -481,7 +488,7 @@ class CutOffTest(unittest.TestCase):
 
     def test_the_manual_route_is_as_before(self):
         cfg = dict(CFG, publish_route={})
-        j = {**self.job(), "data": {**DATA, "post": build_post(DATA, cfg)}}
+        j = say_yes({**self.job(), "data": {**DATA, "post": build_post(DATA, cfg)}})
         mark_sent(j, "instagram.reel", "sending")
         self.assertNotIn("ask_owner", send_plan(j)["verify"][0])
         mark_sent(j, "instagram.reel", "sending", verified_absent=1)

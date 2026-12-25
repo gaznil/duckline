@@ -498,6 +498,9 @@ def _package(args, ctx):
         J.ensure_can_record(job, ctx.registry, "package")
         post = P.absolute_files(P.build_post(job["data"], ctx.cfg, workflow=job["workflow"]),
                                 _file_bases(ctx, args.job))
+        error = P.account_error(post, job["data"])
+        if error:
+            raise ValueError(error.replace("{job}", args.job))
         checks = K.run("package", {"post": post}, job, ctx.cfg, ctx.root)
         return {"decision": J.record(job, ctx.registry, "package", {"post": post}, checks=checks),
                 "checks": checks, "post": post}
@@ -507,13 +510,21 @@ def _package(args, ctx):
 def _release(args, ctx):
     def do(job):
         J.ensure_can_record(job, ctx.registry, "release")
+        bases = _file_bases(ctx, args.job)
+        now = P.stamp(job, bases)                                   # the yes will be for exactly this post
+        gone = [f"{P.CHANGED[k]} is missing: {P.absolute(job['data']['post'][k[:-5]], bases)}"
+                for k in ("video_file", "cover_file") if now[k] == P.MISSING]
+        if gone:
+            raise ValueError(f"{'; '.join(gone)}. Put it back, or `reject {args.job} release --to <the step that makes "
+                             "it> --notes \"<why>\"`")
         sent = _family(ctx, job)
         job["data"].pop("already_sent", None)
         if sent:
             job["data"]["already_sent"] = sent          # exactly what the release message names
         probe = K.job_preset(ctx.root, ctx.cfg, job).get("probe", True)
-        msg = P.release_message(job, ctx.cfg, probe=probe, bases=_file_bases(ctx, args.job))
-        return {"decision": J.record(job, ctx.registry, "release", {"release": {"message": msg}}), "message": msg}
+        msg = P.release_message(job, ctx.cfg, probe=probe, bases=bases)
+        return {"decision": J.record(job, ctx.registry, "release", {"release": {"message": msg, "stamp": now}}),
+                "message": msg}
     return _mutate(ctx, args.job, do)
 
 
@@ -521,7 +532,7 @@ def _send_plan(args, ctx):
     job = ctx.open(args.job)
     warnings = []
     sent = _family(ctx, job, warnings)
-    plan = P.send_plan(job, sent)
+    plan = P.send_plan(job, sent, bases=_file_bases(ctx, args.job))
     _out({**plan, **({"already_sent": sent} if sent else {}), **({"warnings": warnings} if warnings else {})})
     return 0
 
@@ -532,7 +543,7 @@ def _sent(args, ctx):
         family = _family(ctx, job) if args.status in ("sending", "handed_off", "skipped") else ()
         done = P.mark_sent(job, args.target, args.status, ref=args.id, error=args.error, at=args.at,
                            verified_absent=args.verified_absent, attempt=args.attempt, family=family,
-                           again_yes_text=args.again_yes_text)
+                           again_yes_text=args.again_yes_text, bases=_file_bases(ctx, args.job))
         entry = next(s for s in job["data"]["sent"] if s["target"] == args.target)
         out = {"done": done, "attempt": entry["attempt"]}
         if args.status == "skipped" and args.target in P.SKIP_TELL:
@@ -578,7 +589,8 @@ def _upload_ledger(args):
 
 def _yt_add(args, ctx, plan, now, tz, times):
     job = ctx.open(args.job) if args.job else None
-    open_for_hub = P.hub_open(job, _family(ctx, job)) if job else True      # no yes = nothing is scheduled
+    open_for_hub = (P.hub_open(job, _family(ctx, job), _file_bases(ctx, args.job)) if job
+                    else True)                                              # no yes = nothing is scheduled
     approved = args.approved_at or (job["history"]["release"]["approved_at"] if job else None)
     if not approved:
         raise ValueError("yt-slot needs --approved-at or --job (a job with an approved release)")
@@ -784,18 +796,24 @@ def run(args, root, ctx=None):
         edits = json_arg(args.edits)
 
         def do(job):
-            if args.agent == "release" and P.release_edit_errors(edits):
-                raise ValueError("; ".join(P.release_edit_errors(edits)))
-            if args.agent in ("package", "release") and edits and "post" in edits:     # the same rules as `package`
-                if P.post_errors(edits["post"]):
-                    raise ValueError("; ".join(P.post_errors(edits["post"])))
-                edits["post"] = P.absolute_files(edits["post"], _file_bases(ctx, args.job))
+            bases, shown = _file_bases(ctx, args.job), None
+            if args.agent == "release":
+                J.ensure_waiting(job, "release")
+                errors = P.release_edit_errors(edits, job["data"]["post"], bases)
+                if errors:
+                    raise ValueError("; ".join(errors))
+                shown = P.require_unchanged(job, bases)             # before the edits: what the owner saw
+            if args.agent == "release" and edits:                   # file names as `package` writes them
+                edits["post"] = P.absolute_files(edits["post"], bases)
             if edits and "post" in edits:               # caption change at release: re-check, never rewind (E14)
                 from tools.pipeline import checks as K  # looked up at call time: the tests swap the module
                 res = K.run("package", {"post": edits["post"]}, job, ctx.cfg, ctx.root)
                 if not res["ok"]:
                     raise ValueError(f"edited post fails the package checks: {res['failures']}")
-            return {"status": J.approve(job, ctx.registry, args.agent, args.by, args.yes_text, edits=edits)}
+            status = J.approve(job, ctx.registry, args.agent, args.by, args.yes_text, edits=edits)
+            if shown:                                               # what may be sent: that post with these edits
+                job["history"]["release"]["stamp"] = P.stamp(job, bases, files=shown)
+            return {"status": status}
         return _mutate(ctx, args.job, do)
     elif args.cmd == "set":
         updates = _pairs(args.pairs)
