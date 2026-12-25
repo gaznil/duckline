@@ -1,7 +1,6 @@
 """The sos-pipeline skill against the built code: every command and flag it (and the cards) names exists in the
 real parser, and it says what to do for every gate, exit code and `next` status the code can return."""
 import argparse
-import hashlib
 import json
 import re
 import tempfile
@@ -10,7 +9,6 @@ from pathlib import Path
 
 from tools.pipeline import cli
 from tools.pipeline.config import load_config
-from tools.pipeline.post import caption_hash
 from tools.pipeline.workflow import load_registry
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -128,7 +126,23 @@ class ReviewTest(unittest.TestCase):
 
     def test_the_dashboard_doc_is_never_flipped_back(self):
         self.says("Only when `send-plan` lists `instagram.reel` in `todo`", "never for a `verify` item",
-                  "never once the reel is in the ledger", "Read the doc first", "change nothing there")
+                  "Read the doc first", "Already `approved`, `posting` or `posted`", "change nothing and send nothing",
+                  "the publisher will post it", "no `sending` is written")
+
+    def test_a_cut_off_send_waits_and_asks(self):
+        self.says("**Cut off**", "a doc already `posting`", "anything but `posted`", "`not_before`", "`ask_owner`",
+                  "send only on yes")
+        send = " ".join((ROOT / "pipeline" / "agents" / "send.md").read_text(encoding="utf-8").split())
+        self.says("`ask_owner`", "`not_before`", "already `approved`", text=send)
+
+    def test_resume_says_a_broken_job(self):
+        resume = self.text[self.text.index("**resume**"):self.text.index("**tick**")]
+        self.says("`error` = say it, skip that job", text=resume)
+
+    def test_the_cover_reaches_instagram_or_the_owner(self):
+        self.says("`thumbnailUrl`", "`tell_owner`")
+        publish = (ROOT / "platforms" / "instagram" / "PUBLISH.md").read_text(encoding="utf-8")
+        self.says("`cover_url` = `thumbnailUrl`", "https URL", text=publish)
 
     def test_a_composio_doc_is_never_approved_so_no_publisher_run_takes_it(self):
         self.says("`posting`, never `approved`", "PUBLISH.md")
@@ -193,10 +207,10 @@ class ReviewTest(unittest.TestCase):
         self.says("load deferred tools first", "an empty dashboard is still a dashboard", "do not import",
                   "do not load `sos-pipeline`", "No Python in this run", text=self.inbox)
 
-    def test_the_hand_made_hash_is_the_code_hash(self):
-        vector = hashlib.sha256(b"hello world").hexdigest()[:16]
-        self.assertEqual(caption_hash("  Hello \n  World "), vector)
-        self.says("collapse whitespace", "casefold", "sha256", "first 16 hex", vector, text=self.inbox)
+    def test_without_python_the_inbox_matches_by_id_or_caption(self):
+        self.says("same media id", "the doc's `caption`", "spaces, line breaks and upper/lower case are ignored",
+                  text=self.inbox)
+        self.assertNotIn("sha256", self.inbox)
 
 
 if __name__ == "__main__":

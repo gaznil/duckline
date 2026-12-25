@@ -1,13 +1,16 @@
 import json
 import tempfile
 import unittest
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from tools.pipeline.config import DEFAULTS
 from tools.pipeline.post import (HUB, build_post, caption_hash, hub_item, load_plan, mark_sent,
                                  pipeline_media_ids,
                                  release_message, send_plan, skip_import)
+
+LATER = datetime.now(timezone.utc) + timedelta(hours=1)      # long after a send these tests made
+RESEND = {"again_yes_text": "yes, post it", "now": LATER}    # what a cut-off composio send needs
 
 PLAN_DIR = tempfile.mkdtemp()
 PLAN = str(Path(PLAN_DIR) / "plan.json")
@@ -247,7 +250,7 @@ class GuardTest(unittest.TestCase):
             mark_sent(j, "instagram.reel", "sending")
         for wrong in (True, 0, 2):                                         # not the attempt that was looked up
             self.refused(j, "instagram.reel", "sending", verified_absent=wrong)
-        mark_sent(j, "instagram.reel", "sending", verified_absent=1)       # looked: not on the platform
+        mark_sent(j, "instagram.reel", "sending", verified_absent=1, **RESEND)   # looked: not on the platform
         self.refused(j, "instagram.reel", "sending", verified_absent=1)    # B looked at attempt 1 too: too late
         self.assertEqual(send_plan(j)["verify"][0]["attempt"], 2)
         mark_sent(j, "instagram.reel", "failed", attempt=2)
@@ -350,7 +353,7 @@ class LateResultTest(unittest.TestCase):
     def resent(self):
         j = self.job()
         mark_sent(j, "instagram.reel", "sending")                          # A, then A stalls
-        mark_sent(j, "instagram.reel", "sending", verified_absent=1)       # B re-sends
+        mark_sent(j, "instagram.reel", "sending", verified_absent=1, **RESEND)   # B re-sends
         return j
 
     def test_a_late_failed_or_queued_is_refused(self):
@@ -415,10 +418,92 @@ class EarlierSendTest(unittest.TestCase):
         mark_sent(j, "instagram.reel", "sending", family=late, again_yes_text="yes, post it again")
         self.assertEqual(j["data"]["sent"][0]["again"]["text"], "yes, post it again")
         self.assertNotIn("ask", send_plan(j, late))
-        mark_sent(j, "instagram.reel", "sending", family=late, verified_absent=1)     # the yes carries over
         newer = late + [dict(late[0], job="b1", at="2026-12-20T12:00:00+00:00")]
-        self.refused(j, "instagram.reel", "sending", family=newer, verified_absent=2)
+        with self.assertRaisesRegex(ValueError, "cut off.*[Aa]nother copy"):
+            mark_sent(j, "instagram.reel", "sending", family=newer, verified_absent=1, now=LATER)
         mark_sent(j, "instagram.reel", "posted", ref="M2", family=newer)              # a real post is recorded
+
+class CutOffTest(unittest.TestCase):
+    """A composio send left `sending` may still be running, or have gone out unseen: never resent on a model's look."""
+    job = GuardTest.job
+    refused = GuardTest.refused
+    YES = GuardTest.YES
+    AT = datetime(2026, 12, 20, 10, 5, tzinfo=timezone.utc)
+    ASK = "Posting 'free PDF readers' was cut off and I cannot see it on Instagram. Post it now?"
+
+    def cut(self, at=None, **kw):
+        j = self.job()
+        mark_sent(j, "instagram.reel", "sending", at=at or self.AT.isoformat(), **kw)
+        return j
+
+    def resend(self, j, minutes, words=None):
+        mark_sent(j, "instagram.reel", "sending", verified_absent=1, again_yes_text=words,
+                  now=self.AT + timedelta(minutes=minutes))
+
+    def test_before_15_minutes_even_a_yes_is_refused(self):
+        j = self.cut()
+        for words in (None, "yes"):
+            with self.assertRaisesRegex(ValueError, "may still be running in another session; look again after "
+                                        + (self.AT + timedelta(minutes=15)).astimezone().strftime("%H:%M")):
+                self.resend(j, 14, words)
+        self.assertEqual(j["data"]["sent"][0]["attempt"], 1)
+
+    def test_after_15_minutes_it_takes_the_owners_words(self):
+        j = self.cut()
+        with self.assertRaises(ValueError) as caught:
+            self.resend(j, 16)
+        self.assertEqual(str(caught.exception), self.ASK)
+        self.resend(j, 16, " yes, post it ")
+        entry = j["data"]["sent"][0]
+        self.assertEqual((entry["attempt"], entry["again"]["text"]), (2, "yes, post it"))
+        with self.assertRaisesRegex(ValueError, "still be running"):          # the new send is young again
+            mark_sent(j, "instagram.reel", "sending", verified_absent=2, again_yes_text="yes",
+                      now=self.AT + timedelta(minutes=20))
+
+    def test_an_unreadable_or_future_time_waits_for_nothing_but_needs_the_yes(self):
+        for at in ("yesterday", "2027-01-01T00:00:00+00:00"):
+            j = self.cut(at)
+            with self.assertRaisesRegex(ValueError, "cut off"):
+                self.resend(j, 16)
+            self.assertNotIn("not_before", send_plan(j, now=self.AT)["verify"][0])
+            self.resend(j, 16, "yes")
+
+    def test_the_verify_item_says_what_to_ask_and_when(self):
+        item = send_plan(self.cut(), now=self.AT)["verify"][0]
+        self.assertEqual(item["ask_owner"], self.ASK)
+        self.assertEqual(item["not_before"], "2026-12-20T10:20:00+00:00")
+
+    def test_a_real_error_answer_then_a_retry_needs_no_new_yes(self):
+        j = self.cut()
+        mark_sent(j, "instagram.reel", "failed", attempt=1, error="(#100) bad video")
+        self.assertEqual([t["target"] for t in send_plan(j)["todo"]], ["instagram.reel"])
+        mark_sent(j, "instagram.reel", "sending")
+
+    def test_the_manual_route_is_as_before(self):
+        cfg = dict(CFG, publish_route={})
+        j = {**self.job(), "data": {**DATA, "post": build_post(DATA, cfg)}}
+        mark_sent(j, "instagram.reel", "sending")
+        self.assertNotIn("ask_owner", send_plan(j)["verify"][0])
+        mark_sent(j, "instagram.reel", "sending", verified_absent=1)
+
+
+class CoverTest(unittest.TestCase):
+    NOTE = ("(this route cannot upload it: Instagram shows a frame of the video until you set the cover in the app: "
+            "open the reel, three dots, Edit, Cover (menu names can differ))")
+
+    def line(self, cover, route="composio"):
+        post = build_post(dict(DATA, cover={"png": cover}), dict(CFG, publish_route={"instagram.reel": route}))
+        msg = release_message({"id": "j1", "data": {**DATA, "post": post}}, CFG)
+        return next(ln for ln in msg.splitlines() if ln.startswith("Cover:"))
+
+    def test_composio_says_a_local_cover_is_set_by_hand(self):
+        self.assertTrue(self.line("jobs/x/cover.png").endswith(self.NOTE))
+        self.assertNotIn("cannot upload", self.line("jobs/x/cover.png", "manual"))
+
+    def test_an_https_cover_is_kept_as_it_is(self):
+        url = "https://example.com/c.jpg"
+        self.assertEqual(self.line(url), f"Cover: {url}")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -3,15 +3,17 @@ Makers never post. Only the send step does, after the release gate holds approve
 YouTube has ONE owner, the Posting Hub (E5): with `youtube_plan` set, the post gets a `youtube.hub` target whose
 send = add the fresh item to the plan + write the hub piece (source "pipeline"). The pipeline never uploads.
 The ledger is the double-post guard: `posted` is final, a handed-off target is never sent again, and a target
-left `sending` is only sent again by a caller who looked on the platform and found nothing."""
+left `sending` is only sent again by a caller who looked on the platform and found nothing. On the composio route
+that look is not enough: the send must be CUT_OFF_WAIT old and the owner must say yes again."""
 import json
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from tools.pipeline.config import parse_tz, route_for
 from tools.pipeline.job import STOPPED, parse_dt
 from tools.pipeline.yt_slot import fresh_slot
 
+CUT_OFF_WAIT = timedelta(minutes=15)          # a composio send younger than this may still be running
 DONE = ("posted", "handed_off")
 CLOSED = DONE + ("skipped",)                  # nothing more to do: `skipped` = the owner declined a second post
 STATUSES = CLOSED + ("queued", "failed", "sending")
@@ -86,14 +88,16 @@ def load_plan(path):
 def absolute(path, bases=()):
     """A file named by a job as an absolute path: a relative one is looked for under each base (the job folder,
     then the project), never just under the folder the command happens to run in."""
-    if not path or Path(path).is_absolute():
+    if not path or str(path).startswith("https://") or Path(path).is_absolute():
         return path
     found = next((Path(b) / path for b in bases if (Path(b) / path).exists()), None)
     return str((found or Path(bases[0] if bases else ".") / path).resolve())
 
 
 def _uri(path, bases):
-    return Path(absolute(path, bases)).resolve().as_uri() if path else "(none)"
+    if not path:
+        return "(none)"
+    return path if str(path).startswith("https://") else Path(absolute(path, bases)).resolve().as_uri()
 
 
 def own_sends(job):
@@ -157,6 +161,16 @@ def _earlier_lines(data):
             for target, (_, e) in best.items()]
 
 
+def cover_by_hand(post):
+    """The composio route takes a cover as a public https URL only: a cover file is set in the app by the owner."""
+    cover = post.get("cover")
+    return bool(cover) and not str(cover).startswith("https://") and any(
+        t["target"] == "instagram.reel" and t["route"] == "composio" for t in post.get("targets") or [])
+
+
+COVER_STEPS = "in the app: open the reel, three dots, Edit, Cover (menu names can differ)"
+
+
 def release_message(job, cfg, now=None, probe=True, bases=()):
     """One message, one question: everything the owner needs to say yes once for every platform.
     probe = the preset's `probe` (checks.job_preset(root, cfg, job).get("probe", True)): false adds the "boxes not
@@ -179,7 +193,9 @@ def release_message(job, cfg, now=None, probe=True, bases=()):
     dm = post.get("dm") or {}
     lines = [f"Ready to post: {d.get('topic', job['id'])}",
              *([f"Video: {_uri(post['video'], bases)}"] if post.get("video") else []),
-             *([f"Cover: {_uri(post['cover'], bases)}"] if post.get("cover") else []),
+             *([f"Cover: {_uri(post['cover'], bases)}" + (
+                 " (this route cannot upload it: Instagram shows a frame of the video until you set the cover "
+                 f"{COVER_STEPS})" if cover_by_hand(post) else "")] if post.get("cover") else []),
              "Caption:", post["caption"],
              f"DM keyword: {post['keyword'] or 'none (reach post)'}",
              *([f"DM message: {dm['message']}"] if dm else []),
@@ -282,7 +298,28 @@ def _ask_first(target, unknown):
             f"words>\". No: `sent --target {target} --status skipped`")
 
 
-def send_plan(job, family=()):
+def _composio(job, target):
+    return target not in (HUB, DM) and any(t["target"] == target and t["route"] == "composio" for t in _targets(job))
+
+
+def _wait_until(entry, now):
+    """When a cut-off send may be looked at again. None = no readable past time: nothing to wait for."""
+    try:
+        at = parse_dt(entry["at"])
+    except (KeyError, TypeError, ValueError):
+        return None
+    return at + CUT_OFF_WAIT if at <= now else None
+
+
+def _resend_question(job, target, unknown):
+    name = target.split(".")[0].title()
+    other = (" Another copy of this reel also went there, and the release message did not name that."
+             if unknown else "")
+    return (f"Posting '{job['data'].get('topic', job['id'])}' was cut off and I cannot see it on {name}.{other} "
+            "Post it now?")
+
+
+def send_plan(job, family=(), now=None):
     """{"todo": targets to send now, "verify": targets left 'sending' by a crash: look the post up on the
     platform first (posted -> `sent --status posted --id`), never send them blind again (E11); each carries the
     `attempt` to give back to mark_sent when it is not there,
@@ -294,7 +331,8 @@ def send_plan(job, family=()):
     Platform items in `todo` carry `dashboard_status` for the posts doc: `posting` on the composio route (this
     session publishes it at once), `handed_off` on any other. Never `approved`: a publisher run takes `approved`
     docs and would send the reel a second time (F3). `verify` items carry none and say
-    `"dashboard": "do not write"`: nothing may be written for them before they are looked up."""
+    `"dashboard": "do not write"`: nothing may be written for them before they are looked up. A composio one also
+    carries `ask_owner` (the question to ask when it is not found) and `not_before` (when to ask it)."""
     targets = _targets(job)
     _require_release(job)
     _refuse_stopped(job)
@@ -312,6 +350,12 @@ def send_plan(job, family=()):
         if verify:
             item["attempt"] = _attempt(ledger[t["target"]])
             item["dashboard"] = "do not write"
+            if _composio(job, t["target"]):
+                item["ask_owner"] = _resend_question(job, t["target"], unknown_sends(
+                    job, t["target"], family, ledger[t["target"]]))
+                until = _wait_until(ledger[t["target"]], now or datetime.now(timezone.utc))
+                if until:
+                    item["not_before"] = until.isoformat(timespec="seconds")
         if t["target"] in (HUB, DM) and "instagram.reel" in names and not ig_id:
             plan["waiting"].append({**item, "until": "instagram.reel posted with its media id"})
             continue
@@ -399,7 +443,7 @@ def _check_flags(status, verified_absent, attempt, again_yes_text):
 
 
 def mark_sent(job, target, status, ref=None, error=None, at=None, verified_absent=None, attempt=None, family=(),
-              again_yes_text=None):
+              again_yes_text=None, now=None):
     """Ledger write. Call with status 'sending' right BEFORE each platform call, then the real result.
     `posted` is final (a repeat may only fill in a missing id); `handed_off` can only become `posted`;
     `failed` only follows sending, queued or nothing. sending / queued / handed_off need the release yes and a job
@@ -415,7 +459,9 @@ def mark_sent(job, target, status, ref=None, error=None, at=None, verified_absen
     undone with `sending` and again_yes_text.
     verified_absent=N: the caller looked up attempt N on the platform (or got an answer that proves nothing went
     out, like an upload limit) and the post is not there. Only then may `sending` become `sending` or `queued`,
-    and only while the entry is still at attempt N: of two runners recovering one crash, one gets through."""
+    and only while the entry is still at attempt N: of two runners recovering one crash, one gets through.
+    On the composio route that `sending` again also needs CUT_OFF_WAIT since the last one, and again_yes_text (the
+    owner's yes to the cut-off question): the first send may still be running, or have gone out unseen."""
     if status not in STATUSES:
         raise ValueError(f"status must be one of {STATUSES}")
     targets = [t["target"] for t in _targets(job)]
@@ -445,6 +491,14 @@ def mark_sent(job, target, status, ref=None, error=None, at=None, verified_absen
     if old == "sending" and status == "sending" and verified_absent is None:
         raise ValueError(f"'{target}' is already marked sending: look it up on the platform first. Found: record "
                          f"`posted` with its id. Not found: repeat `sending` with verified_absent={number}")
+    now = now or datetime.now(timezone.utc)
+    if old == "sending" and status == "sending" and _composio(job, target):
+        until = _wait_until(prev, now)
+        if until and now < until:
+            raise ValueError(f"'{target}' may still be running in another session; look again after "
+                             f"{until.astimezone():%H:%M}")
+        if again_yes_text is None:
+            raise ValueError(_resend_question(job, target, unknown_sends(job, target, family, prev)))
     if status in ("sending", "queued", "handed_off"):
         _require_release(job)
         _refuse_stopped(job)
@@ -469,7 +523,7 @@ def mark_sent(job, target, status, ref=None, error=None, at=None, verified_absen
             raise ValueError(_ask_first(target, unknown))
     if old == status and status in DONE:                    # a repeat keeps what it does not bring
         ref = ref or prev.get("id")
-    at = prev["at"] if old == status == "posted" else at or datetime.now(timezone.utc).isoformat(timespec="seconds")
+    at = prev["at"] if old == status == "posted" else at or now.isoformat(timespec="seconds")
     ledger = [s for s in job["data"].get("sent", []) if s["target"] != target]
     entry = {"target": target, "status": status, "id": ref, "error": error, "at": at,
              "attempt": number + (status == "sending")}

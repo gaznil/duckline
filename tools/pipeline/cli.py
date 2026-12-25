@@ -535,6 +535,9 @@ def _sent(args, ctx):
         out = {"done": done, "attempt": entry["attempt"]}
         if args.status == "skipped" and args.target in P.SKIP_TELL:
             out["tell_owner"] = P.SKIP_TELL[args.target]
+        post = job["data"]["post"]
+        if args.status == "posted" and args.target == "instagram.reel" and P.cover_by_hand(post):
+            out["tell_owner"] = f"Set the cover {P.COVER_STEPS}. File: {post['cover']}"
         # recorded once; what happened on a stopped job is still saved in the ledger
         if done and job["status"] not in J.TERMINAL and J.current_agent(job) == "send":
             out["decision"] = J.record(job, ctx.registry, "send", {

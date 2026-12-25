@@ -421,6 +421,11 @@ def editable(card):
     return set(writes) | set(card.get("edits", [])) | {"hook_index"}
 
 
+# a word in a failed check -> the key whose writer most likely caused it
+CAUSES = (("caption", "post_captions"), ("hashtag", "hashtags"), ("keyword", "keyword"), ("dm spec", "dm_message"),
+          ("cover", "cover"), ("media", "storyboard"), ("video", "storyboard"))
+
+
 def _refuse_failed_checks(job, registry, agent, h):
     """A kept-best media or code step whose checks failed has nothing usable: a yes cannot repair it."""
     card = registry[agent]
@@ -433,9 +438,13 @@ def _refuse_failed_checks(job, registry, agent, h):
     else:
         back = [s for s in reversed(job["steps"][:job["step"]]) if registry[s].get("model") != "code"
                 and set(registry[s].get("writes", [])) & {k.lstrip("?") for k in card.get("reads", [])}]
+        named = {key for word, key in CAUSES if word in why.lower()}
+        back.sort(key=lambda s: not named & set(registry[s].get("writes", [])))      # stable: else nearest first
+        again = f"`reject {job['id']} {agent}` with notes runs {agent} again"
         fix = (f"Go back with `reject {job['id']} {agent} --to {back[0]}`"
-               + "".join(f" (or `--to {s}`)" for s in back[1:]) + " and notes." if back else
-               "No step of this job can change its input: cancel it and start a new job with a new file.")
+               + "".join(f" (or `--to {s}`)" for s in back[1:]) + f" and notes; a plain {again}." if back else
+               f"A plain {again}. If its input is wrong, no step of this job can change it: cancel it and start a "
+               "new job with a new file.")
     raise JobError(f"{agent} failed its checks and cannot be approved: {why}. {fix}")
 
 

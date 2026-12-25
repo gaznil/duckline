@@ -53,7 +53,15 @@ class ApproveKeptBestTest(unittest.TestCase):
                 (["storyboard", "render"], "render", {"video": "v", "proof": {}}, "--to storyboard")]:
             job = job_at(steps, step=steps.index(agent))
             kept(job, agent, output, "it is wrong")
-            self.refused(job, agent, "it is wrong", hint)
+            self.refused(job, agent, "it is wrong", hint, f"`reject j1 {agent}`")
+
+    def test_the_likely_cause_is_named_first(self):
+        steps = ["script", "storyboard", "cover", "package"]
+        for failure, first in (("exactly 3 hashtags", "script"), ("cover is missing", "cover"),
+                               ("Media link has '?' in it", "storyboard"), ("no targets", "cover")):
+            job = job_at(steps, step=3)
+            kept(job, "package", {"post": {}}, failure)
+            self.refused(job, "package", f"`reject j1 package --to {first}`")
 
     def test_needs_yes_stays_approvable(self):
         job = job_at(["align", "storyboard"])

@@ -8,7 +8,10 @@ Send each target once, after the release yes, and write the ledger after every i
 ## Steps
 1. `cli send-plan <job>` -> `todo` (send these), `verify` (left `sending` by a crash: look the post up on the
    platform first; found -> `sent --status posted --id`; not found -> `sent --status sending --verified-absent N`, N =
-   that item's `attempt`, then send it) and `ask`. Refused = someone else sent it again since you looked: run
+   that item's `attempt`, then send it) and `ask`. A composio `verify` item is not sent on your look alone: not found
+   -> wait until its `not_before`, ask its `ask_owner`, and only on yes add `--again-yes-text "<their words>"` (the
+   command refuses without it, and before that time). A dashboard doc already `posting` while the ledger is not
+   `posted` (also `failed`): the same rule. Refused = someone else sent it again since you looked: run
    `send-plan` again, do not send. Refuses without the release yes. `already_sent` lists what an earlier copy of this
    job sent.
    `ask`: another copy of this reel (its source, or a copy of it) sent or is sending that target, and it was after
@@ -28,7 +31,8 @@ Send each target once, after the release yes, and write the ledger after every i
      asks "Posted?"; yes -> Claude finds the media id -> `sent --status posted --id <id> --at <time>` -> then the DM automation.
    - `composio`: the reel's dashboard doc is written as `posting`, never `approved` (a publisher run takes `approved`
      docs and would post it twice). This session publishes it at once: `platforms/<platform>/PUBLISH.md`, status
-     `posted` + id.
+     `posted` + id. A doc already `approved`: change nothing, send nothing, no `sending`; tell the owner the publisher
+     will post it, and record `posted` once the doc says so. A `tell_owner` line after `posted` = pass it on.
    - `youtube.hub` (only when config `youtube_plan` is set): the Posting Hub owns YouTube; the pipeline never uploads.
      `cli yt-slot --job <job> --write` adds the fresh item (send-plan's `item`, `source: "pipeline"`) first in the plan,
      then write the hub piece in the dashboard (`source: "pipeline"`), status `handed_off` + the plan file as id.

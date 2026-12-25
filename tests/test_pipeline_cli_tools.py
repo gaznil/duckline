@@ -385,7 +385,15 @@ class OwnKitTest(Base):
             self.assertEqual(self.job(made["id"])["history"], {})
 
 
+CUT = "2026-12-20T10:05:00+00:00"       # a send old enough to be called cut off
+
+
 class SendingTest(Base):
+    def test_a_posted_composio_reel_with_a_local_cover_tells_the_steps(self):
+        cover = dict(post(), cover="c.png", targets=[{"target": "instagram.reel", "route": "composio"}])
+        jid = self.hand_job("k1", step=1, data={"post": cover}, history={"release": dict(YES)})
+        self.sent(jid, "sending")
+        self.assertIn("three dots, Edit, Cover", self.sent(jid, "posted", "--id", "M1")[1]["tell_owner"])
     def released(self, jid="j1", *targets, **data):
         return self.hand_job(jid, step=1, data={"post": post(*targets), **data}, history={"release": dict(YES)})
 
@@ -394,11 +402,11 @@ class SendingTest(Base):
 
     def test_two_runners_recover_from_one_crash_and_only_one_gets_through(self):
         jid = self.released()
-        self.assertEqual(self.sent(jid, "sending")[1]["attempt"], 1)
+        self.assertEqual(self.sent(jid, "sending", "--at", CUT)[1]["attempt"], 1)
         a = run(["send-plan", jid])[1]["verify"][0]["attempt"]
         b = run(["send-plan", jid])[1]["verify"][0]["attempt"]
         self.assertEqual((a, b), (1, 1))
-        code, res = self.sent(jid, "sending", "--verified-absent", str(a))
+        code, res = self.sent(jid, "sending", "--verified-absent", str(a), "--again-yes-text", "yes, post it")
         self.assertEqual((code, res["attempt"]), (0, 2), res)
         code, out = self.sent(jid, "sending", "--verified-absent", str(b))
         self.assertEqual(code, 2)
@@ -406,8 +414,9 @@ class SendingTest(Base):
 
     def test_a_stalled_runners_late_failed_reopens_nothing(self):
         jid = self.released()
-        a = self.sent(jid, "sending")[1]["attempt"]                                  # A stalls
-        self.assertEqual(self.sent(jid, "sending", "--verified-absent", str(a))[1]["attempt"], 2)    # B
+        a = self.sent(jid, "sending", "--at", CUT)[1]["attempt"]                     # A stalls
+        b = self.sent(jid, "sending", "--verified-absent", str(a), "--again-yes-text", "yes")[1]
+        self.assertEqual(b["attempt"], 2)
         for extra in ((), ("--attempt", str(a))):
             code, out = self.sent(jid, "failed", *extra)
             self.assertEqual(code, 2, out)
