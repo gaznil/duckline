@@ -5,9 +5,11 @@ import json
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_pipeline_cli_tools import Base, post, run  # noqa: E402
+from tools.sos import yt_upload  # noqa: E402
 
 REEL, HUB, DM = "instagram.reel", "youtube.hub", "dm.automation"
 BACK = "reject j1 release --to release"
@@ -287,15 +289,35 @@ class DroppedAfterThePostTest(StampBase):
         plan.write_text("[]", encoding="utf-8")
         self.refused(self.sent("skipped", target=HUB), "already handed_off")
 
-    def test_cancel_says_that_the_youtube_copy_is_still_planned(self):
-        self.posted_reel(REEL, HUB)
-        self.sent("handed_off", target=HUB)
-        code, res = run(["cancel", "j1"])
-        self.assertEqual((code, res["status"], res["tell_owner"]), (0, "cancelled",
-                         "The YouTube copy is still in the plan; it is taken out unless you want it."))
-        self.assertIn("cancelled", json.dumps(run(["where", "j1"])[1]))          # what sos-inbox 1b4 looks at
-        self.posted_reel(REEL, HUB)
-        self.assertNotIn("tell_owner", run(["cancel", "j1"])[1])                 # nothing of it was planned
+    def test_cancel_says_what_happens_to_the_youtube_copy(self):
+        ledger = self.d / "yt_uploaded.json"
+        delete = "YouTube Studio, Content, the video, Delete forever."
+        both = ("The YouTube copy is cancelled too: its item is taken out of the plan. If the video is already on YouTube "
+                "(private, waiting for its time), delete it there: " + delete)
+        with mock.patch.object(yt_upload, "LEDGER", ledger):                     # never the real one
+            for text in (None, "{}", "{half"):                                   # a damaged ledger never stops a cancel
+                if text:
+                    ledger.write_text(text, encoding="utf-8")
+                self.posted_reel(REEL, HUB)
+                self.sent("handed_off", target=HUB)
+                code, res = run(["cancel", "j1"])
+                self.assertEqual((code, res["status"], res["tell_owner"]), (0, "cancelled", both))
+            self.assertIn("cancelled", json.dumps(run(["where", "j1"])[1]))      # what sos-inbox 1b4 looks at
+            self.assertEqual([r["status"] for r in run(["list"])[1]], ["cancelled"])
+            self.posted_reel(REEL, HUB)
+            self.sent("handed_off", target=HUB)
+            ledger.write_text(json.dumps({str(self.video): {"id": "VID1", "publishAt": "2030-01-01T18:00:00Z"}}),
+                              encoding="utf-8")
+            told = run(["cancel", "j1"])[1]["tell_owner"]
+            self.assertIn("VID1", told)
+            self.assertTrue(told.endswith(delete), told)
+            self.assertNotIn("If the video", told)
+            self.posted_reel(REEL, HUB)
+            self.sent("handed_off", target=HUB)
+            self.change(post={**self.job("j1")["data"]["post"], "video": None})  # nor does a damaged job
+            self.assertEqual(run(["cancel", "j1"])[1]["tell_owner"], both)
+            self.posted_reel(REEL, HUB)
+            self.assertNotIn("tell_owner", run(["cancel", "j1"])[1])             # nothing of it was planned
 
 
 class PackageAccountTest(StampBase):

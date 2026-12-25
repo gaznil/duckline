@@ -26,7 +26,10 @@ EARLIER = {"posted": "Already posted", "handed_off": "Already handed off", "queu
            "sending": "Possibly posted (send not confirmed)"}       # strongest first
 SKIP_TELL = {HUB: "YouTube will not get this reel from this job",
              DM: "The comment DM will not be set up from this job"}     # what the owner must hear about a skip
-CANCEL_TELL = "The YouTube copy is still in the plan; it is taken out unless you want it."     # by sos-inbox 1b4
+DELETE_THERE = "YouTube Studio, Content, the video, Delete forever."
+CANCEL_TELL = ("The YouTube copy is cancelled too: its item is taken out of the plan. If the video is already on YouTube "
+               f"(private, waiting for its time), delete it there: {DELETE_THERE}")            # taken out by sos-inbox 1b4
+CANCEL_UPLOADED = f"The video is already on YouTube (id {{id}}, private until its time). Delete it there: {DELETE_THERE}"
 
 
 def _ai_parts(data):

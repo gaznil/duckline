@@ -92,10 +92,10 @@ into `account_styles`, say so. A saved change with `"next": {"status": "error", 
 - `record` says `retry` (ask `next`), `kept_best`/`wait` (owner's turn), `pass` or `done`.
 - The owner says yes -> `cli approve <job> <agent> --by chat --yes-text "<their exact words>"`; picked another hook:
   `--edits <file>` = `{"hook_index": 1}` (0 = the first). A matching dashboard doc: set `approvedBy: "chat"` (a script
-  doc also `status: "done"`, so `sos-inbox` makes no second post from it), then `cli set <job> scriptId=<id>` (or
-  `postId`, `briefId`).
-- Stop -> `cli cancel <job>` (pass on its `tell_owner`). A change -> `cli reject <job> <agent> --notes "<their
-  words>"`; `--to <earlier agent>` = further back. Refused once posted or done: `cli new <workflow> --from-job <id>`.
+  doc also `status: "done"`: no second post from it), then `cli set <job> scriptId=<id>` (or `postId`, `briefId`).
+- Stop -> `cli cancel <job>` (pass on its `tell_owner`; still wants the YouTube copy = do not cancel). A change -> `cli
+  reject <job> <agent> --notes "<their words>"`; `--to <earlier agent>` = further back. Refused once posted or done:
+  `cli new <workflow> --from-job <id>`.
 
 ## Gates
 Every gate: run `cli where <job>`. Your message opens in plain words, "<topic>: <what is waiting for you>", then that

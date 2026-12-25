@@ -216,6 +216,10 @@ class ReviewTest(unittest.TestCase):
                   "leave it out = take its item out of the plan file; still wanted = put the approved file back",
                   text=step)
         self.assertLess(step.index("cli where"), step.index("Else upload"))
+        self.says("the upload ledger (`yt_uploaded.json`", "every session until they say it is deleted",
+                  "YouTube Studio, Content, the video, Delete forever", text=step)
+        self.assertLess(step.index("until they say it is deleted"), step.index('"0 to upload"'))     # which ends the step
+        self.says("still wants the YouTube copy = do not cancel")
         self.says("steps 1b4 and 1d", text=self.inbox)                 # it needs no dashboard
         self.says("`sos-inbox` step 1b4 now")
         send = (ROOT / "pipeline" / "agents" / "send.md").read_text(encoding="utf-8")

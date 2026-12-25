@@ -583,9 +583,9 @@ def _write_plan(path, plan):
     J.replace(tmp, path)
 
 
-def _upload_ledger(args):
+def _upload_ledger(path=None):
     """yt_upload's ledger {file: {"id", "publishAt"}}, keyed like yt_upload keys files. Read only."""
-    path = Path(args.ledger) if args.ledger else yt_upload.LEDGER
+    path = Path(path) if path else yt_upload.LEDGER
     if not path.exists():
         return {}
     try:
@@ -595,6 +595,16 @@ def _upload_ledger(args):
     if not isinstance(data, dict) or not all(isinstance(v, dict) for v in data.values()):
         raise ValueError(f'upload ledger {path} must hold {{"<file>": {{"id", "publishAt"}}}}')
     return {yt_upload._key(k): v for k, v in data.items()}
+
+
+def _cancel_tell(job):
+    """What the owner must hear about the YouTube copy of a cancelled job. The ledger only makes it more exact: one
+    that cannot be read never stops a cancel."""
+    try:
+        up = _upload_ledger().get(yt_upload._key(job["data"]["post"].get("video") or ""))
+    except (OSError, ValueError):
+        up = None
+    return P.CANCEL_UPLOADED.format(id=up.get("id")) if up else P.CANCEL_TELL
 
 
 def _yt_add(args, ctx, plan, now, tz, times):
@@ -625,7 +635,7 @@ def _yt_slot(args, ctx):
     times = (ctx.cfg["youtube_slot"]["cutoff"], ctx.cfg["youtube_slot"]["time"])
     now = Y.aware(datetime.fromisoformat(args.now) if args.now else datetime.now(timezone.utc), "--now")
     path = _plan_file(args, ctx)
-    ledger = _upload_ledger(args) if path else {}                   # before the plan changes
+    ledger = _upload_ledger(args.ledger) if path else {}              # before the plan changes
     with J.locked(path) if args.write else contextlib.nullcontext():
         plan = P.load_plan(path)
         on_disk = [dict(p) for p in plan]
@@ -841,7 +851,7 @@ def run(args, root, ctx=None):
     elif args.cmd == "cancel":
         def do(job):
             J.cancel(job)
-            return {"status": job["status"], **({"tell_owner": P.CANCEL_TELL} if _hub_done(job) else {})}
+            return {"status": job["status"], **({"tell_owner": _cancel_tell(job)} if _hub_done(job) else {})}
         return _mutate(ctx, args.job, do)
     elif args.cmd == "style":
         def do(job):
