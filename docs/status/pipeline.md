@@ -20,11 +20,12 @@ G1-G4 are in `private/pipeline/2026-12-21-review-r3.md` (earlier rounds: D1-D17 
 subagent-driven. Test reels come after the build. Work happens in the worktree `.worktrees/agent-pipeline` (branch
 `agent-pipeline`); progress ledger there: `.superpowers/sdd/2026-12-20-agent-pipeline/progress.md` + `git log`. Topic research for the test account is in the private repo (`research/2026-12-24-*`).
 
-**Progress (25 Dec, morning):** Phases 1-6 are complete and reviewed on branch `agent-pipeline` (not merged, not pushed):
+**Progress (25 Dec):** Phases 1-7 are complete and reviewed on branch `agent-pipeline` (not merged, not pushed):
 foundation, jobs, edit styles (each account has its own, switchable per reel, the agent asks when in doubt), measured checks,
 word timing, agents and cards, all commands, and the double-post guard (late results, crashes, and other copies of the same reel).
 Phase 5 (`sos-select`): first render works (9 s, 1080x1920, 16 s to render). Phase 6 (`sos-pipeline` skill): done.
-Phase 7 (`cli demo`, then README) is being built; then the final whole-branch review. Settings to make before
+Phase 7 (`cli demo`, README, glossary): done. Final whole-branch review and fixes: done, ready to merge at 25f0e3a (753 tests).
+Waiting for the owner's yes to push, run CI and merge. Settings to make before
 the merge and before the next dashboard publish: `private/pipeline/facts.md`. A live run of the maker/critic subagents needs a
 fresh session after the merge.
 
