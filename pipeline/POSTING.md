@@ -40,7 +40,9 @@ You need an Instagram Creator or Business account.
 1. Connect Instagram to Composio. Say "connect my Instagram through Composio" and open the link Claude gives you.
 2. Sign in at composio.dev, open Settings, then Project Settings, and look for the "API Keys" section. Copy the key.
    Take it from the same Composio account and project your Instagram is connected to. A key from another project
-   probably cannot hand over the file (this is one of the things the test shows).
+   cannot hand over the file (tested 25 Dec 2026: the upload works, then error 403 "belongs to another project").
+   **An Instagram connected through Composio's connector in Claude can be in another project than your key.** Then
+   Instagram has to be connected in the key's project too, and posted from there; Duckline cannot do that yet.
 3. Save it as `COMPOSIO_API_KEY` (see "The key").
 
 **Test, publishes nothing.** Say: "Duckline, test the Composio upload with <path to any short MP4>, do not publish".
