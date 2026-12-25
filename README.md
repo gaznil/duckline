@@ -39,7 +39,8 @@ cd pipling
 python -m tools.pipeline.cli doctor
 ```
 `doctor` lists what is installed and gives the install line for anything missing. `"ok_for_pipeline": true` means
-the text steps will work; lines marked `"need": "video"` matter only for video. Then open Claude Code in this folder.
+the text steps will work; lines marked `"need": "video"` matter only for video,
+and `"need": "posting"` only if a service should post for you. Then open Claude Code in this folder.
 
 You talk to Claude. Claude does the work (writing, video, posting); the Python CLI (command-line tool) only tracks
 job state: which step, what you approved, what was sent. So a job can stop and resume. Words like stage, skill,
