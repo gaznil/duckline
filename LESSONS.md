@@ -105,3 +105,5 @@ repeats get `seen xN`, not a new entry. Rules here are already copied into the s
 - **29 Nov 2026 (user):** a reel came out 85 s; user needed 45 s and had to ask for cuts. Rule: short-form video = 45 s max by default, shorter is better; longer only when needed, asked, or long-form. Time every script before handing it over. Same day: never tighten what the user shared or asked to improve; ask first. Fixed in RULES.md "Length rule" + sos-create step 0b.
 
 - **10 Dec 2026 (user):** I held back old "free offer" reels from the YouTube repost queue to avoid angry comments; user wants them posted (people love "free"). Rule: repost offer reels; put "this offer ended on <date>" in the description only when the end date is verified; no date known = no note, still post. Comment complaints are fine.
+
+- **28 Dec 2026 (user):** first long-form script called weak: it was a row of written punchlines, made before reading how the person talks. Rule: before any spoken script, read 2-3 real transcripts of the speaker. Long videos are told as a story in the order it happened, with each step done on screen and handed to the viewer to copy. Fixed in `platforms/youtube/README.md`.

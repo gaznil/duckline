@@ -20,6 +20,8 @@
 then `YOUTUBE_UPDATE_THUMBNAIL`. **Numbers:** `YOUTUBE_GET_VIDEO_DETAILS_BATCH`.
 
 **Rules that bite**
+- Long-form script: read 2-3 real transcripts of the speaker first, then tell it as a story in order. Do each step on
+  screen and hand it to the viewer. No row of punchlines.
 - Daily upload quota is limited; a "quota exceeded" error only clears after ~24 h.
 - Custom thumbnails need a verified channel (phone verification, free).
 - Unaudited API uploads are no longer locked private (Google, 13 Oct 2026). If one locks, stop and tell the user.
